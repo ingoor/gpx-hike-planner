@@ -1,0 +1,486 @@
+import React, { useState, useMemo, useEffect } from 'react';
+import { MapContainer, TileLayer, LayersControl, Polyline, ScaleControl, useMap } from 'react-leaflet';
+import 'leaflet/dist/leaflet.css';
+import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
+
+// ---------- Constants ----------
+const SLOPE_WINDOW_M = 50; // slopes are measured over at least this distance
+const SLOPE_LEGEND = [
+  ['#22c55e', 'Easy (<5%)'],
+  ['#eab308', 'Moderate (5-15%)'],
+  ['#f97316', 'Challenging (15-30%)'],
+  ['#ef4444', 'Difficult (>30%)'],
+];
+
+// ---------- Pure helpers (exported for testing) ----------
+
+// Haversine distance in km
+export function calculateDistance(lat1, lon1, lat2, lon2) {
+  const R = 6371;
+  const dLat = (lat2 - lat1) * Math.PI / 180;
+  const dLon = (lon2 - lon1) * Math.PI / 180;
+  const a = Math.sin(dLat / 2) ** 2 +
+    Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+// Date -> "YYYY-MM-DDTHH:mm" in LOCAL time (value format for <input type="datetime-local">)
+export function toDateTimeLocalValue(date) {
+  const p = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())}T${p(date.getHours())}:${p(date.getMinutes())}`;
+}
+
+// "YYYY-MM-DDTHH:mm" -> Date in LOCAL time (parsed explicitly, no browser guessing)
+export function parseDateTimeLocal(value) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(value || '');
+  if (!m) return null;
+  return new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
+}
+
+// Hours (decimal) -> whole minutes. Everything time-related is shown from this one value.
+export function hoursToMinutes(hours) {
+  return Math.round(Number(hours) * 60);
+}
+
+// Whole minutes -> "3 hours 1 minute"; minutes never reach 60
+export function formatDuration(totalMinutes) {
+  const h = Math.floor(totalMinutes / 60);
+  const m = totalMinutes % 60;
+  return `${h} ${h === 1 ? 'hour' : 'hours'} ${m} ${m === 1 ? 'minute' : 'minutes'}`;
+}
+
+export function formatDateTime(date) {
+  const d = date.toLocaleDateString(undefined, { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' });
+  const t = date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  return `${d} at ${t}`;
+}
+
+// Finish = start + duration rounded to whole minutes, so it always matches the displayed duration
+export function computeFinish(startDate, estimatedHours) {
+  return new Date(startDate.getTime() + hoursToMinutes(estimatedHours) * 60000);
+}
+
+// Slope (%) for every segment i -> i+1, measured over a window of at least `windowM` metres
+// centred on the segment midpoint. Avoids Infinity and spikes from points that are very close.
+// points: [{ distance (km), elevation (m) }]
+export function computeSegmentSlopes(points, windowM = SLOPE_WINDOW_M) {
+  const n = points.length;
+  const slopes = [];
+  if (n < 2) return slopes;
+  const d = points.map((p) => p.distance * 1000);
+  const half = windowM / 2;
+  let a = 0;
+  let b = 1;
+  for (let i = 0; i < n - 1; i++) {
+    const mid = (d[i] + d[i + 1]) / 2;
+    // a: last point at or before mid - half
+    while (a + 1 < n && d[a + 1] <= mid - half) a++;
+    // b: first point at or after mid + half
+    if (b < a + 1) b = a + 1;
+    while (b < n - 1 && d[b] < mid + half) b++;
+    let lo = a;
+    let hi = b;
+    // Near the ends the window is shifted inward to keep its full length
+    while (d[hi] - d[lo] < windowM && (lo > 0 || hi < n - 1)) {
+      if (hi < n - 1) hi++;
+      else lo--;
+    }
+    const span = d[hi] - d[lo];
+    slopes.push(span > 0 ? ((points[hi].elevation - points[lo].elevation) / span) * 100 : 0);
+  }
+  return slopes;
+}
+
+export function slopeColor(slopePercent) {
+  const s = Math.abs(slopePercent);
+  if (s < 5) return '#22c55e';
+  if (s < 15) return '#eab308';
+  if (s < 30) return '#f97316';
+  return '#ef4444';
+}
+
+// Groups consecutive points into polylines of one colour. A gap between GPX segments (slope null) starts a new line.
+export function buildTrailLines(points, slopes) {
+  const lines = [];
+  let current = null;
+  slopes.forEach((slope, i) => {
+    if (slope === null) { current = null; return; }
+    const color = slopeColor(slope);
+    if (!current || current.color !== color) {
+      current = { color, positions: [[points[i].lat, points[i].lon]] };
+      lines.push(current);
+    }
+    current.positions.push([points[i + 1].lat, points[i + 1].lon]);
+  });
+  return lines;
+}
+
+export function estimateHours(distanceKm, ascentM, walkingSpeed) {
+  return ((distanceKm / walkingSpeed) + (ascentM / 600)) * 1.2;
+}
+
+export function analyzeGpx(gpxText) {
+  const xmlDoc = new DOMParser().parseFromString(gpxText, 'text/xml');
+  // Groups of points in file order: every <rte> if the file has routes, otherwise every <trkseg> of every <trk>
+  let groups = Array.from(xmlDoc.getElementsByTagName('rte'))
+    .map((rte) => Array.from(rte.getElementsByTagName('rtept')));
+  if (!groups.some((g) => g.length > 0)) {
+    groups = Array.from(xmlDoc.getElementsByTagName('trkseg'))
+      .map((seg) => Array.from(seg.getElementsByTagName('trkpt')));
+  }
+  groups = groups.filter((g) => g.length > 0);
+  if (groups.length === 0) return null;
+
+  const points = [];
+  let totalDistance = 0;
+  let totalAscent = 0;
+  let totalDescent = 0;
+  let maxElevation = -Infinity;
+  let minElevation = Infinity;
+
+  groups.forEach((nodes, segment) => {
+    nodes.forEach((node, k) => {
+      const lat = parseFloat(node.getAttribute('lat') || '0');
+      const lon = parseFloat(node.getAttribute('lon') || '0');
+      const eleNode = node.getElementsByTagName('ele')[0];
+      const elevation = parseFloat(eleNode ? eleNode.textContent || '0' : '0');
+      maxElevation = Math.max(maxElevation, elevation);
+      minElevation = Math.min(minElevation, elevation);
+      // The gap between two segments adds no distance, ascent or descent
+      if (k > 0) {
+        const prev = points[points.length - 1];
+        totalDistance += calculateDistance(prev.lat, prev.lon, lat, lon);
+        const diff = elevation - prev.elevation;
+        if (diff > 0) totalAscent += diff;
+        else totalDescent -= diff;
+      }
+      points.push({ index: points.length, segment, lat, lon, elevation, distance: totalDistance });
+    });
+  });
+
+  // slopes[i] is for the line from point i to i+1; null across a gap between segments.
+  // Slope windows never span a gap.
+  const slopes = [];
+  let start = 0;
+  for (let i = 1; i <= points.length; i++) {
+    if (i === points.length || points[i].segment !== points[start].segment) {
+      slopes.push(...computeSegmentSlopes(points.slice(start, i)));
+      if (i < points.length) slopes.push(null);
+      start = i;
+    }
+  }
+  const real = slopes.filter((v) => v !== null);
+  const maxAscentSlope = Math.max(0, ...real);
+  const maxDescentSlope = Math.max(0, ...real.map((v) => -v));
+  const elevationRange = maxElevation - minElevation;
+  const averageSlope = totalDistance > 0 ? ((totalAscent + totalDescent) / (totalDistance * 1000)) * 100 : 0;
+
+  let difficulty;
+  if (elevationRange > 500 || totalAscent > 800) {
+    difficulty = 'Hard - Significant elevation gain and challenging terrain';
+  } else if (elevationRange > 300 || totalAscent > 500) {
+    difficulty = 'Moderate - Notable elevation changes with some challenging sections';
+  } else {
+    difficulty = 'Easy to Moderate - Manageable elevation changes suitable for most hikers';
+  }
+
+  return {
+    points,
+    slopes,
+    stats: {
+      totalDistance, totalAscent, totalDescent, maxElevation, minElevation, elevationRange,
+      maxAscentSlope, maxDescentSlope, averageSlope, difficulty,
+    },
+  };
+}
+
+// Zooms the map to fit the trail whenever a new trail is loaded
+function FitBounds({ bounds }) {
+  const map = useMap();
+  useEffect(() => {
+    map.fitBounds(bounds, { padding: [20, 20] });
+  }, [map, bounds]);
+  return null;
+}
+
+// ---------- Component ----------
+
+export default function TrailAnalyzer() {
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [analysis, setAnalysis] = useState(null);
+  const [fileName, setFileName] = useState('');
+  const [trailName, setTrailName] = useState('');
+  const [walkingSpeed, setWalkingSpeed] = useState(5);
+  const [startDateTime, setStartDateTime] = useState(() => toDateTimeLocalValue(new Date()));
+
+  const handleFileUpload = async (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setFileName(file.name);
+    setTrailName(file.name.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' '));
+    setLoading(true);
+    setError('');
+    try {
+      const result = analyzeGpx(await file.text());
+      if (!result) setError('No route or track points found in this GPX file.');
+      setAnalysis(result);
+    } catch {
+      setError('Could not read this GPX file.');
+      setAnalysis(null);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const data = analysis?.points ?? [];
+  const s = analysis?.stats;
+
+  // Everything that depends on walking speed or start time is derived, so it updates on any trail
+  const timing = useMemo(() => {
+    if (!s) return null;
+    const hours = estimateHours(s.totalDistance, s.totalAscent, walkingSpeed);
+    const minutes = hoursToMinutes(hours);
+    const multiplier = s.difficulty.startsWith('Hard') ? 1.3 : s.difficulty.startsWith('Moderate') ? 1.2 : 1.1;
+    const waterNeeded = (hours * 0.5 + s.totalAscent / 1000) * multiplier;
+    const start = parseDateTimeLocal(startDateTime);
+    const finish = start ? computeFinish(start, hours) : null;
+    return {
+      minutes,
+      baseMinutes: hoursToMinutes(s.totalDistance / walkingSpeed),
+      withAscentMinutes: hoursToMinutes(s.totalDistance / walkingSpeed + s.totalAscent / 600),
+      waterNeeded,
+      start,
+      finish,
+    };
+  }, [s, walkingSpeed, startDateTime]);
+
+  // Map geometry is computed once per file
+  const map = useMemo(() => {
+    const pts = analysis?.points;
+    if (!pts || pts.length < 2) return null;
+    const lats = pts.map((p) => p.lat);
+    const lons = pts.map((p) => p.lon);
+    return {
+      lines: buildTrailLines(pts, analysis.slopes),
+      bounds: [[Math.min(...lats), Math.min(...lons)], [Math.max(...lats), Math.max(...lons)]],
+    };
+  }, [analysis]);
+
+  return (
+    <div className="p-4 max-w-6xl mx-auto">
+      <h1 className="text-3xl font-bold mb-6 text-center">GPX Trail Analyzer</h1>
+
+      {/* File upload section */}
+      <div className="mb-8 bg-blue-50 p-6 rounded-lg">
+        <h2 className="text-xl font-semibold mb-4">Upload a GPX File</h2>
+        <div className="flex flex-col items-center">
+          <label className="flex flex-col items-center px-4 py-6 bg-white rounded-lg shadow-lg tracking-wide border border-blue-200 cursor-pointer hover:bg-blue-100 w-full max-w-lg mb-4">
+            <svg className="w-8 h-8 text-blue-500" fill="currentColor" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">
+              <path d="M16.88 9.1A4 4 0 0 1 16 17H5a5 5 0 0 1-1-9.9V7a3 3 0 0 1 4.52-2.59A4.98 4.98 0 0 1 17 8c0 .38-.04.74-.12 1.1zM11 11h3l-4-4-4 4h3v3h2v-3z" />
+            </svg>
+            <span className="mt-2 text-base leading-normal">Select a GPX file</span>
+            <input type="file" className="hidden" accept=".gpx" onChange={handleFileUpload} />
+          </label>
+          {fileName && <p className="mt-2 text-sm text-gray-600">Selected file: {fileName}</p>}
+          {error && <p className="mt-2 text-sm text-red-600">{error}</p>}
+
+          {/* Start date/time input */}
+          <div className="w-full max-w-lg mt-4">
+            <label className="block text-gray-700 text-sm font-bold mb-2" htmlFor="startDateTime">
+              Planned Start Date and Time:
+            </label>
+            <input
+              type="datetime-local"
+              id="startDateTime"
+              className="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none"
+              value={startDateTime}
+              onChange={(e) => setStartDateTime(e.target.value)}
+            />
+            <p className="text-sm text-gray-500 mt-1">Enter your planned hike start date and time</p>
+          </div>
+
+          {/* Walking speed slider */}
+          <div className="w-full max-w-lg mt-4">
+            <label className="block text-gray-700 text-sm font-bold mb-2" htmlFor="walkingSpeed">
+              Average Walking Speed: <span className="text-blue-600">{walkingSpeed.toFixed(1)} km/h</span>
+            </label>
+            <div className="flex items-center">
+              <span className="text-sm mr-2">2 km/h</span>
+              <input
+                type="range"
+                id="walkingSpeed"
+                min="2"
+                max="8"
+                step="0.1"
+                className="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer"
+                value={walkingSpeed}
+                onChange={(e) => setWalkingSpeed(parseFloat(e.target.value))}
+              />
+              <span className="text-sm ml-2">8 km/h</span>
+            </div>
+            <div className="flex justify-between text-xs text-gray-500 px-1">
+              <span>Slow</span>
+              <span>Moderate</span>
+              <span>Fast</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {loading && (
+        <div className="flex items-center justify-center h-64">
+          <div className="text-center">
+            <div className="inline-block h-8 w-8 animate-spin rounded-full border-4 border-solid border-blue-600 border-r-transparent align-middle"></div>
+            <p className="mt-4 text-lg">Analyzing trail data...</p>
+          </div>
+        </div>
+      )}
+
+      {!loading && s && timing && (
+        <>
+          <h1 className="text-2xl font-bold mb-4">{trailName || 'Trail Analysis'}</h1>
+
+          <div className="mb-8">
+            <h2 className="text-xl font-semibold mb-2">Trail Statistics</h2>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {/* Distance & Time */}
+              <div className="bg-blue-50 p-4 rounded-lg">
+                <h3 className="font-medium text-blue-800">Distance & Time</h3>
+                <ul className="mt-2">
+                  <li><strong>Total Distance:</strong> {s.totalDistance.toFixed(2)} km</li>
+                  <li><strong>Walking Speed:</strong> {walkingSpeed.toFixed(1)} km/h</li>
+                  <li><strong>Estimated Hiking Time:</strong> {formatDuration(timing.minutes)}</li>
+                  <li className="pt-2 border-t mt-2"><strong>Start:</strong> {timing.start ? formatDateTime(timing.start) : 'Not set'}</li>
+                  <li><strong>Estimated Finish:</strong> {timing.finish ? formatDateTime(timing.finish) : 'Not set'}</li>
+                </ul>
+              </div>
+
+              {/* Elevation */}
+              <div className="bg-green-50 p-4 rounded-lg">
+                <h3 className="font-medium text-green-800">Elevation</h3>
+                <ul className="mt-2">
+                  <li><strong>Starting Elevation:</strong> {data[0].elevation.toFixed(2)} m</li>
+                  <li><strong>Max Elevation:</strong> {s.maxElevation.toFixed(2)} m</li>
+                  <li><strong>Min Elevation:</strong> {s.minElevation.toFixed(2)} m</li>
+                  <li><strong>Elevation Range:</strong> {s.elevationRange.toFixed(2)} m</li>
+                </ul>
+              </div>
+
+              {/* Climbing */}
+              <div className="bg-amber-50 p-4 rounded-lg">
+                <h3 className="font-medium text-amber-800">Climbing</h3>
+                <ul className="mt-2">
+                  <li><strong>Total Ascent:</strong> {s.totalAscent.toFixed(2)} m</li>
+                  <li><strong>Total Descent:</strong> {s.totalDescent.toFixed(2)} m</li>
+                  <li><strong>Max Ascent Slope:</strong> <span className="font-semibold">{s.maxAscentSlope.toFixed(2)}%</span></li>
+                  <li><strong>Max Descent Slope:</strong> <span className="font-semibold">{s.maxDescentSlope.toFixed(2)}%</span></li>
+                  <li><strong>Average Slope:</strong> {s.averageSlope.toFixed(2)}%</li>
+                </ul>
+                <p className="text-xs text-gray-500 mt-1">Max slopes are measured over at least {SLOPE_WINDOW_M} m.</p>
+              </div>
+
+              {/* Difficulty & Water */}
+              <div className="bg-purple-50 p-4 rounded-lg">
+                <h3 className="font-medium text-purple-800">Difficulty & Water</h3>
+                <ul className="mt-2">
+                  <li><strong>Trail Difficulty:</strong> {s.difficulty}</li>
+                  <li><strong>Water Required:</strong> {timing.waterNeeded.toFixed(1)} liters</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+
+          {/* Elevation profile */}
+          <div className="mb-6">
+            <h2 className="text-xl font-semibold mb-2">Elevation Profile</h2>
+            <div className="h-64 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={data} margin={{ top: 5, right: 20, left: 10, bottom: 5 }}>
+                  <CartesianGrid strokeDasharray="3 3" />
+                  <XAxis
+                    dataKey="distance"
+                    type="number"
+                    domain={[0, 'dataMax']}
+                    tickFormatter={(v) => v.toFixed(1)}
+                    label={{ value: 'Distance (km)', position: 'insideBottomRight', offset: -5 }}
+                  />
+                  <YAxis
+                    label={{ value: 'Elevation (m)', angle: -90, position: 'insideLeft' }}
+                    domain={[Math.floor(s.minElevation / 50) * 50, Math.ceil(s.maxElevation / 50) * 50]}
+                  />
+                  <Tooltip
+                    formatter={(value) => [typeof value === 'number' ? `${value.toFixed(1)} m` : value, 'Elevation']}
+                    labelFormatter={(value) => `Distance: ${typeof value === 'number' ? value.toFixed(2) : value} km`}
+                  />
+                  <Legend />
+                  <Line type="monotone" dataKey="elevation" stroke="#8884d8" dot={false} name="Elevation" />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+
+          {/* Trail Map */}
+          {map && (
+            <div className="mb-6">
+              <h2 className="text-xl font-semibold mb-2">Trail Map with Slope Difficulty</h2>
+              <div className="relative border rounded-lg overflow-hidden h-[32rem]">
+                <MapContainer bounds={map.bounds} className="h-full w-full" scrollWheelZoom>
+                  <LayersControl position="topright">
+                    <LayersControl.BaseLayer checked name="OpenTopoMap (topographic)">
+                      <TileLayer
+                        url="https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png"
+                        maxZoom={17}
+                        attribution='Map data: &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, SRTM | Map style: &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (<a href="https://creativecommons.org/licenses/by-sa/3.0/">CC-BY-SA</a>)'
+                      />
+                    </LayersControl.BaseLayer>
+                    <LayersControl.BaseLayer name="OpenStreetMap">
+                      <TileLayer
+                        url="https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+                        maxZoom={19}
+                        attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+                      />
+                    </LayersControl.BaseLayer>
+                  </LayersControl>
+                  {map.lines.map((line, i) => (
+                    <Polyline key={i} positions={line.positions} pathOptions={{ color: line.color, weight: 4, opacity: 0.9 }} />
+                  ))}
+                  <ScaleControl position="bottomleft" metric imperial={false} />
+                  <FitBounds bounds={map.bounds} />
+                </MapContainer>
+
+                {/* Legend */}
+                <div className="absolute bottom-6 right-2 z-[1000] bg-white/90 rounded-md shadow px-3 py-2 text-xs">
+                  <div className="font-bold mb-1">Slope Difficulty</div>
+                  {SLOPE_LEGEND.map(([color, label]) => (
+                    <div key={color} className="flex items-center gap-2">
+                      <span className="inline-block w-6 h-1 rounded" style={{ background: color }} />
+                      {label}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Details sections */}
+          <div className="mt-6 grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="p-4 bg-red-50 rounded-lg">
+              <h2 className="text-xl font-semibold mb-2 text-red-800">Detailed Difficulty Assessment</h2>
+              <p className="mb-2">This trail is rated as <strong>{s.difficulty.split(' - ')[0]}</strong>.</p>
+            </div>
+
+            <div className="p-4 bg-blue-50 rounded-lg">
+              <h2 className="text-xl font-semibold mb-2 text-blue-800">Estimated Time Breakdown</h2>
+              <ul className="list-disc pl-5 space-y-1">
+                <li><strong>Base Time (Flat Terrain):</strong> {formatDuration(timing.baseMinutes)}</li>
+                <li><strong>With Elevation Gain:</strong> {formatDuration(timing.withAscentMinutes)}</li>
+                <li><strong>Total Estimated Time:</strong> {formatDuration(timing.minutes)}</li>
+              </ul>
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
