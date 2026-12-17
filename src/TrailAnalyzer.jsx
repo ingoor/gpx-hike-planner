@@ -1,7 +1,7 @@
-import React, { useState, useMemo, useEffect } from 'react';
-import { MapContainer, TileLayer, LayersControl, Polyline, ScaleControl, useMap } from 'react-leaflet';
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import { MapContainer, TileLayer, LayersControl, Polyline, ScaleControl, CircleMarker, Tooltip as MapTooltip, useMap, useMapEvents } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
-import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
+import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceDot } from 'recharts';
 
 // ---------- Constants ----------
 const SLOPE_WINDOW_M = 50; // slopes are measured over at least this distance
@@ -115,6 +115,26 @@ export function buildTrailLines(points, slopes) {
   return lines;
 }
 
+// Colour stops for the elevation graph line, coloured by slope like the map track.
+// Offsets are fractions of the total distance; each colour change gets two stops so the colours do not blend.
+// A gap between GPX segments (slope null) is grey.
+export function buildSlopeGradientStops(points, slopes) {
+  const total = points.length ? points[points.length - 1].distance : 0;
+  if (!(total > 0)) return [];
+  const stops = [];
+  let prevColor = null;
+  slopes.forEach((slope, i) => {
+    const color = slope === null ? '#9ca3af' : slopeColor(slope);
+    if (color === prevColor) return;
+    const offset = points[i].distance / total;
+    if (prevColor !== null) stops.push({ offset, color: prevColor });
+    stops.push({ offset, color });
+    prevColor = color;
+  });
+  if (prevColor !== null) stops.push({ offset: 1, color: prevColor });
+  return stops;
+}
+
 export function estimateHours(distanceKm, ascentM, walkingSpeed) {
   return ((distanceKm / walkingSpeed) + (ascentM / 600)) * 1.2;
 }
@@ -203,6 +223,52 @@ function FitBounds({ bounds }) {
   return null;
 }
 
+// Index of the trail point nearest to a screen position, or null if none is within maxPx pixels.
+// toPixel(point) -> { x, y }
+export function nearestPointIndex(points, toPixel, x, y, maxPx) {
+  let best = null;
+  let bestD2 = maxPx * maxPx;
+  points.forEach((p, i) => {
+    const px = toPixel(p);
+    const d2 = (px.x - x) ** 2 + (px.y - y) ** 2;
+    if (d2 <= bestD2) { bestD2 = d2; best = i; }
+  });
+  return best;
+}
+
+// Keeps the map's size right when its box changes (maximise / restore, window resize).
+// After maximising or restoring (fitKey changes), the whole trail is fitted into the new size.
+function MapResize({ bounds, fitKey }) {
+  const map = useMap();
+  const fittedKey = useRef(fitKey);
+  useEffect(() => {
+    const observer = new ResizeObserver(() => {
+      map.invalidateSize();
+      if (fittedKey.current !== fitKey) {
+        fittedKey.current = fitKey;
+        map.fitBounds(bounds, { padding: [20, 20] });
+      }
+    });
+    observer.observe(map.getContainer());
+    return () => observer.disconnect();
+  }, [map, bounds, fitKey]);
+  return null;
+}
+
+const HOVER_RADIUS_PX = 25; // how close the mouse must be to the track on the map
+
+// Reports the trail point under the mouse on the map
+function MapHover({ points, onHover }) {
+  const map = useMapEvents({
+    mousemove(e) {
+      const { x, y } = e.containerPoint;
+      onHover(nearestPointIndex(points, (p) => map.latLngToContainerPoint([p.lat, p.lon]), x, y, HOVER_RADIUS_PX));
+    },
+    mouseout() { onHover(null); },
+  });
+  return null;
+}
+
 // ---------- Component ----------
 
 export default function TrailAnalyzer() {
@@ -213,6 +279,22 @@ export default function TrailAnalyzer() {
   const [trailName, setTrailName] = useState('');
   const [walkingSpeed, setWalkingSpeed] = useState(5);
   const [startDateTime, setStartDateTime] = useState(() => toDateTimeLocalValue(new Date()));
+  // The trail point under the mouse, in either the graph or the map: { index, source: 'chart' | 'map' }
+  const [hover, setHover] = useState(null);
+  // Map and elevation graph fill the browser window; everything else is hidden
+  const [maximized, setMaximized] = useState(false);
+
+  useEffect(() => {
+    if (!maximized) return undefined;
+    const onKey = (e) => { if (e.key === 'Escape') setMaximized(false); };
+    window.addEventListener('keydown', onKey);
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.body.style.overflow = overflow;
+    };
+  }, [maximized]);
 
   const handleFileUpload = async (event) => {
     const file = event.target.files?.[0];
@@ -221,6 +303,7 @@ export default function TrailAnalyzer() {
     setTrailName(file.name.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' '));
     setLoading(true);
     setError('');
+    setHover(null);
     try {
       const result = analyzeGpx(await file.text());
       if (!result) setError('No route or track points found in this GPX file.');
@@ -235,6 +318,20 @@ export default function TrailAnalyzer() {
 
   const data = analysis?.points ?? [];
   const s = analysis?.stats;
+  const hoverPoint = hover && data[hover.index] ? data[hover.index] : null;
+
+  const handleMapHover = useCallback((index) => {
+    setHover((prev) => {
+      if (index === null) return prev?.source === 'map' ? null : prev;
+      return prev?.index === index && prev.source === 'map' ? prev : { index, source: 'map' };
+    });
+  }, []);
+
+  const handleChartHover = (state) => {
+    const index = Number(state?.activeTooltipIndex);
+    if (!state?.isTooltipActive || !Number.isInteger(index)) return;
+    if (hover?.index !== index || hover.source !== 'chart') setHover({ index, source: 'chart' });
+  };
 
   // Everything that depends on walking speed or start time is derived, so it updates on any trail
   const timing = useMemo(() => {
@@ -263,6 +360,7 @@ export default function TrailAnalyzer() {
     const lons = pts.map((p) => p.lon);
     return {
       lines: buildTrailLines(pts, analysis.slopes),
+      gradientStops: buildSlopeGradientStops(pts, analysis.slopes),
       bounds: [[Math.min(...lats), Math.min(...lons)], [Math.max(...lats), Math.max(...lons)]],
     };
   }, [analysis]);
@@ -391,12 +489,19 @@ export default function TrailAnalyzer() {
             </div>
           </div>
 
+          {/* Map and elevation graph. When maximised they fill the window: map on top, slightly smaller graph below */}
+          <div className={maximized ? 'fixed inset-0 z-[2000] bg-white p-3 flex flex-col gap-2' : ''}>
           {/* Elevation profile */}
-          <div className="mb-6">
-            <h2 className="text-xl font-semibold mb-2">Elevation Profile</h2>
-            <div className="h-64 w-full">
+          <div className={maximized ? 'order-2 flex-[1] min-h-[140px] flex flex-col' : 'mb-6'}>
+            {!maximized && <h2 className="text-xl font-semibold mb-2">Elevation Profile</h2>}
+            <div className={maximized ? 'flex-1 min-h-0 w-full' : 'h-64 w-full'}>
               <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={data} margin={{ top: 5, right: 20, left: 10, bottom: 5 }}>
+                <LineChart
+                  data={data}
+                  margin={{ top: 5, right: 20, left: 10, bottom: 5 }}
+                  onMouseMove={handleChartHover}
+                  onMouseLeave={() => setHover((prev) => (prev?.source === 'chart' ? null : prev))}
+                >
                   <CartesianGrid strokeDasharray="3 3" />
                   <XAxis
                     dataKey="distance"
@@ -413,18 +518,57 @@ export default function TrailAnalyzer() {
                     formatter={(value) => [typeof value === 'number' ? `${value.toFixed(1)} m` : value, 'Elevation']}
                     labelFormatter={(value) => `Distance: ${typeof value === 'number' ? value.toFixed(2) : value} km`}
                   />
-                  <Legend />
-                  <Line type="monotone" dataKey="elevation" stroke="#8884d8" dot={false} name="Elevation" />
+                  {map && (
+                    <defs>
+                      <linearGradient id="slopeGradient" x1="0" y1="0" x2="1" y2="0">
+                        {map.gradientStops.map((stop, i) => (
+                          <stop key={i} offset={stop.offset} stopColor={stop.color} />
+                        ))}
+                      </linearGradient>
+                    </defs>
+                  )}
+                  <Line
+                    type="monotone"
+                    dataKey="elevation"
+                    stroke={map ? 'url(#slopeGradient)' : '#8884d8'}
+                    strokeWidth={3}
+                    dot={false}
+                    activeDot={{ r: 5, fill: '#2563eb', stroke: '#fff' }}
+                    name="Elevation"
+                    isAnimationActive={false}
+                  />
+                  {/* Point hovered on the map, shown on the graph */}
+                  {hover?.source === 'map' && hoverPoint && (
+                    <ReferenceLine x={hoverPoint.distance} stroke="#2563eb" strokeDasharray="4 2" />
+                  )}
+                  {hover?.source === 'map' && hoverPoint && (
+                    <ReferenceDot
+                      x={hoverPoint.distance}
+                      y={hoverPoint.elevation}
+                      r={5}
+                      fill="#2563eb"
+                      stroke="#fff"
+                      label={{ value: `${hoverPoint.distance.toFixed(2)} km · ${hoverPoint.elevation.toFixed(0)} m`, position: hoverPoint.distance < s.totalDistance * 0.1 ? 'right' : hoverPoint.distance > s.totalDistance * 0.9 ? 'left' : 'top', fontSize: 12 }}
+                    />
+                  )}
                 </LineChart>
               </ResponsiveContainer>
+            </div>
+            <div className="flex flex-wrap justify-center gap-4 mt-1 text-xs">
+              {SLOPE_LEGEND.map(([color, label]) => (
+                <span key={color} className="flex items-center gap-1">
+                  <span className="inline-block w-6 h-1 rounded" style={{ background: color }} />
+                  {label}
+                </span>
+              ))}
             </div>
           </div>
 
           {/* Trail Map */}
           {map && (
-            <div className="mb-6">
-              <h2 className="text-xl font-semibold mb-2">Trail Map with Slope Difficulty</h2>
-              <div className="relative border rounded-lg overflow-hidden h-[32rem]">
+            <div className={maximized ? 'order-1 flex-[3] min-h-0 flex flex-col' : 'mb-6'}>
+              {!maximized && <h2 className="text-xl font-semibold mb-2">Trail Map with Slope Difficulty</h2>}
+              <div className={`relative border rounded-lg overflow-hidden ${maximized ? 'flex-1 min-h-0' : 'h-[32rem]'}`}>
                 <MapContainer bounds={map.bounds} className="h-full w-full" scrollWheelZoom>
                   <LayersControl position="topright">
                     <LayersControl.BaseLayer checked name="OpenTopoMap (topographic)">
@@ -445,9 +589,39 @@ export default function TrailAnalyzer() {
                   {map.lines.map((line, i) => (
                     <Polyline key={i} positions={line.positions} pathOptions={{ color: line.color, weight: 4, opacity: 0.9 }} />
                   ))}
+                  {/* Point hovered on the graph or the map, shown on the map */}
+                  {hoverPoint && (
+                    <CircleMarker
+                      center={[hoverPoint.lat, hoverPoint.lon]}
+                      radius={7}
+                      pathOptions={{ color: '#fff', weight: 2, fillColor: '#2563eb', fillOpacity: 1 }}
+                      interactive={false}
+                    >
+                      <MapTooltip permanent direction="top" offset={[0, -8]}>
+                        {hoverPoint.distance.toFixed(2)} km · {hoverPoint.elevation.toFixed(0)} m
+                      </MapTooltip>
+                    </CircleMarker>
+                  )}
+                  <MapHover points={data} onHover={handleMapHover} />
                   <ScaleControl position="bottomleft" metric imperial={false} />
                   <FitBounds bounds={map.bounds} />
+                  <MapResize bounds={map.bounds} fitKey={maximized} />
                 </MapContainer>
+
+                {/* Maximise / restore button, below the zoom buttons */}
+                <button
+                  type="button"
+                  onClick={() => setMaximized((m) => !m)}
+                  title={maximized ? 'Back to normal view (Esc)' : 'Maximise map and elevation profile'}
+                  aria-label={maximized ? 'Back to normal view' : 'Maximise map and elevation profile'}
+                  className="absolute top-[82px] left-[10px] z-[1000] w-[34px] h-[34px] flex items-center justify-center bg-white rounded border-2 border-black/20 bg-clip-padding hover:bg-gray-100 cursor-pointer"
+                >
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#333" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    {maximized
+                      ? <path d="M6 1v5H1M10 1v5h5M6 15v-5H1M10 15v-5h5" />
+                      : <path d="M1 6V1h5M15 6V1h-5M1 10v5h5M15 10v5h-5" />}
+                  </svg>
+                </button>
 
                 {/* Legend */}
                 <div className="absolute bottom-6 right-2 z-[1000] bg-white/90 rounded-md shadow px-3 py-2 text-xs">
@@ -462,6 +636,7 @@ export default function TrailAnalyzer() {
               </div>
             </div>
           )}
+          </div>
 
           {/* Details sections */}
           <div className="mt-6 grid grid-cols-1 md:grid-cols-2 gap-4">
