@@ -1,6 +1,10 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { MapContainer, TileLayer, LayersControl, Polyline, ScaleControl, CircleMarker, Tooltip as MapTooltip, useMap, useMapEvents } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
+import {
+  LPH_FALLBACK, LPH_MIN, LPH_MAX, LPH_COOL_TEMP, LPH_HOT_TEMP,
+  litresPerHourFromTemp, hikingWater, fetchHikeTemperature,
+} from './water.js';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceDot } from 'recharts';
 
 // ---------- Constants ----------
@@ -283,6 +287,10 @@ export default function TrailAnalyzer() {
   const [hover, setHover] = useState(null);
   // Map and elevation graph fill the browser window; everything else is hidden
   const [maximized, setMaximized] = useState(false);
+  // Temperature at the trail: { status: 'idle' | 'loading' | 'ok' | 'error', temp, source, years }
+  const [weather, setWeather] = useState({ status: 'idle' });
+  // Litres per hour per person typed by the user; null = use the value from the temperature
+  const [lphOverride, setLphOverride] = useState(null);
 
   useEffect(() => {
     if (!maximized) return undefined;
@@ -338,19 +346,38 @@ export default function TrailAnalyzer() {
     if (!s) return null;
     const hours = estimateHours(s.totalDistance, s.totalAscent, walkingSpeed);
     const minutes = hoursToMinutes(hours);
-    const multiplier = s.difficulty.startsWith('Hard') ? 1.3 : s.difficulty.startsWith('Moderate') ? 1.2 : 1.1;
-    const waterNeeded = (hours * 0.5 + s.totalAscent / 1000) * multiplier;
     const start = parseDateTimeLocal(startDateTime);
     const finish = start ? computeFinish(start, hours) : null;
     return {
+      hours,
       minutes,
       baseMinutes: hoursToMinutes(s.totalDistance / walkingSpeed),
       withAscentMinutes: hoursToMinutes(s.totalDistance / walkingSpeed + s.totalAscent / 600),
-      waterNeeded,
       start,
       finish,
     };
   }, [s, walkingSpeed, startDateTime]);
+
+  // Temperature over the hiking hours at the trail start. Waits briefly so dragging the speed slider
+  // does not send a request for every step.
+  const firstPoint = data[0];
+  const weatherHours = timing?.hours;
+  useEffect(() => {
+    const start = parseDateTimeLocal(startDateTime);
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      if (!firstPoint || !start || !(weatherHours >= 0)) { setWeather({ status: 'idle' }); return; }
+      setWeather((w) => ({ ...w, status: 'loading' }));
+      fetchHikeTemperature(firstPoint.lat, firstPoint.lon, start, weatherHours, controller.signal)
+        .then((r) => setWeather({ status: 'ok', ...r }))
+        .catch((e) => { if (e.name !== 'AbortError') setWeather({ status: 'error' }); });
+    }, 600);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [firstPoint, startDateTime, weatherHours]);
+
+  const lphFromTemp = weather.status === 'ok' ? litresPerHourFromTemp(weather.temp) : LPH_FALLBACK;
+  const litresPerHour = lphOverride ?? lphFromTemp;
+  const water = timing ? { hikingPerPerson: hikingWater(litresPerHour, timing.hours) } : null;
 
   // Map geometry is computed once per file
   const map = useMemo(() => {
@@ -483,8 +510,53 @@ export default function TrailAnalyzer() {
                 <h3 className="font-medium text-purple-800">Difficulty & Water</h3>
                 <ul className="mt-2">
                   <li><strong>Trail Difficulty:</strong> {s.difficulty}</li>
-                  <li><strong>Water Required:</strong> {timing.waterNeeded.toFixed(1)} liters</li>
                 </ul>
+                <div className="mt-3 pt-2 border-t">
+                  <p>
+                    <strong>Temperature:</strong>{' '}
+                    {weather.status === 'loading' && 'loading…'}
+                    {weather.status === 'error' && 'not available'}
+                    {weather.status === 'ok' && (
+                      <>
+                        {weather.temp.toFixed(1)} °C{' '}
+                        <span className="text-xs text-gray-500">
+                          {weather.source === 'forecast' && '(forecast for the hiking hours)'}
+                          {weather.source === 'archive' && '(measured on that day)'}
+                          {weather.source === 'history' && `(average for these dates, ${weather.years})`}
+                        </span>
+                      </>
+                    )}
+                  </p>
+                  <label className="block mt-2" htmlFor="litresPerHour">
+                    <strong>Water per hour per person:</strong>{' '}
+                    <input
+                      id="litresPerHour"
+                      type="number"
+                      min="0.1"
+                      max="3"
+                      step="0.05"
+                      className="w-20 border rounded px-1"
+                      value={litresPerHour}
+                      onChange={(e) => {
+                        const v = parseFloat(e.target.value);
+                        setLphOverride(Number.isFinite(v) && v > 0 ? v : null);
+                      }}
+                    />{' '}
+                    L/h
+                  </label>
+                  {lphOverride !== null ? (
+                    <button type="button" className="text-xs text-blue-600 underline" onClick={() => setLphOverride(null)}>
+                      Reset to {lphFromTemp.toFixed(2)} L/h from temperature
+                    </button>
+                  ) : (
+                    <p className="text-xs text-gray-500">
+                      {weather.status === 'ok'
+                        ? `From temperature: ${LPH_MIN} L/h at ${LPH_COOL_TEMP} °C up to ${LPH_MAX} L/h at ${LPH_HOT_TEMP} °C.`
+                        : `Default ${LPH_FALLBACK} L/h until a temperature is available.`}
+                    </p>
+                  )}
+                  <p className="mt-2"><strong>Hiking water per person:</strong> {water.hikingPerPerson.toFixed(1)} litres</p>
+                </div>
               </div>
             </div>
           </div>
