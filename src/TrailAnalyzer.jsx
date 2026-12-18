@@ -261,6 +261,8 @@ function MapResize({ bounds, fitKey }) {
 
 const GROUP_MIN = 1;
 const GROUP_MAX = 30;
+const DAYS_MIN = 1;
+const DAYS_MAX = 30;
 
 // Whole number from an input value, kept within min..max (min when empty or not a number)
 function clampInt(value, min, max) {
@@ -301,6 +303,9 @@ export default function TrailAnalyzer() {
   // Litres per hour per person typed by the user; null = use the value from the temperature
   const [lphOverride, setLphOverride] = useState(null);
   const [groupSize, setGroupSize] = useState(1);
+  const [days, setDays] = useState(1);
+  // Litres per person per night: dinner, drinking during the night and breakfast
+  const [overnightLitres, setOvernightLitres] = useState(1);
 
   useEffect(() => {
     if (!maximized) return undefined;
@@ -388,8 +393,11 @@ export default function TrailAnalyzer() {
   const lphFromTemp = weather.status === 'ok' ? litresPerHourFromTemp(weather.temp) : LPH_FALLBACK;
   const litresPerHour = lphOverride ?? lphFromTemp;
   const water = timing ? (() => {
-    const perPerson = hikingWater(litresPerHour, timing.hours);
-    return { perPerson, group: perPerson * groupSize };
+    const hiking = hikingWater(litresPerHour, timing.hours);
+    const nights = days - 1;
+    const overnight = nights * overnightLitres;
+    const perPerson = hiking + overnight;
+    return { hiking, nights, overnight, perPerson, group: perPerson * groupSize };
   })() : null;
 
   // Map geometry is computed once per file
@@ -482,6 +490,43 @@ export default function TrailAnalyzer() {
               />
               <p className="text-sm text-gray-500 mt-1">{GROUP_MIN} to {GROUP_MAX}</p>
             </div>
+            <div>
+              <label className="block text-gray-700 text-sm font-bold mb-2" htmlFor="days">
+                Number of Days:
+              </label>
+              <input
+                type="number"
+                id="days"
+                min={DAYS_MIN}
+                max={DAYS_MAX}
+                step="1"
+                className="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none"
+                value={days}
+                onChange={(e) => setDays(clampInt(e.target.value, DAYS_MIN, DAYS_MAX))}
+              />
+              <p className="text-sm text-gray-500 mt-1">{days - 1} {days - 1 === 1 ? 'night' : 'nights'} on the trail</p>
+            </div>
+            {days > 1 && (
+              <div className="sm:col-span-2">
+                <label className="block text-gray-700 text-sm font-bold mb-2" htmlFor="overnightLitres">
+                  Overnight Water per Person per Night (litres):
+                </label>
+                <input
+                  type="number"
+                  id="overnightLitres"
+                  min="0"
+                  max="10"
+                  step="0.1"
+                  className="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none"
+                  value={overnightLitres}
+                  onChange={(e) => {
+                    const v = parseFloat(e.target.value);
+                    setOvernightLitres(Number.isFinite(v) ? Math.min(10, Math.max(0, v)) : 0);
+                  }}
+                />
+                <p className="text-sm text-gray-500 mt-1">Dinner, drinking during the night and breakfast</p>
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -588,10 +633,36 @@ export default function TrailAnalyzer() {
                         : `Default ${LPH_FALLBACK} L/h until a temperature is available.`}
                     </p>
                   )}
-                  <p className="mt-2"><strong>Water per person:</strong> {water.perPerson.toFixed(1)} litres</p>
-                  {groupSize > 1 && (
-                    <p><strong>Water for the group ({groupSize} people):</strong> {water.group.toFixed(1)} litres</p>
-                  )}
+                  <table className="mt-2 w-full text-sm">
+                    <thead>
+                      <tr className="text-left">
+                        <th className="font-semibold">Water</th>
+                        <th className="font-semibold text-right">Per person</th>
+                        {groupSize > 1 && <th className="font-semibold text-right">Group ({groupSize})</th>}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {water.nights > 0 && (
+                        <>
+                          <tr>
+                            <td>Hiking</td>
+                            <td className="text-right">{water.hiking.toFixed(1)} L</td>
+                            {groupSize > 1 && <td className="text-right">{(water.hiking * groupSize).toFixed(1)} L</td>}
+                          </tr>
+                          <tr>
+                            <td>Overnight ({water.nights} {water.nights === 1 ? 'night' : 'nights'})</td>
+                            <td className="text-right">{water.overnight.toFixed(1)} L</td>
+                            {groupSize > 1 && <td className="text-right">{(water.overnight * groupSize).toFixed(1)} L</td>}
+                          </tr>
+                        </>
+                      )}
+                      <tr className="font-bold border-t">
+                        <td>Total</td>
+                        <td className="text-right">{water.perPerson.toFixed(1)} L</td>
+                        {groupSize > 1 && <td className="text-right">{water.group.toFixed(1)} L</td>}
+                      </tr>
+                    </tbody>
+                  </table>
                 </div>
               </div>
             </div>
