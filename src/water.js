@@ -94,3 +94,47 @@ export async function fetchHikeTemperature(lat, lon, start, hours, signal, today
   if (!Number.isFinite(temp)) throw new Error('No past temperatures for these hours');
   return { temp, source, years: `${years[years.length - 1]}–${years[0]}` };
 }
+
+// ---------- Water points (OpenStreetMap via the Overpass API) ----------
+
+const OVERPASS_URL = 'https://overpass-api.de/api/interpreter';
+const WATER_TYPES = [
+  ['amenity', 'drinking_water', 'Drinking water'],
+  ['amenity', 'water_point', 'Water point'],
+  ['man_made', 'water_tap', 'Water tap'],
+  ['natural', 'spring', 'Spring'],
+];
+
+// Overpass query for all water points in a box [[south, west], [north, east]], padded by `padDeg`
+export function waterPointsQuery(bounds, padDeg = 0.01) {
+  const [[s, w], [n, e]] = bounds;
+  const box = [s - padDeg, w - padDeg, n + padDeg, e + padDeg].map((v) => v.toFixed(5)).join(',');
+  const parts = WATER_TYPES.map(([k, v]) => `nwr["${k}"="${v}"](${box});`).join('');
+  return `[out:json][timeout:25];(${parts});out center tags;`;
+}
+
+// Overpass elements -> [{ id, lat, lon, type, name, drinkable: true | false | null }]
+export function parseWaterPoints(elements) {
+  return (elements || []).map((el) => {
+    const tags = el.tags || {};
+    const lat = el.lat ?? el.center?.lat;
+    const lon = el.lon ?? el.center?.lon;
+    const match = WATER_TYPES.find(([k, v]) => tags[k] === v);
+    if (!match || !Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+    const dw = tags.drinking_water;
+    const drinkable = dw === 'yes' || dw === 'treated' ? true
+      : dw === 'no' || dw === 'conditional' ? false
+        : match[1] === 'drinking_water' ? true : null;
+    return { id: `${el.type}/${el.id}`, lat, lon, type: match[2], name: tags.name || '', drinkable };
+  }).filter(Boolean);
+}
+
+export async function fetchWaterPoints(bounds, signal) {
+  const res = await fetch(OVERPASS_URL, {
+    method: 'POST',
+    body: new URLSearchParams({ data: waterPointsQuery(bounds) }),
+    signal,
+  });
+  if (!res.ok) throw new Error(`Water points service error ${res.status}`);
+  return parseWaterPoints((await res.json()).elements);
+}
