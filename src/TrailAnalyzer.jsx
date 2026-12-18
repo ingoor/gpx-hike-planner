@@ -1,6 +1,10 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
-import { MapContainer, TileLayer, LayersControl, Polyline, ScaleControl, CircleMarker, Tooltip as MapTooltip, useMap, useMapEvents } from 'react-leaflet';
+import { MapContainer, TileLayer, LayersControl, LayerGroup, Polyline, ScaleControl, CircleMarker, Tooltip as MapTooltip, useMap, useMapEvents } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
+import {
+  LPH_FALLBACK, LPH_MIN, LPH_MAX, LPH_COOL_TEMP, LPH_HOT_TEMP,
+  litresPerHourFromTemp, hikingWater, fetchHikeTemperature, fetchWaterPoints,
+} from './water.js';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceDot } from 'recharts';
 
 // ---------- Constants ----------
@@ -255,6 +259,35 @@ function MapResize({ bounds, fitKey }) {
   return null;
 }
 
+const WATER_POINT_MAX_M = 1000; // water points farther than this from the trail are not shown
+
+// For each water point: distance along the trail (km) of the nearest trail point and how far off the trail it is (m).
+// Points more than maxM from the trail are dropped. Sorted by distance along the trail.
+export function waterPointsAlongTrail(waterPoints, trailPoints, maxM = WATER_POINT_MAX_M) {
+  return waterPoints.map((wp) => {
+    let best = Infinity;
+    let at = 0;
+    trailPoints.forEach((p) => {
+      const d = calculateDistance(wp.lat, wp.lon, p.lat, p.lon);
+      if (d < best) { best = d; at = p.distance; }
+    });
+    return { ...wp, offTrailM: best * 1000, atKm: at };
+  }).filter((wp) => wp.offTrailM <= maxM).sort((a, b) => a.atKm - b.atKm);
+}
+
+const WATER_POINT_COLOR = { true: '#0284c7', false: '#9ca3af', null: '#38bdf8' };
+
+const GROUP_MIN = 1;
+const GROUP_MAX = 30;
+const DAYS_MIN = 1;
+const DAYS_MAX = 30;
+
+// Whole number from an input value, kept within min..max (min when empty or not a number)
+function clampInt(value, min, max) {
+  const n = Math.round(Number(value));
+  return Number.isFinite(n) && value !== '' ? Math.min(max, Math.max(min, n)) : min;
+}
+
 const HOVER_RADIUS_PX = 25; // how close the mouse must be to the track on the map
 
 // Reports the trail point under the mouse on the map
@@ -283,6 +316,16 @@ export default function TrailAnalyzer() {
   const [hover, setHover] = useState(null);
   // Map and elevation graph fill the browser window; everything else is hidden
   const [maximized, setMaximized] = useState(false);
+  // Temperature at the trail: { status: 'idle' | 'loading' | 'ok' | 'error', temp, source, years }
+  const [weather, setWeather] = useState({ status: 'idle' });
+  // Litres per hour per person typed by the user; null = use the value from the temperature
+  const [lphOverride, setLphOverride] = useState(null);
+  const [groupSize, setGroupSize] = useState(1);
+  const [days, setDays] = useState(1);
+  // Litres per person per night: dinner, drinking during the night and breakfast
+  const [overnightLitres, setOvernightLitres] = useState(1);
+  // Water points near the trail: { status: 'idle' | 'loading' | 'ok' | 'error', points }
+  const [waterPoints, setWaterPoints] = useState({ status: 'idle', points: [] });
 
   useEffect(() => {
     if (!maximized) return undefined;
@@ -338,19 +381,44 @@ export default function TrailAnalyzer() {
     if (!s) return null;
     const hours = estimateHours(s.totalDistance, s.totalAscent, walkingSpeed);
     const minutes = hoursToMinutes(hours);
-    const multiplier = s.difficulty.startsWith('Hard') ? 1.3 : s.difficulty.startsWith('Moderate') ? 1.2 : 1.1;
-    const waterNeeded = (hours * 0.5 + s.totalAscent / 1000) * multiplier;
     const start = parseDateTimeLocal(startDateTime);
     const finish = start ? computeFinish(start, hours) : null;
     return {
+      hours,
       minutes,
       baseMinutes: hoursToMinutes(s.totalDistance / walkingSpeed),
       withAscentMinutes: hoursToMinutes(s.totalDistance / walkingSpeed + s.totalAscent / 600),
-      waterNeeded,
       start,
       finish,
     };
   }, [s, walkingSpeed, startDateTime]);
+
+  // Temperature over the hiking hours at the trail start. Waits briefly so dragging the speed slider
+  // does not send a request for every step.
+  const firstPoint = data[0];
+  const weatherHours = timing?.hours;
+  useEffect(() => {
+    const start = parseDateTimeLocal(startDateTime);
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      if (!firstPoint || !start || !(weatherHours >= 0)) { setWeather({ status: 'idle' }); return; }
+      setWeather((w) => ({ ...w, status: 'loading' }));
+      fetchHikeTemperature(firstPoint.lat, firstPoint.lon, start, weatherHours, controller.signal)
+        .then((r) => setWeather({ status: 'ok', ...r }))
+        .catch((e) => { if (e.name !== 'AbortError') setWeather({ status: 'error' }); });
+    }, 600);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [firstPoint, startDateTime, weatherHours]);
+
+  const lphFromTemp = weather.status === 'ok' ? litresPerHourFromTemp(weather.temp) : LPH_FALLBACK;
+  const litresPerHour = lphOverride ?? lphFromTemp;
+  const water = timing ? (() => {
+    const hiking = hikingWater(litresPerHour, timing.hours);
+    const nights = days - 1;
+    const overnight = nights * overnightLitres;
+    const perPerson = hiking + overnight;
+    return { hiking, nights, overnight, perPerson, group: perPerson * groupSize };
+  })() : null;
 
   // Map geometry is computed once per file
   const map = useMemo(() => {
@@ -364,6 +432,19 @@ export default function TrailAnalyzer() {
       bounds: [[Math.min(...lats), Math.min(...lons)], [Math.max(...lats), Math.max(...lons)]],
     };
   }, [analysis]);
+
+  // Water points are loaded once per trail
+  useEffect(() => {
+    if (!map) return undefined;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      setWaterPoints({ status: 'loading', points: [] });
+      fetchWaterPoints(map.bounds, controller.signal)
+        .then((wps) => setWaterPoints({ status: 'ok', points: waterPointsAlongTrail(wps, analysis.points) }))
+        .catch((e) => { if (e.name !== 'AbortError') setWaterPoints({ status: 'error', points: [] }); });
+    }, 0);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [map, analysis]);
 
   return (
     <div className="p-4 max-w-6xl mx-auto">
@@ -422,6 +503,63 @@ export default function TrailAnalyzer() {
               <span>Moderate</span>
               <span>Fast</span>
             </div>
+          </div>
+
+          {/* Group size and trip length */}
+          <div className="w-full max-w-lg mt-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-gray-700 text-sm font-bold mb-2" htmlFor="groupSize">
+                Number of People:
+              </label>
+              <input
+                type="number"
+                id="groupSize"
+                min={GROUP_MIN}
+                max={GROUP_MAX}
+                step="1"
+                className="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none"
+                value={groupSize}
+                onChange={(e) => setGroupSize(clampInt(e.target.value, GROUP_MIN, GROUP_MAX))}
+              />
+              <p className="text-sm text-gray-500 mt-1">{GROUP_MIN} to {GROUP_MAX}</p>
+            </div>
+            <div>
+              <label className="block text-gray-700 text-sm font-bold mb-2" htmlFor="days">
+                Number of Days:
+              </label>
+              <input
+                type="number"
+                id="days"
+                min={DAYS_MIN}
+                max={DAYS_MAX}
+                step="1"
+                className="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none"
+                value={days}
+                onChange={(e) => setDays(clampInt(e.target.value, DAYS_MIN, DAYS_MAX))}
+              />
+              <p className="text-sm text-gray-500 mt-1">{days - 1} {days - 1 === 1 ? 'night' : 'nights'} on the trail</p>
+            </div>
+            {days > 1 && (
+              <div className="sm:col-span-2">
+                <label className="block text-gray-700 text-sm font-bold mb-2" htmlFor="overnightLitres">
+                  Overnight Water per Person per Night (litres):
+                </label>
+                <input
+                  type="number"
+                  id="overnightLitres"
+                  min="0"
+                  max="10"
+                  step="0.1"
+                  className="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none"
+                  value={overnightLitres}
+                  onChange={(e) => {
+                    const v = parseFloat(e.target.value);
+                    setOvernightLitres(Number.isFinite(v) ? Math.min(10, Math.max(0, v)) : 0);
+                  }}
+                />
+                <p className="text-sm text-gray-500 mt-1">Dinner, drinking during the night and breakfast</p>
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -483,8 +621,82 @@ export default function TrailAnalyzer() {
                 <h3 className="font-medium text-purple-800">Difficulty & Water</h3>
                 <ul className="mt-2">
                   <li><strong>Trail Difficulty:</strong> {s.difficulty}</li>
-                  <li><strong>Water Required:</strong> {timing.waterNeeded.toFixed(1)} liters</li>
                 </ul>
+                <div className="mt-3 pt-2 border-t">
+                  <p>
+                    <strong>Temperature:</strong>{' '}
+                    {weather.status === 'loading' && 'loading…'}
+                    {weather.status === 'error' && 'not available'}
+                    {weather.status === 'ok' && (
+                      <>
+                        {weather.temp.toFixed(1)} °C{' '}
+                        <span className="text-xs text-gray-500">
+                          {weather.source === 'forecast' && '(forecast for the hiking hours)'}
+                          {weather.source === 'archive' && '(measured on that day)'}
+                          {weather.source === 'history' && `(average for these dates, ${weather.years})`}
+                        </span>
+                      </>
+                    )}
+                  </p>
+                  <label className="block mt-2" htmlFor="litresPerHour">
+                    <strong>Water per hour per person:</strong>{' '}
+                    <input
+                      id="litresPerHour"
+                      type="number"
+                      min="0.1"
+                      max="3"
+                      step="0.05"
+                      className="w-20 border rounded px-1"
+                      value={litresPerHour}
+                      onChange={(e) => {
+                        const v = parseFloat(e.target.value);
+                        setLphOverride(Number.isFinite(v) && v > 0 ? v : null);
+                      }}
+                    />{' '}
+                    L/h
+                  </label>
+                  {lphOverride !== null ? (
+                    <button type="button" className="text-xs text-blue-600 underline" onClick={() => setLphOverride(null)}>
+                      Reset to {lphFromTemp.toFixed(2)} L/h from temperature
+                    </button>
+                  ) : (
+                    <p className="text-xs text-gray-500">
+                      {weather.status === 'ok'
+                        ? `From temperature: ${LPH_MIN} L/h at ${LPH_COOL_TEMP} °C up to ${LPH_MAX} L/h at ${LPH_HOT_TEMP} °C.`
+                        : `Default ${LPH_FALLBACK} L/h until a temperature is available.`}
+                    </p>
+                  )}
+                  <table className="mt-2 w-full text-sm">
+                    <thead>
+                      <tr className="text-left">
+                        <th className="font-semibold">Water</th>
+                        <th className="font-semibold text-right">Per person</th>
+                        {groupSize > 1 && <th className="font-semibold text-right">Group ({groupSize})</th>}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {water.nights > 0 && (
+                        <>
+                          <tr>
+                            <td>Hiking</td>
+                            <td className="text-right">{water.hiking.toFixed(1)} L</td>
+                            {groupSize > 1 && <td className="text-right">{(water.hiking * groupSize).toFixed(1)} L</td>}
+                          </tr>
+                          <tr>
+                            <td>Overnight ({water.nights} {water.nights === 1 ? 'night' : 'nights'})</td>
+                            <td className="text-right">{water.overnight.toFixed(1)} L</td>
+                            {groupSize > 1 && <td className="text-right">{(water.overnight * groupSize).toFixed(1)} L</td>}
+                          </tr>
+                        </>
+                      )}
+                      <tr className="font-bold border-t">
+                        <td>Total</td>
+                        <td className="text-right">{water.perPerson.toFixed(1)} L</td>
+                        {groupSize > 1 && <td className="text-right">{water.group.toFixed(1)} L</td>}
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
               </div>
             </div>
           </div>
@@ -585,6 +797,27 @@ export default function TrailAnalyzer() {
                         attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
                       />
                     </LayersControl.BaseLayer>
+                    <LayersControl.Overlay checked name="Water points">
+                      <LayerGroup>
+                        {waterPoints.points.map((wp) => (
+                          <CircleMarker
+                            key={wp.id}
+                            center={[wp.lat, wp.lon]}
+                            radius={6}
+                            pathOptions={{ color: '#fff', weight: 2, fillColor: WATER_POINT_COLOR[wp.drinkable], fillOpacity: 1 }}
+                          >
+                            <MapTooltip direction="top" offset={[0, -6]}>
+                              <strong>{wp.type}</strong>{wp.name && ` · ${wp.name}`}<br />
+                              {wp.drinkable === true && 'Drinking water'}
+                              {wp.drinkable === false && 'Not drinking water'}
+                              {wp.drinkable === null && 'Drinkable: unknown'}
+                              <br />
+                              At {wp.atKm.toFixed(1)} km, {Math.round(wp.offTrailM)} m off the trail
+                            </MapTooltip>
+                          </CircleMarker>
+                        ))}
+                      </LayerGroup>
+                    </LayersControl.Overlay>
                   </LayersControl>
                   {map.lines.map((line, i) => (
                     <Polyline key={i} positions={line.positions} pathOptions={{ color: line.color, weight: 4, opacity: 0.9 }} />
@@ -632,6 +865,13 @@ export default function TrailAnalyzer() {
                       {label}
                     </div>
                   ))}
+                  <div className="font-bold mt-2 mb-1">Water Points</div>
+                  {[['true', 'Drinking water'], ['null', 'Drinkable: unknown'], ['false', 'Not drinking water']].map(([k, label]) => (
+                    <div key={k} className="flex items-center gap-2">
+                      <span className="inline-block w-3 h-3 rounded-full border border-white" style={{ background: WATER_POINT_COLOR[k] }} />
+                      {label}
+                    </div>
+                  ))}
                 </div>
               </div>
             </div>
@@ -652,6 +892,42 @@ export default function TrailAnalyzer() {
                 <li><strong>With Elevation Gain:</strong> {formatDuration(timing.withAscentMinutes)}</li>
                 <li><strong>Total Estimated Time:</strong> {formatDuration(timing.minutes)}</li>
               </ul>
+            </div>
+
+            <div className="p-4 bg-sky-50 rounded-lg md:col-span-2">
+              <h2 className="text-xl font-semibold mb-2 text-sky-800">Water Points Along the Trail</h2>
+              {waterPoints.status === 'loading' && <p>Loading water points…</p>}
+              {waterPoints.status === 'error' && <p>Water points could not be loaded. Try again later.</p>}
+              {waterPoints.status === 'ok' && waterPoints.points.length === 0 && (
+                <p>No water points found within {WATER_POINT_MAX_M / 1000} km of the trail.</p>
+              )}
+              {waterPoints.status === 'ok' && waterPoints.points.length > 0 && (
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="text-left">
+                      <th className="font-semibold">At km</th>
+                      <th className="font-semibold">Type</th>
+                      <th className="font-semibold">Name</th>
+                      <th className="font-semibold">Drinkable</th>
+                      <th className="font-semibold text-right">Off trail</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {waterPoints.points.map((wp) => (
+                      <tr key={wp.id} className="border-t">
+                        <td>{wp.atKm.toFixed(1)}</td>
+                        <td>{wp.type}</td>
+                        <td>{wp.name || '–'}</td>
+                        <td>{wp.drinkable === true ? 'Yes' : wp.drinkable === false ? 'No' : 'Unknown'}</td>
+                        <td className="text-right">{Math.round(wp.offTrailM)} m</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+              <p className="text-xs text-gray-500 mt-2">
+                Springs, taps and drinking water within {WATER_POINT_MAX_M / 1000} km of the trail, from OpenStreetMap. Check locally that they flow.
+              </p>
             </div>
           </div>
         </>
