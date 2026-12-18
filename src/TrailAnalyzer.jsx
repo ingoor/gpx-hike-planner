@@ -259,6 +259,15 @@ function MapResize({ bounds, fitKey }) {
   return null;
 }
 
+const GROUP_MIN = 1;
+const GROUP_MAX = 30;
+
+// Whole number from an input value, kept within min..max (min when empty or not a number)
+function clampInt(value, min, max) {
+  const n = Math.round(Number(value));
+  return Number.isFinite(n) && value !== '' ? Math.min(max, Math.max(min, n)) : min;
+}
+
 const HOVER_RADIUS_PX = 25; // how close the mouse must be to the track on the map
 
 // Reports the trail point under the mouse on the map
@@ -291,6 +300,7 @@ export default function TrailAnalyzer() {
   const [weather, setWeather] = useState({ status: 'idle' });
   // Litres per hour per person typed by the user; null = use the value from the temperature
   const [lphOverride, setLphOverride] = useState(null);
+  const [groupSize, setGroupSize] = useState(1);
 
   useEffect(() => {
     if (!maximized) return undefined;
@@ -377,7 +387,10 @@ export default function TrailAnalyzer() {
 
   const lphFromTemp = weather.status === 'ok' ? litresPerHourFromTemp(weather.temp) : LPH_FALLBACK;
   const litresPerHour = lphOverride ?? lphFromTemp;
-  const water = timing ? { hikingPerPerson: hikingWater(litresPerHour, timing.hours) } : null;
+  const water = timing ? (() => {
+    const perPerson = hikingWater(litresPerHour, timing.hours);
+    return { perPerson, group: perPerson * groupSize };
+  })() : null;
 
   // Map geometry is computed once per file
   const map = useMemo(() => {
@@ -448,6 +461,26 @@ export default function TrailAnalyzer() {
               <span>Slow</span>
               <span>Moderate</span>
               <span>Fast</span>
+            </div>
+          </div>
+
+          {/* Group size and trip length */}
+          <div className="w-full max-w-lg mt-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-gray-700 text-sm font-bold mb-2" htmlFor="groupSize">
+                Number of People:
+              </label>
+              <input
+                type="number"
+                id="groupSize"
+                min={GROUP_MIN}
+                max={GROUP_MAX}
+                step="1"
+                className="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none"
+                value={groupSize}
+                onChange={(e) => setGroupSize(clampInt(e.target.value, GROUP_MIN, GROUP_MAX))}
+              />
+              <p className="text-sm text-gray-500 mt-1">{GROUP_MIN} to {GROUP_MAX}</p>
             </div>
           </div>
         </div>
@@ -555,7 +588,10 @@ export default function TrailAnalyzer() {
                         : `Default ${LPH_FALLBACK} L/h until a temperature is available.`}
                     </p>
                   )}
-                  <p className="mt-2"><strong>Hiking water per person:</strong> {water.hikingPerPerson.toFixed(1)} litres</p>
+                  <p className="mt-2"><strong>Water per person:</strong> {water.perPerson.toFixed(1)} litres</p>
+                  {groupSize > 1 && (
+                    <p><strong>Water for the group ({groupSize} people):</strong> {water.group.toFixed(1)} litres</p>
+                  )}
                 </div>
               </div>
             </div>
