@@ -3,7 +3,7 @@ import { MapContainer, TileLayer, LayersControl, LayerGroup, Polyline, ScaleCont
 import 'leaflet/dist/leaflet.css';
 import {
   LPH_FALLBACK, LPH_MIN, LPH_MAX, LPH_COOL_TEMP, LPH_HOT_TEMP,
-  litresPerHourFromTemp, hikingWater, fetchHikeTemperature, fetchWaterPoints,
+  litresPerHourFromTemp, hikingWater, ascentWater, ASCENT_ML_DEFAULT, ASCENT_ML_MAX, fetchHikeTemperature, fetchWaterPoints,
 } from './water.js';
 import { isFitFile, parseFitRecords } from './fit.js';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceDot } from 'recharts';
@@ -345,6 +345,8 @@ export default function TrailAnalyzer() {
   const [days, setDays] = useState(1);
   // Litres per person per night: dinner, drinking during the night and breakfast
   const [overnightLitres, setOvernightLitres] = useState(1);
+  // Extra millilitres per person per 100 m of ascent (0 switches it off)
+  const [ascentMl, setAscentMl] = useState(ASCENT_ML_DEFAULT);
   // Water points near the trail: { status: 'idle' | 'loading' | 'ok' | 'error', points }
   const [waterPoints, setWaterPoints] = useState({ status: 'idle', points: [] });
 
@@ -438,9 +440,10 @@ export default function TrailAnalyzer() {
   const water = timing ? (() => {
     const hiking = hikingWater(litresPerHour, timing.hours);
     const nights = days - 1;
+    const ascent = ascentWater(s.totalAscent, ascentMl);
     const overnight = nights * overnightLitres;
-    const perPerson = hiking + overnight;
-    return { hiking, nights, overnight, perPerson, group: perPerson * groupSize };
+    const perPerson = hiking + ascent + overnight;
+    return { hiking, ascent, nights, overnight, perPerson, group: perPerson * groupSize };
   })() : null;
 
   // Map geometry is computed once per file
@@ -689,6 +692,26 @@ export default function TrailAnalyzer() {
                         : `Default ${LPH_FALLBACK} L/h until a temperature is available.`}
                     </p>
                   )}
+                  <label className="block mt-2" htmlFor="ascentMl">
+                    <strong>Extra water per 100 m ascent:</strong>{' '}
+                    <input
+                      id="ascentMl"
+                      type="number"
+                      min="0"
+                      max={ASCENT_ML_MAX}
+                      step="10"
+                      className="w-20 border rounded px-1"
+                      value={ascentMl}
+                      onChange={(e) => {
+                        const v = parseFloat(e.target.value);
+                        setAscentMl(Number.isFinite(v) ? Math.min(ASCENT_ML_MAX, Math.max(0, v)) : 0);
+                      }}
+                    />{' '}
+                    ml
+                  </label>
+                  <p className="text-xs text-gray-500">
+                    Per person, for {s.totalAscent.toFixed(0)} m of ascent. Descent adds none. 0 switches it off.
+                  </p>
                   <table className="mt-2 w-full text-sm">
                     <thead>
                       <tr className="text-left">
@@ -698,19 +721,26 @@ export default function TrailAnalyzer() {
                       </tr>
                     </thead>
                     <tbody>
+                      {(water.ascent > 0 || water.nights > 0) && (
+                        <tr>
+                          <td>Hiking</td>
+                          <td className="text-right">{water.hiking.toFixed(1)} L</td>
+                          {groupSize > 1 && <td className="text-right">{(water.hiking * groupSize).toFixed(1)} L</td>}
+                        </tr>
+                      )}
+                      {water.ascent > 0 && (
+                        <tr>
+                          <td>Ascent ({s.totalAscent.toFixed(0)} m)</td>
+                          <td className="text-right">{water.ascent.toFixed(1)} L</td>
+                          {groupSize > 1 && <td className="text-right">{(water.ascent * groupSize).toFixed(1)} L</td>}
+                        </tr>
+                      )}
                       {water.nights > 0 && (
-                        <>
-                          <tr>
-                            <td>Hiking</td>
-                            <td className="text-right">{water.hiking.toFixed(1)} L</td>
-                            {groupSize > 1 && <td className="text-right">{(water.hiking * groupSize).toFixed(1)} L</td>}
-                          </tr>
-                          <tr>
-                            <td>Overnight ({water.nights} {water.nights === 1 ? 'night' : 'nights'})</td>
-                            <td className="text-right">{water.overnight.toFixed(1)} L</td>
-                            {groupSize > 1 && <td className="text-right">{(water.overnight * groupSize).toFixed(1)} L</td>}
-                          </tr>
-                        </>
+                        <tr>
+                          <td>Overnight ({water.nights} {water.nights === 1 ? 'night' : 'nights'})</td>
+                          <td className="text-right">{water.overnight.toFixed(1)} L</td>
+                          {groupSize > 1 && <td className="text-right">{(water.overnight * groupSize).toFixed(1)} L</td>}
+                        </tr>
                       )}
                       <tr className="font-bold border-t">
                         <td>Total</td>
