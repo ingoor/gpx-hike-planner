@@ -77,25 +77,31 @@ export function daylightCheck(start, finish, hours, lat, lon, greenH = MARGIN_GR
 }
 
 export const STOP_BEFORE_SUNSET_MIN_DEFAULT = 30;
-export const MORNING_START_DEFAULT = '07:00';
+export const MORNING_START_DEFAULT = '08:00'; // or 'sunrise'
 export const MAX_PLAN_DAYS = 30;
 const MIN_DAY_HOURS = 0.25;
 const FINISH_SLACK_H = 1 / 6; // up to 10 minutes past the stop time to finish the trail // a first day shorter than this is skipped: hiking starts the next morning
 
 // Plan hiking days by daylight: hike from the start until `stopBeforeSunsetMin` before sunset, then go on
-// each next morning at `morning` ("HH:MM"), until the trail is done.
+// each next morning at `morning` ('sunrise' at that day's start point, or a fixed "HH:MM"), until the trail is done.
 // Returns { legs (same shape as splitDays), startMoved (day 1 had no time left), tooLong (more than MAX_PLAN_DAYS) }.
 export function planDaylightDays(points, totalHours, start, timeAt, { stopBeforeSunsetMin = STOP_BEFORE_SUNSET_MIN_DEFAULT, morning = MORNING_START_DEFAULT } = {}) {
   if (!points?.length || !start || !(totalHours >= 0)) return { legs: [], startMoved: false, tooLong: false };
   const profile = trailProfile(points, totalHours, timeAt);
   const last = points.length - 1;
-  const [mh, mm] = (morning || MORNING_START_DEFAULT).split(':').map(Number);
+  const atSunrise = !morning || morning === 'sunrise';
+  const [mh, mm] = atSunrise ? [7, 0] : morning.split(':').map(Number);
   const bounds = [0];
   const starts = [];
   let done = 0; // planned hours already walked
   let startMoved = false;
   for (let k = 0; k <= MAX_PLAN_DAYS * 2 && done < totalHours - 1e-6 && starts.length < MAX_PLAN_DAYS; k++) {
-    const dayStart = k === 0 ? new Date(start) : new Date(start.getFullYear(), start.getMonth(), start.getDate() + k, mh || 0, mm || 0);
+    let dayStart = k === 0 ? new Date(start) : new Date(start.getFullYear(), start.getMonth(), start.getDate() + k, mh || 0, mm || 0);
+    if (k > 0 && atSunrise) {
+      const here = points[profile.indexAtHours(done)];
+      const { sunrise } = sunTimes(dayStart, here.lat, here.lon);
+      if (sunrise) dayStart = new Date(Math.ceil(sunrise.getTime() / 60000) * 60000);
+    }
     // Stop time: sunset at the end of today's leg minus the buffer (two passes: guess the end point, then refine)
     let available = 12;
     let p = points[profile.indexAtHours(done)];

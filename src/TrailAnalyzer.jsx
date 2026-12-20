@@ -907,14 +907,24 @@ export default function TrailAnalyzer() {
               <>
                 <div>
                   <label className="block text-gray-700 text-sm font-bold mb-2" htmlFor="morningStart">Next Days Start At:</label>
-                  <input
-                    type="time"
-                    id="morningStart"
-                    className="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none"
-                    value={morningStart}
-                    onChange={(e) => setMorningStart(e.target.value || MORNING_START_DEFAULT)}
-                  />
-                  <p className="text-sm text-gray-500 mt-1">Default {MORNING_START_DEFAULT}. Day 1 starts at the planned start.</p>
+                  <label className="flex items-center gap-2 text-sm mb-1">
+                    <input
+                      type="checkbox"
+                      checked={morningStart === 'sunrise'}
+                      onChange={(e) => setMorningStart(e.target.checked ? 'sunrise' : MORNING_START_DEFAULT)}
+                    />
+                    Sunrise
+                  </label>
+                  {morningStart !== 'sunrise' && (
+                    <input
+                      type="time"
+                      id="morningStart"
+                      className="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none"
+                      value={morningStart}
+                      onChange={(e) => setMorningStart(e.target.value || MORNING_START_DEFAULT)}
+                    />
+                  )}
+                  <p className="text-sm text-gray-500 mt-1">Default {MORNING_START_DEFAULT}, or tick Sunrise. Day 1 starts at the planned start.</p>
                 </div>
                 <div>
                   <label className="block text-gray-700 text-sm font-bold mb-2" htmlFor="stopBeforeSunset">Stop Hiking Before Sunset (minutes):</label>
