@@ -114,7 +114,7 @@ const OVERPASS_URLS = [
   'https://overpass.kumi.systems/api/interpreter',
 ];
 const OVERPASS_TIMEOUT_MS = 30000;
-const WATER_TYPES = [
+export const WATER_TYPES = [
   ['amenity', 'drinking_water', 'Drinking water'],
   ['amenity', 'water_point', 'Water point'],
   ['man_made', 'water_tap', 'Water tap'],
@@ -122,7 +122,8 @@ const WATER_TYPES = [
 ];
 
 // Overpass query for all water points in a box [[south, west], [north, east]], padded by `padDeg`
-export function waterPointsQuery(bounds, padDeg = 0.01) {
+// so that points up to 2 km off the trail are found
+export function waterPointsQuery(bounds, padDeg = 0.025) { // 0.025° ≈ 2.8 km north-south, ≥ 2 km east-west below 45° latitude
   const [[s, w], [n, e]] = bounds;
   const box = [s - padDeg, w - padDeg, n + padDeg, e + padDeg].map((v) => v.toFixed(5)).join(',');
   const parts = WATER_TYPES.map(([k, v]) => `nwr["${k}"="${v}"](${box});`).join('');
