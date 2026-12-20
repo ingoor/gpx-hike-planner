@@ -259,6 +259,15 @@ export function analyzePointGroups(inputGroups) {
   };
 }
 
+// Pans the map to a picked water point (#46)
+function PanTo({ point }) {
+  const map = useMap();
+  useEffect(() => {
+    if (point) map.setView([point.lat, point.lon], Math.max(map.getZoom(), 14), { animate: true });
+  }, [map, point]);
+  return null;
+}
+
 // Zooms the map to fit the trail whenever a new trail is loaded
 function FitBounds({ bounds }) {
   const map = useMap();
@@ -718,52 +727,7 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
   );
 }
 
-// ---------- Daylight at the finish (#19) ----------
-const DAYLIGHT_STYLE = {
-  green: 'bg-green-100 text-green-800',
-  amber: 'bg-amber-100 text-amber-800',
-  red: 'bg-red-100 text-red-800',
-  none: 'bg-gray-100 text-gray-700',
-};
 const clock = (d) => d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
-
-function DaylightLine({ d, multi }) {
-  const prefix = multi
-    ? `Day ${d.day}, ${d.start.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}: `
-    : '';
-  if (d.level === 'none') {
-    return <li className={`px-2 py-1 rounded ${DAYLIGHT_STYLE.none}`}>{prefix}No sunset on this day (polar day or night).</li>;
-  }
-  const marginMin = Math.round(d.marginH * 60);
-  const margin = marginMin >= 0
-    ? `${formatDuration(marginMin)} before sunset`
-    : `${formatDuration(-marginMin)} after sunset`;
-  return (
-    <li className={`px-2 py-1 rounded ${DAYLIGHT_STYLE[d.level]}`}>
-      {prefix}Finish {clock(d.finish)}, sunset {clock(d.sunset)}{d.dusk && `, dark ${clock(d.dusk)}`}: <strong>{margin}</strong>
-      {d.level === 'red' && ' (after dark, take a headlamp)'}
-      <br />
-      <span className="text-xs">
-        Latest start to finish by sunset: {clock(d.latestStart)}
-        {d.sunrise && `. Sunrise ${clock(d.sunrise)}`}
-        {d.startsInDark && ' (you start before sunrise)'}
-      </span>
-    </li>
-  );
-}
-
-function DaylightList({ items, greenMin = 60 }) {
-  return (
-    <li>
-      <ul className="space-y-1 text-sm">
-        {items.map((d) => <DaylightLine key={d.day} d={d} multi={items.length > 1} />)}
-      </ul>
-      <p className="text-xs text-gray-500 mt-1">
-        Green: {formatDuration(greenMin)} or more before sunset. Amber: less, or after sunset before dark (end of civil twilight). Red: after dark.
-      </p>
-    </li>
-  );
-}
 
 // ---------- Weather per hiking day (#17, #31) ----------
 const SOURCE_NOTE = {
@@ -1142,6 +1106,9 @@ export default function TrailAnalyzer() {
   // Key climbs and descents (#21); clicking one highlights it on the profile and map
   const keySections = useMemo(() => (analysis ? findKeySections(analysis.points, analysis.slopes) : { climbs: [], descents: [] }), [analysis]);
   const [selectedSectionState, setSelectedSectionState] = useState({ for: null, id: null });
+  // Water point picked in the table on Elevation & Map (#46); cleared when another trail loads
+  const [selectedWaterState, setSelectedWaterState] = useState({ for: null, id: null });
+  const elevationTopRef = useRef(null);
   const selectedSectionId = selectedSectionState.for === analysis ? selectedSectionState.id : null;
   const selectSection = (id) => setSelectedSectionState({ for: analysis, id: selectedSectionId === id ? null : id });
   const selectedSection = [...keySections.climbs, ...keySections.descents].find((x) => x.id === selectedSectionId) ?? null;
@@ -1215,6 +1182,13 @@ export default function TrailAnalyzer() {
   // Springs follow the "Hide springs" setting (#29); the other types their tick boxes (#25)
   const isTypeShown = (type) => (type === SPRING ? !hideSprings : !wpHiddenTypes.includes(type));
   const shownWaterPoints = waterPoints.points.filter((wp) => wp.offTrailM <= wpMaxM && isTypeShown(wp.type));
+  const selectedWater = selectedWaterState.for === analysis ? shownWaterPoints.find((wp) => wp.id === selectedWaterState.id) ?? null : null;
+  const pickWater = (id) => {
+    setSelectedWaterState({ for: analysis, id: selectedWater?.id === id ? null : id });
+    if (selectedWater?.id !== id) elevationTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+  // Water points on each hiking day (#46): by the km where they meet the trail
+  const waterPointsOnDay = (d, i) => shownWaterPoints.filter((wp) => wp.atKm >= d.fromKm && (i === weatherDays.length - 1 ? wp.atKm <= d.toKm + 1e-9 : wp.atKm < d.toKm));
 
   // Water points are loaded once per trail
   useEffect(() => {
@@ -1496,18 +1470,11 @@ export default function TrailAnalyzer() {
         {dayPlan.startMoved && <p className="mt-2 text-sm text-amber-800">The start is too close to sunset, so hiking begins the next morning.</p>}
         {dayPlan.tooLong && <p className="mt-2 text-sm text-red-700">The trail needs more than 30 days at this pace; the last day is shown as the rest.</p>}
       </Card>
-      {daylight.length > 0 && (
-        <Card title="Daylight" className="md:col-span-2">
-          <ul className="list-none">
-            <DaylightList items={daylight} greenMin={stopBeforeSunset} />
-          </ul>
-        </Card>
-      )}
     </div>
   );
 
   const elevationTab = s && (
-    <div>
+    <div ref={elevationTopRef} className="scroll-mt-28">
       {/* Map and elevation graph. When maximised they fill the window: map on top, slightly smaller graph below */}
           <div className={maximized ? 'fixed inset-0 z-[2000] bg-white p-3 flex flex-col gap-2' : ''}>
           {/* Elevation profile */}
@@ -1612,6 +1579,19 @@ export default function TrailAnalyzer() {
                       strokeWidth={1.5}
                     />
                   ))}
+                  {/* Water point picked in the table (#46) */}
+                  {selectedWater && data[selectedWater.atIndex] && <ReferenceLine x={selectedWater.atKm} stroke="#0f172a" strokeDasharray="4 2" />}
+                  {selectedWater && data[selectedWater.atIndex] && (
+                    <ReferenceDot
+                      x={selectedWater.atKm}
+                      y={data[selectedWater.atIndex].elevation}
+                      r={9}
+                      fill={WATER_POINT_COLOR[selectedWater.drinkable]}
+                      stroke="#0f172a"
+                      strokeWidth={3}
+                      label={{ value: `${selectedWater.type} · ${selectedWater.atKm.toFixed(1)} km`, position: data[selectedWater.atIndex].elevation > (s.minElevation + s.maxElevation) / 2 ? 'bottom' : 'top', offset: 14, fontSize: 12, fontWeight: 600 }}
+                    />
+                  )}
                   {/* Point hovered on the map, shown on the graph */}
                   {hover?.source === 'map' && hoverPoint && (
                     <ReferenceLine x={hoverPoint.distance} stroke="#2563eb" strokeDasharray="4 2" />
@@ -1745,6 +1725,21 @@ export default function TrailAnalyzer() {
                       </MapTooltip>
                     </Marker>
                   ))}
+                  {/* Water point picked in the table (#46) */}
+                  {selectedWater && (
+                    <CircleMarker
+                      key={`sel-${selectedWater.id}`}
+                      center={[selectedWater.lat, selectedWater.lon]}
+                      radius={11}
+                      pathOptions={{ color: '#0f172a', weight: 3, fillColor: WATER_POINT_COLOR[selectedWater.drinkable], fillOpacity: 1 }}
+                      eventHandlers={{ click: () => pickWater(selectedWater.id) }}
+                    >
+                      <MapTooltip permanent direction="top" offset={[0, -10]}>
+                        <strong>{selectedWater.type}</strong>{selectedWater.name && ` · ${selectedWater.name}`} · {selectedWater.atKm.toFixed(1)} km
+                      </MapTooltip>
+                    </CircleMarker>
+                  )}
+                  <PanTo point={selectedWater} />
                   {/* Point hovered on the graph or the map, shown on the map */}
                   {hoverPoint && (
                     <CircleMarker
@@ -1816,84 +1811,8 @@ export default function TrailAnalyzer() {
       <Card>
         <KeySections sections={keySections} selected={selectedSectionId} onSelect={selectSection} />
       </Card>
-    </div>
-  );
-
-  const waterTab = s && water && (
-    <div className="grid gap-4">
-      <Card title="Water Needed">
-        <dl className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <Stat label="Number of people" value={String(groupSize)} note="Set in Additional Parameters" />
-          <Stat label="Per person" value={`${water.perPerson.toFixed(1)} L`} note={`${effectiveDays} ${effectiveDays === 1 ? 'day' : 'days'}, ${water.nights} ${water.nights === 1 ? 'night' : 'nights'}`} />
-          <Stat label="Whole group" value={`${water.group.toFixed(1)} L`} />
-          <Stat label="Water per hour" value={`${litresPerHour.toFixed(2)} L/h`} note={weather.status === 'ok' ? `At ${weather.temp.toFixed(1)} °C` : 'Default until a temperature is loaded'} />
-        </dl>
-        <div className="overflow-x-auto mt-4">
-          <table className="w-full text-sm whitespace-nowrap [&_td]:px-2 [&_th]:px-2 [&_td]:py-1">
-            <thead>
-              <tr className="text-left text-slate-500">
-                <th className="font-medium">What</th>
-                <th className="font-medium text-right">Per person</th>
-                <th className="font-medium text-right">All {groupSize} {groupSize === 1 ? 'person' : 'people'}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {[
-                ['Hiking', `${formatDuration(timing.minutes)} at ${litresPerHour.toFixed(2)} L/h`, water.hiking],
-                ['Ascent', `${Math.round(s.totalAscent)} m at ${ascentMl} ml per 100 m`, water.ascent],
-                ['Overnight', `${water.nights} ${water.nights === 1 ? 'night' : 'nights'} at ${overnightLitres} L`, water.overnight],
-              ].map(([what, how, v]) => (
-                <tr key={what} className="border-t">
-                  <td>{what} <span className="text-xs text-slate-500">{how}</span></td>
-                  <td className="text-right">{v.toFixed(1)} L</td>
-                  <td className="text-right">{(v * groupSize).toFixed(1)} L</td>
-                </tr>
-              ))}
-              <tr className="border-t font-semibold">
-                <td>Total</td>
-                <td className="text-right">{water.perPerson.toFixed(1)} L</td>
-                <td className="text-right">{water.group.toFixed(1)} L</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <button type="button" className="mt-3 text-sm text-emerald-700 underline" onClick={() => setShowParams(true)}>Change water settings</button>
-      </Card>
-
-      {/* Water per day (#32) */}
-      {dayWater.length > 0 && (
-        <Card title="Water per Day">
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm whitespace-nowrap [&_td]:px-2 [&_th]:px-2 [&_td]:py-1">
-              <thead>
-                <tr className="text-left text-slate-500">
-                  <th className="font-medium">Day</th>
-                  <th className="font-medium">Date</th>
-                  <th className="font-medium text-right">Water per person</th>
-                  <th className="font-medium text-right">Total water ({groupSize} {groupSize === 1 ? 'person' : 'people'})</th>
-                </tr>
-              </thead>
-              <tbody>
-                {weatherDays.map((d, i) => dayWater[i] && (
-                  <tr key={d.day} className="border-t">
-                    <td>{d.start.toLocaleDateString(undefined, { weekday: 'long' })} <span className="text-slate-500">(day {d.day})</span></td>
-                    <td>{d.start.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}</td>
-                    <td className="text-right">{dayWater[i].perPerson.toFixed(1)} L</td>
-                    <td className="text-right">{(dayWater[i].perPerson * groupSize).toFixed(1)} L</td>
-                  </tr>
-                ))}
-                <tr className="border-t font-semibold">
-                  <td colSpan={2}>Total</td>
-                  <td className="text-right">{dayWater.reduce((t, w) => t + w.perPerson, 0).toFixed(1)} L</td>
-                  <td className="text-right">{(dayWater.reduce((t, w) => t + w.perPerson, 0) * groupSize).toFixed(1)} L</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <p className="text-xs text-slate-500 mt-2">Each day: hiking + ascent that day + the night after it (not after the last day).</p>
-        </Card>
-      )}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5">
+      {/* Water points table, moved from the Water tab (#46) */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 mt-4">
               <h3 className="font-semibold text-slate-900 mb-3">Water Points Along the Trail</h3>
               {waterPoints.status === 'loading' && <p>Loading water points…</p>}
               {waterPoints.status === 'error' && (
@@ -1947,7 +1866,12 @@ export default function TrailAnalyzer() {
                   </thead>
                   <tbody>
                     {shownWaterPoints.map((wp) => (
-                      <tr key={wp.id} className="border-t">
+                      <tr
+                        key={wp.id}
+                        className={`border-t cursor-pointer hover:bg-sky-50 ${selectedWater?.id === wp.id ? 'bg-sky-100 font-medium' : ''}`}
+                        onClick={() => pickWater(wp.id)}
+                        aria-selected={selectedWater?.id === wp.id}
+                      >
                         <td>{wp.atKm.toFixed(1)}</td>
                         <td>{wp.type}</td>
                         <td>{wp.name || '–'}</td>
@@ -1960,9 +1884,94 @@ export default function TrailAnalyzer() {
                 </div>
               )}
               <p className="text-xs text-gray-500 mt-2">
-                Springs, taps and drinking water up to {WATER_POINT_MAX_M / 1000} km off the trail, from OpenStreetMap. The filters also apply to the map. Check locally that they flow.
+                Springs, taps and drinking water up to {WATER_POINT_MAX_M / 1000} km off the trail, from OpenStreetMap. The filters also apply to the map and the graph. Click a row to show the point on the map and the elevation graph; click again to clear. Check locally that they flow.
               </p>
             </div>
+    </div>
+  );
+
+  const waterTab = s && water && (
+    <div className="grid gap-4">
+      <Card title="Water Needed">
+        <dl className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <Stat label="Number of people" value={String(groupSize)} note="Set in Additional Parameters" />
+          <Stat label="Per person" value={`${water.perPerson.toFixed(1)} L`} note={`${effectiveDays} ${effectiveDays === 1 ? 'day' : 'days'}, ${water.nights} ${water.nights === 1 ? 'night' : 'nights'}`} />
+          <Stat label="Whole group" value={`${water.group.toFixed(1)} L`} />
+          <Stat label="Water per hour" value={`${litresPerHour.toFixed(2)} L/h`} note={weather.status === 'ok' ? `At ${weather.temp.toFixed(1)} °C` : 'Default until a temperature is loaded'} />
+        </dl>
+        <div className="overflow-x-auto mt-4">
+          <table className="w-full text-sm whitespace-nowrap [&_td]:px-2 [&_th]:px-2 [&_td]:py-1">
+            <thead>
+              <tr className="text-left text-slate-500">
+                <th className="font-medium">What</th>
+                <th className="font-medium text-right">Per person</th>
+                <th className="font-medium text-right">All {groupSize} {groupSize === 1 ? 'person' : 'people'}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {[
+                ['Hiking', `${formatDuration(timing.minutes)} at ${litresPerHour.toFixed(2)} L/h`, water.hiking],
+                ['Ascent', `${Math.round(s.totalAscent)} m at ${ascentMl} ml per 100 m`, water.ascent],
+                ['Overnight', `${water.nights} ${water.nights === 1 ? 'night' : 'nights'} at ${overnightLitres} L`, water.overnight],
+              ].map(([what, how, v]) => (
+                <tr key={what} className="border-t">
+                  <td>{what} <span className="text-xs text-slate-500">{how}</span></td>
+                  <td className="text-right">{v.toFixed(1)} L</td>
+                  <td className="text-right">{(v * groupSize).toFixed(1)} L</td>
+                </tr>
+              ))}
+              <tr className="border-t font-semibold">
+                <td>Total</td>
+                <td className="text-right">{water.perPerson.toFixed(1)} L</td>
+                <td className="text-right">{water.group.toFixed(1)} L</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <button type="button" className="mt-3 text-sm text-emerald-700 underline" onClick={() => setShowParams(true)}>Change water settings</button>
+      </Card>
+
+      {/* Water per day (#32) */}
+      {dayWater.length > 0 && (
+        <Card title="Water per Day">
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm whitespace-nowrap [&_td]:px-2 [&_th]:px-2 [&_td]:py-1">
+              <thead>
+                <tr className="text-left text-slate-500">
+                  <th className="font-medium">Day</th>
+                  <th className="font-medium">Date</th>
+                  <th className="font-medium text-right">Water points</th>
+                  <th className="font-medium text-right">Water per person</th>
+                  <th className="font-medium text-right">Total water ({groupSize} {groupSize === 1 ? 'person' : 'people'})</th>
+                </tr>
+              </thead>
+              <tbody>
+                {weatherDays.map((d, i) => dayWater[i] && (
+                  <tr key={d.day} className="border-t">
+                    <td>{d.start.toLocaleDateString(undefined, { weekday: 'long' })} <span className="text-slate-500">(day {d.day})</span></td>
+                    <td>{d.start.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}</td>
+                    <td className="text-right">{waterPoints.status === 'ok' ? (() => {
+                      const pts = waterPointsOnDay(d, i);
+                      return pts.length === 0 ? <span className="text-red-700">0</span> : (
+                        <span title={pts.map((wp) => `km ${wp.atKm.toFixed(1)} ${wp.type}`).join(', ')}>{pts.length}<span className="text-xs text-slate-500"> (km {pts.slice(0, 4).map((wp) => wp.atKm.toFixed(1)).join(', ')}{pts.length > 4 ? ', …' : ''})</span></span>
+                      );
+                    })() : waterPoints.status === 'loading' ? '…' : '–'}</td>
+                    <td className="text-right">{dayWater[i].perPerson.toFixed(1)} L</td>
+                    <td className="text-right">{(dayWater[i].perPerson * groupSize).toFixed(1)} L</td>
+                  </tr>
+                ))}
+                <tr className="border-t font-semibold">
+                  <td colSpan={2}>Total</td>
+                  <td className="text-right">{waterPoints.status === 'ok' ? shownWaterPoints.length : '–'}</td>
+                  <td className="text-right">{dayWater.reduce((t, w) => t + w.perPerson, 0).toFixed(1)} L</td>
+                  <td className="text-right">{(dayWater.reduce((t, w) => t + w.perPerson, 0) * groupSize).toFixed(1)} L</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p className="text-xs text-slate-500 mt-2">Each day: hiking + ascent that day + the night after it (not after the last day). Water points: those shown in the Water Points table on Elevation &amp; Map (same filters), by the km where they meet the trail.</p>
+        </Card>
+      )}
     </div>
   );
 
