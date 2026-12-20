@@ -1,0 +1,18 @@
+name: PR preview trigger
+
+# Signals "Deploy site and PR previews" (via workflow_run) that a pull
+# request changed. It runs no pull request code and has no permissions.
+# pull_request_target is blocked by default in public repositories since
+# December 2, 2026, so the deploy workflow listens for this one instead.
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, closed]
+
+permissions: {}
+
+jobs:
+  signal:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Pull request ${{ github.event.number }} ${{ github.event.action }}"

@@ -4,16 +4,19 @@ name: Deploy site and PR previews
 # pull request at /pr-<number>/. Every run rebuilds the whole site, so a
 # merged or closed pull request's preview disappears on the next run.
 #
-# pull_request_target runs in the context of main, so the deploy passes the
-# github-pages environment's branch rule. Pull request code is only built in
-# the build job, which has a read-only token, and only for pull requests from
-# branches of this repository (not forks).
+# Pull request events arrive through the "PR preview trigger" workflow and
+# workflow_run, which runs in the context of main, so the deploy passes the
+# github-pages environment's branch rule (pull_request_target is blocked by
+# default in public repositories since December 2, 2026). Pull request code
+# is only built in the build job, which has a read-only token, and only for
+# pull requests from branches of this repository (not forks).
 
 on:
   push:
     branches: [main]
-  pull_request_target:
-    types: [opened, reopened, synchronize, closed]
+  workflow_run:
+    workflows: [PR preview trigger]
+    types: [completed]
   workflow_dispatch:
 
 permissions:
@@ -113,7 +116,7 @@ jobs:
       REPO: ${{ github.repository }}
       PAGE_URL: ${{ needs.deploy.outputs.page_url }}
       PREVIEWS: ${{ needs.build.outputs.previews }}
-      CLOSED: ${{ github.event_name == 'pull_request_target' && github.event.action == 'closed' && github.event.pull_request.number || '' }}
+      PR_BRANCH: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_branch || '' }}
     steps:
       - name: Post or update the preview link on each pull request
         run: |
@@ -124,7 +127,7 @@ jobs:
               --jq "[.[] | select(.body | startswith(\"$marker\"))][0].id // empty")
             if [ -n "$id" ]; then
               gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$body" > /dev/null
-            else
+            elif [ "$3" != "update-only" ]; then
               gh api "repos/$REPO/issues/$n/comments" -f body="$body" > /dev/null
             fi
           }
@@ -137,6 +140,9 @@ jobs:
               upsert "$n" "**Preview:** the build for ${sha:0:7} failed, see the workflow run: $GITHUB_SERVER_URL/$REPO/actions/runs/$GITHUB_RUN_ID"
             fi
           done
-          if [ -n "$CLOSED" ]; then
-            upsert "$CLOSED" "**Preview:** removed, because this pull request was closed."
+          if [ -n "$PR_BRANCH" ]; then
+            for n in $(gh api "repos/$REPO/pulls?state=closed&head=${REPO%%/*}:$PR_BRANCH&per_page=100" --jq '.[].number'); do
+              case " $PREVIEWS" in *" $n:"*) continue;; esac
+              upsert "$n" "**Preview:** removed, because this pull request was closed." update-only
+            done
           fi
