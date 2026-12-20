@@ -376,8 +376,25 @@ export default function TrailAnalyzer() {
     };
   }, [maximized]);
 
-  const handleFileUpload = async (event) => {
-    const file = event.target.files?.[0];
+  const handleFileUpload = (event) => {
+    loadFile(event.target.files?.[0]);
+    event.target.value = ''; // picking the same file again reloads it
+  };
+
+  // Drag and drop onto the file field
+  const [dragOver, setDragOver] = useState(false);
+  const handleDragOver = (event) => {
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+    setDragOver(true);
+  };
+  const handleDrop = (event) => {
+    event.preventDefault();
+    setDragOver(false);
+    loadFile(event.dataTransfer.files?.[0]);
+  };
+
+  const loadFile = async (file) => {
     if (!file) return;
     setFileName(file.name);
     setTrailName(file.name.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' '));
@@ -508,11 +525,16 @@ export default function TrailAnalyzer() {
       <div className="mb-8 bg-blue-50 p-6 rounded-lg">
         <h2 className="text-xl font-semibold mb-4">Upload a GPX or FIT File</h2>
         <div className="flex flex-col items-center">
-          <label className="flex flex-col items-center px-4 py-6 bg-white rounded-lg shadow-lg tracking-wide border border-blue-200 cursor-pointer hover:bg-blue-100 w-full max-w-lg mb-4">
+          <label
+            className={`flex flex-col items-center px-4 py-6 rounded-lg shadow-lg tracking-wide border cursor-pointer hover:bg-blue-100 w-full max-w-lg mb-4 ${dragOver ? 'bg-blue-100 border-2 border-dashed border-blue-500' : 'bg-white border-blue-200'}`}
+            onDragOver={handleDragOver}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={handleDrop}
+          >
             <svg className="w-8 h-8 text-blue-500" fill="currentColor" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">
               <path d="M16.88 9.1A4 4 0 0 1 16 17H5a5 5 0 0 1-1-9.9V7a3 3 0 0 1 4.52-2.59A4.98 4.98 0 0 1 17 8c0 .38-.04.74-.12 1.1zM11 11h3l-4-4-4 4h3v3h2v-3z" />
             </svg>
-            <span className="mt-2 text-base leading-normal">Select a GPX or Garmin FIT file</span>
+            <span className="mt-2 text-base leading-normal">Select or drop a GPX or Garmin FIT file</span>
             <input type="file" className="hidden" accept=".gpx,.fit" onChange={handleFileUpload} />
           </label>
           {fileName && <p className="mt-2 text-sm text-gray-600">Selected file: {fileName}</p>}
