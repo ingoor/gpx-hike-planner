@@ -6,6 +6,10 @@ import {
   litresPerHourFromTemp, hikingWater, ascentWater, ASCENT_ML_DEFAULT, ASCENT_ML_MAX, fetchHikeTemperature, fetchWaterPoints,
 } from './water.js';
 import { isFitFile, parseFitRecords } from './fit.js';
+import {
+  MOVING_SPEED_DEFAULT, MOVING_SPEED_MIN, MOVING_SPEED_MAX, BREAK_MIN_PER_KM_DEFAULT, BREAK_MIN_PER_100M_DEFAULT,
+  BREAK_INPUT_MAX, RECORDED_MOVING_KMH, estimateTiming, recordedTiming,
+} from './timing.js';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceDot } from 'recharts';
 
 // ---------- Constants ----------
@@ -140,10 +144,6 @@ export function buildSlopeGradientStops(points, slopes) {
   return stops;
 }
 
-export function estimateHours(distanceKm, ascentM, walkingSpeed) {
-  return ((distanceKm / walkingSpeed) + (ascentM / 600)) * 1.2;
-}
-
 export function analyzeGpx(gpxText) {
   const xmlDoc = new DOMParser().parseFromString(gpxText, 'text/xml');
   // Groups of points in file order: every <rte> if the file has routes, otherwise every <trkseg> of every <trk>
@@ -155,10 +155,13 @@ export function analyzeGpx(gpxText) {
   }
   return analyzePointGroups(groups.map((nodes) => nodes.map((node) => {
     const eleNode = node.getElementsByTagName('ele')[0];
+    const timeNode = node.getElementsByTagName('time')[0];
+    const time = timeNode ? new Date(timeNode.textContent || '') : null;
     return {
       lat: parseFloat(node.getAttribute('lat') || '0'),
       lon: parseFloat(node.getAttribute('lon') || '0'),
       elevation: parseFloat(eleNode ? eleNode.textContent || '0' : '0'),
+      time: time && !Number.isNaN(time.getTime()) ? time : null,
     };
   })));
 }
@@ -179,6 +182,8 @@ export function analyzeFit(buffer) {
 export function analyzePointGroups(inputGroups) {
   const groups = inputGroups.filter((g) => g.length > 0);
   if (groups.length === 0) return null;
+  // Actual moving and break time, when the file has time stamps (a recorded hike)
+  const recorded = recordedTiming(groups, (a, b) => calculateDistance(a.lat, a.lon, b.lat, b.lon));
 
   const points = [];
   let totalDistance = 0;
@@ -234,7 +239,7 @@ export function analyzePointGroups(inputGroups) {
     slopes,
     stats: {
       totalDistance, totalAscent, totalDescent, maxElevation, minElevation, elevationRange,
-      maxAscentSlope, maxDescentSlope, averageSlope, difficulty,
+      maxAscentSlope, maxDescentSlope, averageSlope, difficulty, recorded,
     },
   };
 }
@@ -309,6 +314,12 @@ function clampInt(value, min, max) {
   return Number.isFinite(n) && value !== '' ? Math.min(max, Math.max(min, n)) : min;
 }
 
+// Typed number -> within [min, max]; empty or invalid gives min
+function clampNumber(value, min, max) {
+  const n = Number(value);
+  return Number.isFinite(n) && value !== '' ? Math.min(max, Math.max(min, n)) : min;
+}
+
 const HOVER_RADIUS_PX = 25; // how close the mouse must be to the track on the map
 
 // Reports the trail point under the mouse on the map
@@ -331,7 +342,10 @@ export default function TrailAnalyzer() {
   const [analysis, setAnalysis] = useState(null);
   const [fileName, setFileName] = useState('');
   const [trailName, setTrailName] = useState('');
-  const [walkingSpeed, setWalkingSpeed] = useState(5);
+  const [movingSpeed, setMovingSpeed] = useState(MOVING_SPEED_DEFAULT);
+  // Break minutes per km and per 100 m of ascent
+  const [breakPerKm, setBreakPerKm] = useState(BREAK_MIN_PER_KM_DEFAULT);
+  const [breakPer100m, setBreakPer100m] = useState(BREAK_MIN_PER_100M_DEFAULT);
   const [startDateTime, setStartDateTime] = useState(() => toDateTimeLocalValue(new Date()));
   // The trail point under the mouse, in either the graph or the map: { index, source: 'chart' | 'map' }
   const [hover, setHover] = useState(null);
@@ -418,22 +432,36 @@ export default function TrailAnalyzer() {
     if (hover?.index !== index || hover.source !== 'chart') setHover({ index, source: 'chart' });
   };
 
-  // Everything that depends on walking speed or start time is derived, so it updates on any trail
+  // Everything that depends on speed, breaks or start time is derived, so it updates on any trail.
+  // Total time = moving time + breaks; the finish and the water estimate use the total.
   const timing = useMemo(() => {
     if (!s) return null;
-    const hours = estimateHours(s.totalDistance, s.totalAscent, walkingSpeed);
-    const minutes = hoursToMinutes(hours);
+    const t = estimateTiming(s.totalDistance, s.totalAscent, {
+      movingSpeed, breakMinPerKm: breakPerKm, breakMinPer100m: breakPer100m,
+    });
+    // Moving and break minutes are rounded on their own; the total is their sum, so the lines always add up
+    const movingMinutes = hoursToMinutes(t.movingHours);
+    const breakMinutes = hoursToMinutes(t.breakHours);
+    const minutes = movingMinutes + breakMinutes;
+    const hours = minutes / 60;
     const start = parseDateTimeLocal(startDateTime);
     const finish = start ? computeFinish(start, hours) : null;
     return {
       hours,
       minutes,
-      baseMinutes: hoursToMinutes(s.totalDistance / walkingSpeed),
-      withAscentMinutes: hoursToMinutes(s.totalDistance / walkingSpeed + s.totalAscent / 600),
+      movingMinutes,
+      breakMinutes,
+      distanceBreakMinutes: hoursToMinutes(t.distanceBreakHours),
+      climbBreakMinutes: breakMinutes - hoursToMinutes(t.distanceBreakHours),
       start,
       finish,
     };
-  }, [s, walkingSpeed, startDateTime]);
+  }, [s, movingSpeed, breakPerKm, breakPer100m, startDateTime]);
+  const recorded = s?.recorded ? {
+    movingMinutes: hoursToMinutes(s.recorded.movingHours),
+    breakMinutes: hoursToMinutes(s.recorded.totalHours) - hoursToMinutes(s.recorded.movingHours),
+    minutes: hoursToMinutes(s.recorded.totalHours),
+  } : null;
 
   // Temperature over the hiking hours at the trail start. Waits briefly so dragging the speed slider
   // does not send a request for every step.
@@ -527,29 +555,66 @@ export default function TrailAnalyzer() {
             <p className="text-sm text-gray-500 mt-1">Enter your planned hike start date and time</p>
           </div>
 
-          {/* Walking speed slider */}
+          {/* Moving speed slider */}
           <div className="w-full max-w-lg mt-4">
-            <label className="block text-gray-700 text-sm font-bold mb-2" htmlFor="walkingSpeed">
-              Average Walking Speed: <span className="text-blue-600">{walkingSpeed.toFixed(1)} km/h</span>
+            <label className="block text-gray-700 text-sm font-bold mb-2" htmlFor="movingSpeed">
+              Moving Speed: <span className="text-blue-600">{movingSpeed.toFixed(1)} km/h</span>
             </label>
             <div className="flex items-center">
-              <span className="text-sm mr-2">2 km/h</span>
+              <span className="text-sm mr-2">{MOVING_SPEED_MIN} km/h</span>
               <input
                 type="range"
-                id="walkingSpeed"
-                min="2"
-                max="8"
+                id="movingSpeed"
+                min={MOVING_SPEED_MIN}
+                max={MOVING_SPEED_MAX}
                 step="0.1"
                 className="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer"
-                value={walkingSpeed}
-                onChange={(e) => setWalkingSpeed(parseFloat(e.target.value))}
+                value={movingSpeed}
+                onChange={(e) => setMovingSpeed(parseFloat(e.target.value))}
               />
-              <span className="text-sm ml-2">8 km/h</span>
+              <span className="text-sm ml-2">{MOVING_SPEED_MAX} km/h</span>
             </div>
             <div className="flex justify-between text-xs text-gray-500 px-1">
               <span>Slow</span>
               <span>Moderate</span>
               <span>Fast</span>
+            </div>
+            <p className="text-sm text-gray-500 mt-1">Speed while walking, without breaks</p>
+          </div>
+
+          {/* Break time */}
+          <div className="w-full max-w-lg mt-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-gray-700 text-sm font-bold mb-2" htmlFor="breakPerKm">
+                Break Minutes per km:
+              </label>
+              <input
+                type="number"
+                id="breakPerKm"
+                min="0"
+                max={BREAK_INPUT_MAX}
+                step="0.1"
+                className="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none"
+                value={breakPerKm}
+                onChange={(e) => setBreakPerKm(clampNumber(e.target.value, 0, BREAK_INPUT_MAX))}
+              />
+              <p className="text-sm text-gray-500 mt-1">Default {BREAK_MIN_PER_KM_DEFAULT}</p>
+            </div>
+            <div>
+              <label className="block text-gray-700 text-sm font-bold mb-2" htmlFor="breakPer100m">
+                Break Minutes per 100 m Ascent:
+              </label>
+              <input
+                type="number"
+                id="breakPer100m"
+                min="0"
+                max={BREAK_INPUT_MAX}
+                step="1"
+                className="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none"
+                value={breakPer100m}
+                onChange={(e) => setBreakPer100m(clampNumber(e.target.value, 0, BREAK_INPUT_MAX))}
+              />
+              <p className="text-sm text-gray-500 mt-1">Default {BREAK_MIN_PER_100M_DEFAULT}</p>
             </div>
           </div>
 
@@ -633,8 +698,10 @@ export default function TrailAnalyzer() {
                 <h3 className="font-medium text-blue-800">Distance & Time</h3>
                 <ul className="mt-2">
                   <li><strong>Total Distance:</strong> {s.totalDistance.toFixed(2)} km</li>
-                  <li><strong>Walking Speed:</strong> {walkingSpeed.toFixed(1)} km/h</li>
-                  <li><strong>Estimated Hiking Time:</strong> {formatDuration(timing.minutes)}</li>
+                  <li><strong>Moving Speed:</strong> {movingSpeed.toFixed(1)} km/h</li>
+                  <li><strong>Moving Time:</strong> {formatDuration(timing.movingMinutes)}</li>
+                  <li><strong>Break Time:</strong> {formatDuration(timing.breakMinutes)}</li>
+                  <li><strong>Total Time:</strong> {formatDuration(timing.minutes)}</li>
                   <li className="pt-2 border-t mt-2"><strong>Start:</strong> {timing.start ? formatDateTime(timing.start) : 'Not set'}</li>
                   <li><strong>Estimated Finish:</strong> {timing.finish ? formatDateTime(timing.finish) : 'Not set'}</li>
                 </ul>
@@ -963,10 +1030,24 @@ export default function TrailAnalyzer() {
             <div className="p-4 bg-blue-50 rounded-lg">
               <h2 className="text-xl font-semibold mb-2 text-blue-800">Estimated Time Breakdown</h2>
               <ul className="list-disc pl-5 space-y-1">
-                <li><strong>Base Time (Flat Terrain):</strong> {formatDuration(timing.baseMinutes)}</li>
-                <li><strong>With Elevation Gain:</strong> {formatDuration(timing.withAscentMinutes)}</li>
-                <li><strong>Total Estimated Time:</strong> {formatDuration(timing.minutes)}</li>
+                <li><strong>Moving Time:</strong> {formatDuration(timing.movingMinutes)} ({s.totalDistance.toFixed(1)} km at {movingSpeed.toFixed(1)} km/h)</li>
+                <li><strong>Breaks for Distance:</strong> {formatDuration(timing.distanceBreakMinutes)} ({breakPerKm} min per km)</li>
+                <li><strong>Breaks for Climbing:</strong> {formatDuration(timing.climbBreakMinutes)} ({breakPer100m} min per 100 m ascent)</li>
+                <li><strong>Total Time:</strong> {formatDuration(timing.minutes)}</li>
               </ul>
+              {recorded && (
+                <div className="mt-3 pt-3 border-t">
+                  <h3 className="font-semibold text-blue-800">Recorded in This File</h3>
+                  <ul className="list-disc pl-5 space-y-1">
+                    <li><strong>Moving Time:</strong> {formatDuration(recorded.movingMinutes)}</li>
+                    <li><strong>Break Time:</strong> {formatDuration(recorded.breakMinutes)}</li>
+                    <li><strong>Total Time:</strong> {formatDuration(recorded.minutes)}</li>
+                  </ul>
+                  <p className="text-xs text-gray-500 mt-1">
+                    Moving = walking at {RECORDED_MOVING_KMH} km/h or more. Pauses over 10 minutes and nights are left out.
+                  </p>
+                </div>
+              )}
             </div>
 
             <div className="p-4 bg-sky-50 rounded-lg md:col-span-2">
