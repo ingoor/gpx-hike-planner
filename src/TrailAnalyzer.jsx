@@ -12,6 +12,7 @@ import {
 } from './timing.js';
 import {
   BODY_WEIGHT_DEFAULT_KG, BODY_WEIGHT_MIN, BODY_WEIGHT_MAX, PACK_WEIGHT_MAX, packTimeFactor,
+  PACK_BREAK_MIN_PER_KG_HOUR_DEFAULT, PACK_BREAK_INPUT_MAX, packBreakHours,
 } from './pack.js';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceDot } from 'recharts';
 
@@ -351,6 +352,8 @@ export default function TrailAnalyzer() {
   const [breakPer100m, setBreakPer100m] = useState(BREAK_MIN_PER_100M_DEFAULT);
   // Pack weight slows moving speed (Pandolf); body weight is needed for the equation
   const [packWeight, setPackWeight] = useState(0);
+  // Extra break minutes per moving hour per kg of pack
+  const [packBreakRate, setPackBreakRate] = useState(PACK_BREAK_MIN_PER_KG_HOUR_DEFAULT);
   // Body weight is kept as typed, so typing e.g. 88.8 is not clamped after its first digit
   const [bodyWeightText, setBodyWeightText] = useState(String(BODY_WEIGHT_DEFAULT_KG));
   const bodyWeight = clampNumber(bodyWeightText === '' ? String(BODY_WEIGHT_DEFAULT_KG) : bodyWeightText, BODY_WEIGHT_MIN, BODY_WEIGHT_MAX);
@@ -434,7 +437,8 @@ export default function TrailAnalyzer() {
     });
     // Moving and break minutes are rounded on their own; the total is their sum, so the lines always add up
     const movingMinutes = hoursToMinutes(t.movingHours);
-    const breakMinutes = hoursToMinutes(t.breakHours);
+    const packBreakMinutes = hoursToMinutes(packBreakHours(packWeight, packBreakRate, t.movingHours));
+    const breakMinutes = hoursToMinutes(t.breakHours) + packBreakMinutes;
     const minutes = movingMinutes + breakMinutes;
     const hours = minutes / 60;
     const start = parseDateTimeLocal(startDateTime);
@@ -447,11 +451,12 @@ export default function TrailAnalyzer() {
       movingMinutes,
       breakMinutes,
       distanceBreakMinutes: hoursToMinutes(t.distanceBreakHours),
-      climbBreakMinutes: breakMinutes - hoursToMinutes(t.distanceBreakHours),
+      climbBreakMinutes: breakMinutes - packBreakMinutes - hoursToMinutes(t.distanceBreakHours),
+      packBreakMinutes,
       start,
       finish,
     };
-  }, [s, analysis, movingSpeed, packWeight, bodyWeight, breakPerKm, breakPer100m, startDateTime]);
+  }, [s, analysis, movingSpeed, packWeight, bodyWeight, packBreakRate, breakPerKm, breakPer100m, startDateTime]);
   const recorded = s?.recorded ? {
     movingMinutes: hoursToMinutes(s.recorded.movingHours),
     breakMinutes: hoursToMinutes(s.recorded.totalHours) - hoursToMinutes(s.recorded.movingHours),
@@ -641,6 +646,22 @@ export default function TrailAnalyzer() {
                 onChange={(e) => setBodyWeightText(e.target.value)}
               />
               <p className="text-sm text-gray-500 mt-1">Default {BODY_WEIGHT_DEFAULT_KG} (Garmin Index S2), {BODY_WEIGHT_MIN} to {BODY_WEIGHT_MAX}</p>
+            </div>
+            <div>
+              <label className="block text-gray-700 text-sm font-bold mb-2" htmlFor="packBreakRate">
+                Pack Break Minutes per Moving Hour per kg:
+              </label>
+              <input
+                type="number"
+                id="packBreakRate"
+                min="0"
+                max={PACK_BREAK_INPUT_MAX}
+                step="0.05"
+                className="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none"
+                value={packBreakRate}
+                onChange={(e) => setPackBreakRate(clampNumber(e.target.value, 0, PACK_BREAK_INPUT_MAX))}
+              />
+              <p className="text-sm text-gray-500 mt-1">Default {PACK_BREAK_MIN_PER_KG_HOUR_DEFAULT} (from your Garmin hikes)</p>
             </div>
           </div>
 
@@ -1059,6 +1080,9 @@ export default function TrailAnalyzer() {
                 <li><strong>Moving Time:</strong> {formatDuration(timing.movingMinutes)} ({s.totalDistance.toFixed(1)} km at {timing.packSpeed.toFixed(1)} km/h{packWeight > 0 && `, ${movingSpeed.toFixed(1)} km/h slowed ${Math.round((timing.packFactor - 1) * 100)}% by a ${packWeight} kg pack`})</li>
                 <li><strong>Breaks for Distance:</strong> {formatDuration(timing.distanceBreakMinutes)} ({breakPerKm} min per km)</li>
                 <li><strong>Breaks for Climbing:</strong> {formatDuration(timing.climbBreakMinutes)} ({breakPer100m} min per 100 m ascent)</li>
+                {packWeight > 0 && (
+                  <li><strong>Breaks for Pack:</strong> {formatDuration(timing.packBreakMinutes)} ({packBreakRate} min per moving hour per kg, {packWeight} kg)</li>
+                )}
                 <li><strong>Total Time:</strong> {formatDuration(timing.minutes)}</li>
               </ul>
               {recorded && (

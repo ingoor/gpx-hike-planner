@@ -10,6 +10,17 @@ export const BODY_WEIGHT_DEFAULT_KG = 88.8;
 export const BODY_WEIGHT_MIN = 30;
 export const BODY_WEIGHT_MAX = 200;
 export const PACK_WEIGHT_MAX = 50;
+// Extra break minutes per moving hour for each kg of pack, fitted on 113 Garmin hikes with a
+// recorded pack weight (May 2025 - Nov 2026). Heavy packs were mostly multi-day stages, so this
+// may partly reflect trip type rather than the pack itself.
+export const PACK_BREAK_MIN_PER_KG_HOUR_DEFAULT = 1.75;
+export const PACK_BREAK_INPUT_MAX = 10;
+
+// Extra break hours for a pack: packKg x minutes per kg per moving hour x moving hours
+export function packBreakHours(packKg, minPerKgHour, movingHours) {
+  if (!(packKg > 0) || !(minPerKgHour > 0) || !(movingHours > 0)) return 0;
+  return (packKg * minPerKgHour * movingHours) / 60;
+}
 // Pandolf terrain factor: 1.0 blacktop, 1.1 dirt road, 1.2 light brush, 1.5 heavy brush, 2.1 loose sand
 export const TERRAIN_FACTOR = 1.2;
 
