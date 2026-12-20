@@ -117,7 +117,8 @@ export function splitDays(points, totalHours, days, start, timeAt, endsKm = []) 
   return buildLegs(points, profile, bounds, starts);
 }
 
-const HOURLY = ['temperature_2m', 'precipitation', 'precipitation_probability', 'wind_speed_10m', 'wind_gusts_10m', 'weather_code'];
+const HOURLY = ['temperature_2m', 'precipitation', 'precipitation_probability', 'wind_speed_10m', 'wind_gusts_10m', 'weather_code',
+  'apparent_temperature', 'shortwave_radiation'];
 
 async function fetchHourlyVars(base, lat, lon, startDate, endDate, signal) {
   // The archive has no precipitation probability
@@ -137,6 +138,9 @@ async function fetchHourlyVars(base, lat, lon, startDate, endDate, signal) {
       wind: h.wind_speed_10m?.[i],
       gust: h.wind_gusts_10m?.[i],
       code: h.weather_code?.[i],
+      // Feels-like temperature and sunshine (W/m²), for the heat risk (#45)
+      feels: h.apparent_temperature?.[i],
+      sun: h.shortwave_radiation?.[i],
     });
   });
   return { map, elevation: json.elevation };
@@ -169,7 +173,7 @@ export function wholeDayKeys(first, last) {
 // Hourly weather for one hiking day. Returns { source, years?, gridElevation, hours, allHours }:
 // hours = the hiking hours (used for the summary), allHours = the whole calendar day(s), so the
 // weather before the start and after the finish can be shown too (#31).
-// Each hour: { time, temp, precip, rainChance, wind, gust, code }
+// Each hour: { time, temp, precip, rainChance, wind, gust, code, feels, sun }
 export async function fetchDayWeather(lat, lon, start, hours, signal, today = new Date()) {
   const keys = hourKeys(start, hours);
   const first = keys[0].slice(0, 10);
@@ -204,6 +208,8 @@ export async function fetchDayWeather(lat, lon, start, hours, signal, today = ne
       wind: mean(samples.map((v) => v.wind)),
       gust: mean(samples.map((v) => v.gust)),
       code: mostCommon(samples.map((v) => v.code)),
+      feels: mean(samples.map((v) => v.feels)),
+      sun: mean(samples.map((v) => v.sun)),
     };
   });
   const rows = all.filter((r) => hiking.has(r.time));
