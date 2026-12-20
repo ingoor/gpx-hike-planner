@@ -105,7 +105,15 @@ export async function fetchHikeTemperature(lat, lon, start, hours, signal, today
 
 // ---------- Water points (OpenStreetMap via the Overpass API) ----------
 
-const OVERPASS_URL = 'https://overpass-api.de/api/interpreter';
+// Public Overpass servers, tried in order. The main server often answers 502/504 "at capacity";
+// some mirrors answer 200 with an HTML error page, so only a JSON answer counts as success.
+const OVERPASS_URLS = [
+  'https://overpass-api.de/api/interpreter',
+  'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
+];
+const OVERPASS_TIMEOUT_MS = 30000;
 const WATER_TYPES = [
   ['amenity', 'drinking_water', 'Drinking water'],
   ['amenity', 'water_point', 'Water point'],
@@ -137,12 +145,35 @@ export function parseWaterPoints(elements) {
   }).filter(Boolean);
 }
 
-export async function fetchWaterPoints(bounds, signal) {
-  const res = await fetch(OVERPASS_URL, {
+async function queryOverpass(url, query, signal) {
+  const timeout = AbortSignal.timeout(OVERPASS_TIMEOUT_MS);
+  const res = await fetch(url, {
     method: 'POST',
-    body: new URLSearchParams({ data: waterPointsQuery(bounds) }),
-    signal,
+    body: new URLSearchParams({ data: query }),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
-  if (!res.ok) throw new Error(`Water points service error ${res.status}`);
-  return parseWaterPoints((await res.json()).elements);
+  if (!res.ok) throw new Error(`${url}: status ${res.status}`);
+  const text = await res.text();
+  let json;
+  try { json = JSON.parse(text); } catch { throw new Error(`${url}: not JSON`); }
+  if (!Array.isArray(json.elements)) throw new Error(`${url}: no elements`);
+  if (json.remark && /error/i.test(json.remark) && json.elements.length === 0) throw new Error(`${url}: ${json.remark}`);
+  return json.elements;
+}
+
+// Water points in a box; tries each Overpass server in turn until one answers
+export async function fetchWaterPoints(bounds, signal, urls = OVERPASS_URLS) {
+  const query = waterPointsQuery(bounds);
+  const errors = [];
+  for (const url of urls) {
+    if (signal?.aborted) break;
+    try {
+      return parseWaterPoints(await queryOverpass(url, query, signal));
+    } catch (e) {
+      if (signal?.aborted) throw e;
+      errors.push(e.message);
+    }
+  }
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+  throw new Error(`Water points service error: ${errors.join('; ')}`);
 }

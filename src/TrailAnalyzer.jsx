@@ -14,8 +14,9 @@ import {
   BODY_WEIGHT_DEFAULT_KG, BODY_WEIGHT_MIN, BODY_WEIGHT_MAX, PACK_WEIGHT_MAX, packTimeFactor,
   PACK_BREAK_MIN_PER_KG_HOUR_DEFAULT, PACK_BREAK_INPUT_MAX, packBreakHours,
 } from './pack.js';
+import { daylightCheck, planDaylightDays, STOP_BEFORE_SUNSET_MIN_DEFAULT, MORNING_START_DEFAULT } from './daylight.js';
 import { splitDays, fetchDayWeather, summarizeDay, describeCode } from './weather.js';
-import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceDot, ComposedChart, Bar, Legend } from 'recharts';
+import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceDot, ReferenceArea, ComposedChart, Bar, Legend } from 'recharts';
 
 // ---------- Constants ----------
 const SLOPE_WINDOW_M = 50; // slopes are measured over at least this distance
@@ -312,6 +313,8 @@ const GROUP_MIN = 1;
 const GROUP_MAX = 30;
 const DAYS_MIN = 1;
 const DAYS_MAX = 30;
+const NO_PLAN = { legs: [], startMoved: false, tooLong: false };
+const NO_DAY_ENDS = [];
 
 // Whole number from an input value, kept within min..max (min when empty or not a number)
 function clampInt(value, min, max) {
@@ -340,6 +343,146 @@ function MapHover({ points, onHover }) {
 }
 
 // ---------- Component ----------
+
+// ---------- Multi-day split view (#20) ----------
+function EndKmInput({ leg, totalKm, onEndKm }) {
+  // Remounted (key) whenever the day's end changes, so it always starts from the current value
+  const [text, setText] = useState(leg.toKm.toFixed(1));
+  const commit = () => {
+    const km = Number(text.replace(',', '.'));
+    if (Number.isFinite(km) && km > 0 && km < totalKm) onEndKm(leg.day - 1, km);
+    else setText(leg.toKm.toFixed(1));
+  };
+  return (
+    <input
+      type="text"
+      inputMode="decimal"
+      aria-label={`Day ${leg.day} ends at km`}
+      className="w-16 border rounded px-1 text-right"
+      value={text}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => { if (e.key === 'Enter') commit(); }}
+    />
+  );
+}
+
+function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm, onReset }) {
+  const fmtTime = (d) => d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  const litres = (v) => `${v.toFixed(1)} L${groupSize > 1 ? ` (${(v * groupSize).toFixed(1)} L group)` : ''}`;
+  return (
+    <div className="mb-6 p-4 bg-indigo-50 rounded-lg">
+      <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2">
+        <h2 className="text-xl font-semibold text-indigo-800">Day by Day</h2>
+        <button type="button" className="text-sm text-indigo-700 underline" onClick={onReset}>Reset day ends</button>
+      </div>
+      <div className="flex flex-wrap gap-2 mb-3">
+        {legs.map((leg) => (
+          <button
+            key={leg.day}
+            type="button"
+            onClick={() => onSelect(leg.day)}
+            className={`px-3 py-1 rounded-full border text-sm ${selected === leg.day ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-indigo-800 border-indigo-300'}`}
+          >
+            Day {leg.day}: {leg.distance.toFixed(1)} km
+          </button>
+        ))}
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="text-left">
+              <th className="font-semibold">Day</th>
+              <th className="font-semibold">From–to km</th>
+              <th className="font-semibold text-right">Distance</th>
+              <th className="font-semibold text-right">Ascent</th>
+              <th className="font-semibold text-right">Descent</th>
+              <th className="font-semibold text-right">Time</th>
+              <th className="font-semibold text-right">Start–finish</th>
+              <th className="font-semibold text-right">Water</th>
+              <th className="font-semibold text-right">Water so far</th>
+            </tr>
+          </thead>
+          <tbody>
+            {legs.map((leg, i) => (
+              <tr
+                key={leg.day}
+                className={`border-t cursor-pointer ${selected === leg.day ? 'bg-indigo-100' : ''}`}
+                onClick={(e) => { if (e.target.tagName !== 'INPUT') onSelect(leg.day); }}
+              >
+                <td>{leg.day}</td>
+                <td>
+                  {leg.fromKm.toFixed(1)}–{i < legs.length - 1
+                    ? <EndKmInput key={leg.toKm} leg={leg} totalKm={totalKm} onEndKm={onEndKm} />
+                    : leg.toKm.toFixed(1)}
+                </td>
+                <td className="text-right">{leg.distance.toFixed(1)} km</td>
+                <td className="text-right">{Math.round(leg.ascent)} m</td>
+                <td className="text-right">{Math.round(leg.descent)} m</td>
+                <td className="text-right">{formatDuration(hoursToMinutes(leg.hours))}</td>
+                <td className="text-right">{fmtTime(leg.start)}–{fmtTime(computeFinish(leg.start, leg.hours))}</td>
+                <td className="text-right">{water[i] ? litres(water[i].perPerson) : '–'}</td>
+                <td className="text-right">{water[i] ? litres(water[i].cumulative) : '–'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="text-xs text-gray-500 mt-2">
+        Type where a day ends (km) and press Enter; the days after it are planned again from there. Days you leave alone follow the plan (daylight, or equal hiking time). Water per person: hiking + ascent + the night after that day.
+        Click a day to highlight it on the map and the elevation profile; dots on the map mark the end of each day.
+      </p>
+    </div>
+  );
+}
+
+// ---------- Daylight at the finish (#19) ----------
+const DAYLIGHT_STYLE = {
+  green: 'bg-green-100 text-green-800',
+  amber: 'bg-amber-100 text-amber-800',
+  red: 'bg-red-100 text-red-800',
+  none: 'bg-gray-100 text-gray-700',
+};
+const clock = (d) => d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+
+function DaylightLine({ d, multi }) {
+  const prefix = multi
+    ? `Day ${d.day}, ${d.start.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}: `
+    : '';
+  if (d.level === 'none') {
+    return <li className={`px-2 py-1 rounded ${DAYLIGHT_STYLE.none}`}>{prefix}No sunset on this day (polar day or night).</li>;
+  }
+  const marginMin = Math.round(d.marginH * 60);
+  const margin = marginMin >= 0
+    ? `${formatDuration(marginMin)} before sunset`
+    : `${formatDuration(-marginMin)} after sunset`;
+  return (
+    <li className={`px-2 py-1 rounded ${DAYLIGHT_STYLE[d.level]}`}>
+      {prefix}Finish {clock(d.finish)}, sunset {clock(d.sunset)}{d.dusk && `, dark ${clock(d.dusk)}`}: <strong>{margin}</strong>
+      {d.level === 'red' && ' (after dark, take a headlamp)'}
+      <br />
+      <span className="text-xs">
+        Latest start to finish by sunset: {clock(d.latestStart)}
+        {d.sunrise && `. Sunrise ${clock(d.sunrise)}`}
+        {d.startsInDark && ' (you start before sunrise)'}
+      </span>
+    </li>
+  );
+}
+
+function DaylightList({ items, greenMin = 60 }) {
+  return (
+    <li className="mt-1">
+      <strong>Daylight:</strong>
+      <ul className="mt-1 space-y-1 text-sm">
+        {items.map((d) => <DaylightLine key={d.day} d={d} multi={items.length > 1} />)}
+      </ul>
+      <p className="text-xs text-gray-500 mt-1">
+        Green: {formatDuration(greenMin)} or more before sunset. Amber: less, or after sunset before dark (end of civil twilight). Red: after dark.
+      </p>
+    </li>
+  );
+}
 
 // ---------- Weather forecast per hiking day (#17) ----------
 const SOURCE_NOTE = {
@@ -416,7 +559,7 @@ function WeatherSection({ state }) {
       )}
       <p className="text-xs text-gray-500 mt-2">
         From Open-Meteo. Forecast up to 15 days ahead; later dates show the 5-year average for those dates.
-        Multi-day hikes are split into days of equal hiking time, each starting at the same clock time as day 1.
+        Multi-day hikes use the same days as the daylight plan (or equal hiking time per day when you type the number of days).
       </p>
     </div>
   );
@@ -450,12 +593,21 @@ export default function TrailAnalyzer() {
   const [lphOverride, setLphOverride] = useState(null);
   const [groupSize, setGroupSize] = useState(1);
   const [days, setDays] = useState(1);
+  // Plan days by daylight: hike until a buffer before sunset, go on next morning; days follow from it
+  const [planByDaylight, setPlanByDaylight] = useState(true);
+  const [morningStart, setMorningStart] = useState(MORNING_START_DEFAULT);
+  const [stopBeforeSunset, setStopBeforeSunset] = useState(STOP_BEFORE_SUNSET_MIN_DEFAULT);
+  // Multi-day legs (#20): where each day ends (km, null = equal hiking time) and the selected day
+  // Both are kept with the file and number of days they belong to, so a change of either starts again
+  const [dayEndsState, setDayEndsState] = useState({ for: null, ends: [] });
+  const [selectedDayState, setSelectedDayState] = useState({ for: null, day: null });
   // Litres per person per night: dinner, drinking during the night and breakfast
   const [overnightLitres, setOvernightLitres] = useState(1);
   // Extra millilitres per person per 100 m of ascent (0 switches it off)
   const [ascentMl, setAscentMl] = useState(ASCENT_ML_DEFAULT);
   // Water points near the trail: { status: 'idle' | 'loading' | 'ok' | 'error', points }
   const [waterPoints, setWaterPoints] = useState({ status: 'idle', points: [] });
+  const [waterPointsTry, setWaterPointsTry] = useState(0);
 
   useEffect(() => {
     if (!maximized) return undefined;
@@ -579,15 +731,36 @@ export default function TrailAnalyzer() {
     return () => { clearTimeout(timer); controller.abort(); };
   }, [firstPoint, startDateTime, weatherHours]);
 
-  // Weather forecast per hiking day (#17): equal hiking time per day, each day starting at the
-  // same clock time as day 1, weather at the middle of each day's stage
-  const weatherDays = useMemo(() => {
-    if (!timing?.start) return [];
+  // Day ends the user typed (#20, km; null = automatic) and the selected day. Both are kept with the file
+  // and the day mode they belong to, so a new file or a new number of typed days starts again.
+  const splitKey = analysis ? `${planByDaylight ? 'daylight' : days}|${analysis.points.length}|${s?.totalDistance}` : null;
+  const dayEnds = dayEndsState.for === splitKey ? dayEndsState.ends : NO_DAY_ENDS;
+  const selectedDay = selectedDayState.for === splitKey ? selectedDayState.day : null;
+  const setSelectedDay = (day) => setSelectedDayState({ for: splitKey, day });
+  // Hiking days (#17, #19, #20): by daylight (each day ends before sunset, next days start in the morning),
+  // or the typed number of days with equal hiking time. A typed end km overrides where that day ends.
+  const dayPlan = useMemo(() => {
+    if (!timing?.start) return NO_PLAN;
     const timeAt = (km, ascentM) => estimateTiming(km, ascentM, {
       movingSpeed: timing.packSpeed, breakMinPerKm: breakPerKm, breakMinPer100m: breakPer100m,
     }).totalHours;
-    return splitDays(analysis.points, timing.hours, days, timing.start, timeAt);
-  }, [analysis, timing, days, breakPerKm, breakPer100m]);
+    if (planByDaylight) {
+      return planDaylightDays(analysis.points, timing.hours, timing.start, timeAt, { stopBeforeSunsetMin: stopBeforeSunset, morning: morningStart, endsKm: dayEnds });
+    }
+    return { legs: splitDays(analysis.points, timing.hours, days, timing.start, timeAt, dayEnds), startMoved: false, tooLong: false };
+  }, [analysis, timing, days, breakPerKm, breakPer100m, planByDaylight, stopBeforeSunset, morningStart, dayEnds]);
+  const weatherDays = dayPlan.legs;
+  // Number of days in use: from the daylight plan, or as typed
+  const effectiveDays = planByDaylight ? Math.max(1, weatherDays.length) : days;
+  const selectedLeg = effectiveDays > 1 && selectedDay ? weatherDays.find((d) => d.day === selectedDay) : null;
+  // Daylight at each day's finish (#19), computed locally from the sun's position at the day's end point
+  const daylight = useMemo(() => weatherDays.map((d) => {
+    const finish = computeFinish(d.start, d.hours);
+    const greenH = planByDaylight ? stopBeforeSunset / 60 : undefined;
+    return { day: d.day, start: d.start, finish, ...daylightCheck(d.start, finish, d.hours, d.endLat, d.endLon, greenH) };
+  }), [weatherDays, planByDaylight, stopBeforeSunset]);
+  // Multi-day hikes finish at the end of the last hiking day, not start + total time without nights
+  const finishAt = weatherDays.length > 1 ? daylight[daylight.length - 1].finish : timing?.finish ?? null;
   const [dayWeather, setDayWeather] = useState({ status: 'idle', days: [] });
   useEffect(() => {
     const controller = new AbortController();
@@ -607,12 +780,23 @@ export default function TrailAnalyzer() {
   const litresPerHour = lphOverride ?? lphFromTemp;
   const water = timing ? (() => {
     const hiking = hikingWater(litresPerHour, timing.hours);
-    const nights = days - 1;
+    const nights = effectiveDays - 1;
     const ascent = ascentWater(s.totalAscent, ascentMl);
     const overnight = nights * overnightLitres;
     const perPerson = hiking + ascent + overnight;
     return { hiking, ascent, nights, overnight, perPerson, group: perPerson * groupSize };
   })() : null;
+
+  // Water per hiking day (#20): hiking + ascent + the night after it (not after the last day)
+  const dayWater = timing ? (() => {
+    let total = 0;
+    return weatherDays.map((d) => {
+      const night = d.day < effectiveDays ? overnightLitres : 0;
+      const perPerson = hikingWater(litresPerHour, d.hours) + ascentWater(d.ascent, ascentMl) + night;
+      total += perPerson;
+      return { day: d.day, perPerson, cumulative: total };
+    });
+  })() : [];
 
   // Map geometry is computed once per file
   const map = useMemo(() => {
@@ -638,7 +822,7 @@ export default function TrailAnalyzer() {
         .catch((e) => { if (e.name !== 'AbortError') setWaterPoints({ status: 'error', points: [] }); });
     }, 0);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [map, analysis]);
+  }, [map, analysis, waterPointsTry]);
 
   return (
     <div className="p-4 max-w-6xl mx-auto">
@@ -822,12 +1006,58 @@ export default function TrailAnalyzer() {
                 max={DAYS_MAX}
                 step="1"
                 className="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none"
-                value={days}
+                value={effectiveDays}
+                disabled={planByDaylight}
                 onChange={(e) => setDays(clampInt(e.target.value, DAYS_MIN, DAYS_MAX))}
               />
-              <p className="text-sm text-gray-500 mt-1">{days - 1} {days - 1 === 1 ? 'night' : 'nights'} on the trail</p>
+              <p className="text-sm text-gray-500 mt-1">
+                {effectiveDays - 1} {effectiveDays - 1 === 1 ? 'night' : 'nights'} on the trail{planByDaylight && ', from daylight'}
+              </p>
+              <label className="flex items-center gap-2 mt-1 text-sm">
+                <input type="checkbox" checked={planByDaylight} onChange={(e) => setPlanByDaylight(e.target.checked)} />
+                Plan days by daylight
+              </label>
             </div>
-            {days > 1 && (
+            {planByDaylight && (
+              <>
+                <div>
+                  <label className="block text-gray-700 text-sm font-bold mb-2" htmlFor="morningStart">Next Days Start At:</label>
+                  <label className="flex items-center gap-2 text-sm mb-1">
+                    <input
+                      type="checkbox"
+                      checked={morningStart === 'sunrise'}
+                      onChange={(e) => setMorningStart(e.target.checked ? 'sunrise' : MORNING_START_DEFAULT)}
+                    />
+                    Sunrise
+                  </label>
+                  {morningStart !== 'sunrise' && (
+                    <input
+                      type="time"
+                      id="morningStart"
+                      className="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none"
+                      value={morningStart}
+                      onChange={(e) => setMorningStart(e.target.value || MORNING_START_DEFAULT)}
+                    />
+                  )}
+                  <p className="text-sm text-gray-500 mt-1">Default {MORNING_START_DEFAULT}, or tick Sunrise. Day 1 starts at the planned start.</p>
+                </div>
+                <div>
+                  <label className="block text-gray-700 text-sm font-bold mb-2" htmlFor="stopBeforeSunset">Stop Hiking Before Sunset (minutes):</label>
+                  <input
+                    type="number"
+                    id="stopBeforeSunset"
+                    min="0"
+                    max="180"
+                    step="5"
+                    className="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none"
+                    value={stopBeforeSunset}
+                    onChange={(e) => setStopBeforeSunset(clampInt(e.target.value, 0, 180))}
+                  />
+                  <p className="text-sm text-gray-500 mt-1">Default {STOP_BEFORE_SUNSET_MIN_DEFAULT}. Each day ends this long before sunset.</p>
+                </div>
+              </>
+            )}
+            {effectiveDays > 1 && (
               <div className="sm:col-span-2">
                 <label className="block text-gray-700 text-sm font-bold mb-2" htmlFor="overnightLitres">
                   Overnight Water per Person per Night (litres):
@@ -878,7 +1108,10 @@ export default function TrailAnalyzer() {
                   <li><strong>Break Time:</strong> {formatDuration(timing.breakMinutes)}</li>
                   <li><strong>Total Time:</strong> {formatDuration(timing.minutes)}</li>
                   <li className="pt-2 border-t mt-2"><strong>Start:</strong> {timing.start ? formatDateTime(timing.start) : 'Not set'}</li>
-                  <li><strong>Estimated Finish:</strong> {timing.finish ? formatDateTime(timing.finish) : 'Not set'}</li>
+                  <li><strong>Estimated Finish:</strong> {finishAt ? formatDateTime(finishAt) : 'Not set'}{effectiveDays > 1 && finishAt && ` (end of day ${effectiveDays})`}</li>
+                  {daylight.length > 0 && <DaylightList items={daylight} greenMin={planByDaylight ? stopBeforeSunset : 60} />}
+                  {dayPlan.startMoved && <li className="text-sm text-amber-800">The start is too close to sunset, so hiking begins the next morning.</li>}
+                  {dayPlan.tooLong && <li className="text-sm text-red-700">The trail needs more than 30 days at this pace; the last day is shown as the rest.</li>}
                 </ul>
               </div>
 
@@ -1018,6 +1251,23 @@ export default function TrailAnalyzer() {
             </div>
           </div>
 
+          {effectiveDays > 1 && weatherDays.length > 1 && (
+            <DaySplit
+              legs={weatherDays}
+              water={dayWater}
+              groupSize={groupSize}
+              totalKm={s.totalDistance}
+              selected={selectedDay}
+              onSelect={(d) => setSelectedDay(selectedDay === d ? null : d)}
+              onEndKm={(i, km) => {
+                const next = Array.from({ length: Math.max(dayEnds.length, i + 1) }, (_, k) => dayEnds[k] ?? null);
+                next[i] = km;
+                setDayEndsState({ for: splitKey, ends: next });
+              }}
+              onReset={() => setDayEndsState({ for: splitKey, ends: [] })}
+            />
+          )}
+
           {/* Map and elevation graph. When maximised they fill the window: map on top, slightly smaller graph below */}
           <div className={maximized ? 'fixed inset-0 z-[2000] bg-white p-3 flex flex-col gap-2' : ''}>
           {/* Elevation profile */}
@@ -1066,6 +1316,9 @@ export default function TrailAnalyzer() {
                     name="Elevation"
                     isAnimationActive={false}
                   />
+                  {selectedLeg && (
+                    <ReferenceArea x1={selectedLeg.fromKm} x2={selectedLeg.toKm} fill="#6366f1" fillOpacity={0.12} label={{ value: `Day ${selectedLeg.day}`, position: 'insideTop', fontSize: 12 }} />
+                  )}
                   {/* Point hovered on the map, shown on the graph */}
                   {hover?.source === 'map' && hoverPoint && (
                     <ReferenceLine x={hoverPoint.distance} stroke="#2563eb" strokeDasharray="4 2" />
@@ -1136,8 +1389,19 @@ export default function TrailAnalyzer() {
                       </LayerGroup>
                     </LayersControl.Overlay>
                   </LayersControl>
+                  {selectedLeg && (
+                    <Polyline
+                      positions={data.slice(selectedLeg.fromIndex, selectedLeg.toIndex + 1).map((p) => [p.lat, p.lon])}
+                      pathOptions={{ color: '#6366f1', weight: 12, opacity: 0.35 }}
+                    />
+                  )}
                   {map.lines.map((line, i) => (
                     <Polyline key={i} positions={line.positions} pathOptions={{ color: line.color, weight: 4, opacity: 0.9 }} />
+                  ))}
+                  {effectiveDays > 1 && weatherDays.slice(0, -1).map((d) => (
+                    <CircleMarker key={`night-${d.day}`} center={[d.endLat, d.endLon]} radius={6} pathOptions={{ color: '#fff', weight: 2, fillColor: '#6366f1', fillOpacity: 1 }}>
+                      <MapTooltip>End of day {d.day}, km {d.toKm.toFixed(1)}</MapTooltip>
+                    </CircleMarker>
                   ))}
                   {/* Point hovered on the graph or the map, shown on the map */}
                   {hoverPoint && (
@@ -1233,7 +1497,12 @@ export default function TrailAnalyzer() {
             <div className="p-4 bg-sky-50 rounded-lg md:col-span-2">
               <h2 className="text-xl font-semibold mb-2 text-sky-800">Water Points Along the Trail</h2>
               {waterPoints.status === 'loading' && <p>Loading water points…</p>}
-              {waterPoints.status === 'error' && <p>Water points could not be loaded. Try again later.</p>}
+              {waterPoints.status === 'error' && (
+                <p>
+                  Water points could not be loaded: all OpenStreetMap servers are busy.{' '}
+                  <button type="button" className="text-sky-700 underline" onClick={() => setWaterPointsTry((n) => n + 1)}>Try again</button>
+                </p>
+              )}
               {waterPoints.status === 'ok' && waterPoints.points.length === 0 && (
                 <p>No water points found within {WATER_POINT_MAX_M / 1000} km of the trail.</p>
               )}
