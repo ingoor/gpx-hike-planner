@@ -15,6 +15,7 @@ import {
   PACK_BREAK_MIN_PER_KG_HOUR_DEFAULT, PACK_BREAK_INPUT_MAX, packBreakHours,
 } from './pack.js';
 import { daylightCheck, planDaylightDays, STOP_BEFORE_SUNSET_MIN_DEFAULT, MORNING_START_DEFAULT } from './daylight.js';
+import { findKeySections } from './climbs.js';
 import { splitDays, fetchDayWeather, summarizeDay, describeCode } from './weather.js';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceDot, ReferenceArea, ComposedChart, Bar, Legend } from 'recharts';
 
@@ -343,6 +344,37 @@ function MapHover({ points, onHover }) {
 }
 
 // ---------- Component ----------
+
+// ---------- Key climbs and descents (#21) ----------
+function KeySections({ sections, selected, onSelect }) {
+  const rows = [...sections.climbs, ...sections.descents];
+  if (rows.length === 0) {
+    return <p className="mt-3 pt-3 border-t text-sm">No long steep sections (10 % or more over at least 20 m of height).</p>;
+  }
+  return (
+    <div className="mt-3 pt-3 border-t">
+      <h4 className="font-medium text-amber-800">Key Climbs and Descents</h4>
+      <ul className="mt-1 space-y-1 text-sm">
+        {rows.map((x) => (
+          <li key={x.id}>
+            <button
+              type="button"
+              onClick={() => onSelect(x.id)}
+              className={`w-full text-left px-2 py-1 rounded border ${selected === x.id ? 'bg-amber-200 border-amber-400' : 'bg-white border-amber-200'}`}
+            >
+              <strong className={x.kind === 'climb' ? 'text-red-700' : 'text-blue-700'}>{x.id}</strong>{' '}
+              km {x.fromKm.toFixed(1)}–{x.toKm.toFixed(1)}: {x.lengthKm.toFixed(1)} km,{' '}
+              {x.kind === 'climb' ? '+' : '−'}{Math.round(Math.abs(x.heightM))} m, average {Math.abs(x.avgSlope).toFixed(0)} %, max {Math.abs(x.maxSlope).toFixed(0)} %
+            </button>
+          </li>
+        ))}
+      </ul>
+      <p className="text-xs text-gray-500 mt-1">
+        Longest continuous sections of 10 % or more (flatter pieces under 100 m do not break a section), ranked by height. Click one to show it on the profile and map.
+      </p>
+    </div>
+  );
+}
 
 // ---------- Multi-day split view (#20) ----------
 function EndKmInput({ leg, totalKm, onEndKm }) {
@@ -753,6 +785,17 @@ export default function TrailAnalyzer() {
   // Number of days in use: from the daylight plan, or as typed
   const effectiveDays = planByDaylight ? Math.max(1, weatherDays.length) : days;
   const selectedLeg = effectiveDays > 1 && selectedDay ? weatherDays.find((d) => d.day === selectedDay) : null;
+
+  // Key climbs and descents (#21); clicking one highlights it on the profile and map
+  const keySections = useMemo(() => (analysis ? findKeySections(analysis.points, analysis.slopes) : { climbs: [], descents: [] }), [analysis]);
+  const [selectedSectionState, setSelectedSectionState] = useState({ for: null, id: null });
+  const selectedSectionId = selectedSectionState.for === analysis ? selectedSectionState.id : null;
+  const selectSection = (id) => setSelectedSectionState({ for: analysis, id: selectedSectionId === id ? null : id });
+  const selectedSection = [...keySections.climbs, ...keySections.descents].find((x) => x.id === selectedSectionId) ?? null;
+  // One highlighted range at a time: a key section, else the selected day
+  const highlight = selectedSection
+    ? { ...selectedSection, label: selectedSection.id, color: selectedSection.kind === 'climb' ? '#dc2626' : '#2563eb' }
+    : selectedLeg ? { ...selectedLeg, label: `Day ${selectedLeg.day}`, color: '#6366f1' } : null;
   // Daylight at each day's finish (#19), computed locally from the sun's position at the day's end point
   const daylight = useMemo(() => weatherDays.map((d) => {
     const finish = computeFinish(d.start, d.hours);
@@ -1137,6 +1180,7 @@ export default function TrailAnalyzer() {
                   <li><strong>Average Slope:</strong> {s.averageSlope.toFixed(2)}%</li>
                 </ul>
                 <p className="text-xs text-gray-500 mt-1">Max slopes are measured over at least {SLOPE_WINDOW_M} m.</p>
+                <KeySections sections={keySections} selected={selectedSectionId} onSelect={selectSection} />
               </div>
 
               {/* Difficulty & Water */}
@@ -1316,8 +1360,19 @@ export default function TrailAnalyzer() {
                     name="Elevation"
                     isAnimationActive={false}
                   />
-                  {selectedLeg && (
-                    <ReferenceArea x1={selectedLeg.fromKm} x2={selectedLeg.toKm} fill="#6366f1" fillOpacity={0.12} label={{ value: `Day ${selectedLeg.day}`, position: 'insideTop', fontSize: 12 }} />
+                  {[...keySections.climbs, ...keySections.descents].map((x) => (
+                    <ReferenceArea
+                      key={x.id}
+                      x1={x.fromKm}
+                      x2={x.toKm}
+                      fill={x.kind === 'climb' ? '#dc2626' : '#2563eb'}
+                      fillOpacity={x.id === selectedSectionId ? 0.18 : 0.06}
+                      label={{ value: x.id, position: 'insideTop', fontSize: 11 }}
+                      onClick={() => selectSection(x.id)}
+                    />
+                  ))}
+                  {highlight && !selectedSection && (
+                    <ReferenceArea x1={highlight.fromKm} x2={highlight.toKm} fill={highlight.color} fillOpacity={0.12} label={{ value: highlight.label, position: 'insideTop', fontSize: 12 }} />
                   )}
                   {/* Point hovered on the map, shown on the graph */}
                   {hover?.source === 'map' && hoverPoint && (
@@ -1389,10 +1444,10 @@ export default function TrailAnalyzer() {
                       </LayerGroup>
                     </LayersControl.Overlay>
                   </LayersControl>
-                  {selectedLeg && (
+                  {highlight && (
                     <Polyline
-                      positions={data.slice(selectedLeg.fromIndex, selectedLeg.toIndex + 1).map((p) => [p.lat, p.lon])}
-                      pathOptions={{ color: '#6366f1', weight: 12, opacity: 0.35 }}
+                      positions={data.slice(highlight.fromIndex, highlight.toIndex + 1).map((p) => [p.lat, p.lon])}
+                      pathOptions={{ color: highlight.color, weight: 12, opacity: 0.35 }}
                     />
                   )}
                   {map.lines.map((line, i) => (
