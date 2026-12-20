@@ -21,7 +21,7 @@ import {
 } from './daylight.js';
 import { findKeySections } from './climbs.js';
 import { fetchDayWeather, summarizeDay, describeCode } from './weather.js';
-import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceDot, ReferenceArea, ComposedChart, Bar, Legend } from 'recharts';
+import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceDot, ReferenceArea, ComposedChart, Bar, BarChart, Cell, Legend } from 'recharts';
 
 // ---------- Constants ----------
 const SLOPE_WINDOW_M = 50; // slopes are measured over at least this distance
@@ -370,93 +370,134 @@ function MapHover({ points, onHover }) {
 
 // ---------- Component ----------
 
-// ---------- Recorded file: actual vs. planned (#22) ----------
-function Delta({ planned, actual, unit, digits = 0, time = false }) {
-  if (planned === null || actual === null || planned === undefined || actual === undefined) return <td className="text-right">–</td>;
+// ---------- Recorded file: actual vs. planned (#22, #33) ----------
+// Difference colours (#33): negative in red, otherwise blue
+const DIFF_NEG = '#dc2626';
+const DIFF_POS = '#2563eb';
+
+function diffParts(planned, actual, { unit = '', digits = 0, time = false } = {}) {
+  if (planned === null || actual === null || planned === undefined || actual === undefined) return null;
   const diff = actual - planned;
   const pct = planned !== 0 ? Math.round((diff / planned) * 100) : null;
   const sign = diff > 0 ? '+' : diff < 0 ? '−' : '±';
   const abs = Math.abs(diff);
   const text = time ? formatDuration(Math.round(abs)) : `${abs.toFixed(digits)} ${unit}`;
-  return <td className="text-right">{sign}{text}{pct !== null && ` (${sign}${Math.abs(pct)} %)`}</td>;
+  return { diff, text: `${sign}${text}`, pct: pct === null ? null : `${sign}${Math.abs(pct)} %`, color: diff < 0 ? DIFF_NEG : DIFF_POS };
+}
+
+// One measure: actual big, planned small, the difference coloured, and two bars to compare
+function CompareCard({ label, planned, actual, plannedText, actualText, opts }) {
+  const d = diffParts(planned, actual, opts);
+  const max = Math.max(planned ?? 0, actual ?? 0) || 1;
+  const bar = (v, color) => (
+    <span className="block h-2 rounded-full bg-slate-100 overflow-hidden">
+      <span className="block h-full rounded-full" style={{ width: `${Math.max(2, ((v ?? 0) / max) * 100)}%`, background: color }} />
+    </span>
+  );
+  return (
+    <div className="rounded-2xl border border-slate-200 bg-white p-4">
+      <div className="text-xs uppercase tracking-wide text-slate-500">{label}</div>
+      <div className="mt-1 flex items-baseline justify-between gap-2 flex-wrap">
+        <span className="text-xl font-semibold text-slate-900">{actualText}</span>
+        {d && (
+          <span className="text-sm font-semibold" style={{ color: d.color }}>
+            {d.text}{d.pct && <span className="font-normal"> ({d.pct})</span>}
+          </span>
+        )}
+      </div>
+      <div className="mt-3 space-y-1.5 text-xs text-slate-500">
+        <div className="grid grid-cols-[4.5rem_1fr] items-center gap-2"><span>Actual</span>{bar(actual, '#0f172a')}</div>
+        <div className="grid grid-cols-[4.5rem_1fr] items-center gap-2"><span>Planned</span>{bar(planned, '#94a3b8')}</div>
+        <div className="text-right">Planned: {plannedText}</div>
+      </div>
+    </div>
+  );
 }
 
 function ActualVsPlanned({ s, timing, recorded, onUseSpeed }) {
   const watch = s.watchTotals;
   const actualAscent = watch?.ascent ?? s.totalAscent;
   const actualDescent = watch?.descent ?? s.totalDescent;
-  const rows = [
-    ['Moving speed', `${timing.packSpeed.toFixed(1)} km/h`, recorded.movingKmh ? `${recorded.movingKmh.toFixed(1)} km/h` : '–',
-      <Delta key="d" planned={timing.packSpeed} actual={recorded.movingKmh} unit="km/h" digits={1} />],
-    ['Moving time', formatDuration(timing.movingMinutes), formatDuration(recorded.movingMinutes),
-      <Delta key="d" planned={timing.movingMinutes} actual={recorded.movingMinutes} time />],
-    ['Break time', formatDuration(timing.breakMinutes), formatDuration(recorded.breakMinutes),
-      <Delta key="d" planned={timing.breakMinutes} actual={recorded.breakMinutes} time />],
-    ['Total time', formatDuration(timing.minutes), formatDuration(recorded.minutes),
-      <Delta key="d" planned={timing.minutes} actual={recorded.minutes} time />],
-    ['Ascent', `${Math.round(s.totalAscent)} m`, `${Math.round(actualAscent)} m`,
-      <Delta key="d" planned={s.totalAscent} actual={actualAscent} unit="m" />],
-    ['Descent', `${Math.round(s.totalDescent)} m`, `${Math.round(actualDescent)} m`,
-      <Delta key="d" planned={s.totalDescent} actual={actualDescent} unit="m" />],
+  const cards = [
+    ['Moving speed', timing.packSpeed, recorded.movingKmh, `${timing.packSpeed.toFixed(1)} km/h`, recorded.movingKmh ? `${recorded.movingKmh.toFixed(1)} km/h` : '–', { unit: 'km/h', digits: 1 }],
+    ['Moving time', timing.movingMinutes, recorded.movingMinutes, formatDuration(timing.movingMinutes), formatDuration(recorded.movingMinutes), { time: true }],
+    ['Break time', timing.breakMinutes, recorded.breakMinutes, formatDuration(timing.breakMinutes), formatDuration(recorded.breakMinutes), { time: true }],
+    ['Total time', timing.minutes, recorded.minutes, formatDuration(timing.minutes), formatDuration(recorded.minutes), { time: true }],
+    ['Ascent', s.totalAscent, actualAscent, `${Math.round(s.totalAscent)} m`, `${Math.round(actualAscent)} m`, { unit: 'm' }],
+    ['Descent', s.totalDescent, actualDescent, `${Math.round(s.totalDescent)} m`, `${Math.round(actualDescent)} m`, { unit: 'm' }],
   ];
+  const grades = (s.gradeSpeeds ?? []).map((g) => ({
+    name: g.label.replace(/ \(.*\)$/, ''),
+    range: (g.label.match(/\((.*)\)/) ?? [])[1] ?? '',
+    km: g.km,
+    actual: g.kmh === null ? null : Math.round(g.kmh * 10) / 10,
+    planned: Math.round(timing.packSpeed * 10) / 10,
+  }));
   return (
     <div>
-      <h3 className="font-semibold text-slate-700">Recorded in This File: Actual vs. Planned</h3>
-      <div className="overflow-x-auto"><table className="w-full text-sm mt-1">
-        <thead>
-          <tr className="text-left">
-            <th className="font-semibold"></th>
-            <th className="font-semibold text-right">Planned</th>
-            <th className="font-semibold text-right">Actual</th>
-            <th className="font-semibold text-right">Difference</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map(([label, planned, actual, delta]) => (
-            <tr key={label} className="border-t">
-              <td>{label}</td>
-              <td className="text-right">{planned}</td>
-              <td className="text-right">{actual}</td>
-              {delta}
-            </tr>
-          ))}
-        </tbody>
-      </table></div>
-      {s.gradeSpeeds && (
-        <div className="overflow-x-auto"><table className="w-full text-sm mt-3">
-          <thead>
-            <tr className="text-left">
-              <th className="font-semibold">Moving speed by grade</th>
-              <th className="font-semibold text-right">Distance</th>
-              <th className="font-semibold text-right">Actual</th>
-              <th className="font-semibold text-right">vs. planned</th>
-            </tr>
-          </thead>
-          <tbody>
-            {s.gradeSpeeds.map((g) => (
-              <tr key={g.label} className="border-t">
-                <td>{g.label}</td>
-                <td className="text-right">{g.km.toFixed(1)} km</td>
-                <td className="text-right">{g.kmh === null ? '–' : `${g.kmh.toFixed(1)} km/h`}</td>
-                {g.kmh === null ? <td className="text-right">–</td> : <Delta planned={timing.packSpeed} actual={g.kmh} unit="km/h" digits={1} />}
-              </tr>
-            ))}
-          </tbody>
-        </table></div>
+      <p className="text-sm text-slate-600 mb-3">What this recorded file shows against the plan for the same track.
+        Differences: <span style={{ color: DIFF_NEG }} className="font-semibold">red</span> = actual is lower, <span style={{ color: DIFF_POS }} className="font-semibold">blue</span> = actual is higher or the same.</p>
+      <div className="grid gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3">
+        {cards.map(([label, planned, actual, plannedText, actualText, opts]) => (
+          <CompareCard key={label} label={label} planned={planned} actual={actual} plannedText={plannedText} actualText={actualText} opts={opts} />
+        ))}
+      </div>
+
+      {grades.length > 0 && (
+        <div className="mt-5">
+          <h4 className="font-semibold text-slate-900">Moving speed by slope</h4>
+          <div className="h-60 w-full mt-2">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={grades} margin={{ top: 5, right: 5, left: -15, bottom: 5 }}>
+                <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                <XAxis dataKey="name" tick={{ fontSize: 11 }} interval={0} />
+                <YAxis tick={{ fontSize: 11 }} unit="" width={45} />
+                <Tooltip formatter={(v, n) => [v === null ? '–' : `${v} km/h`, n]} labelFormatter={(n) => { const g = grades.find((x) => x.name === n); return g ? `${n} (${g.range}), ${g.km.toFixed(1)} km` : n; }} />
+                <Legend wrapperStyle={{ fontSize: 12 }} />
+                <Bar dataKey="planned" name="Planned (km/h)" fill="#94a3b8" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="actual" name="Actual (km/h, red = slower)" fill={DIFF_POS} radius={[4, 4, 0, 0]}>
+                  {grades.map((g) => <Cell key={g.name} fill={g.actual === null ? '#e2e8f0' : g.actual < g.planned ? DIFF_NEG : DIFF_POS} />)}
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+          <div className="overflow-x-auto mt-2">
+            <table className="w-full text-sm whitespace-nowrap [&_td]:px-2 [&_th]:px-2 [&_td]:py-1">
+              <thead>
+                <tr className="text-left text-slate-500">
+                  <th className="font-medium">Slope</th>
+                  <th className="font-medium text-right">Distance</th>
+                  <th className="font-medium text-right">Actual</th>
+                  <th className="font-medium text-right">vs. planned</th>
+                </tr>
+              </thead>
+              <tbody>
+                {grades.map((g) => {
+                  const d = g.actual === null ? null : diffParts(timing.packSpeed, g.actual, { unit: 'km/h', digits: 1 });
+                  return (
+                    <tr key={g.name} className="border-t">
+                      <td>{g.name} <span className="text-xs text-slate-500">{g.range}</span></td>
+                      <td className="text-right">{g.km.toFixed(1)} km</td>
+                      <td className="text-right">{g.actual === null ? '–' : `${g.actual.toFixed(1)} km/h`}</td>
+                      <td className="text-right font-medium" style={{ color: d?.color }}>{d ? `${d.text} (${d.pct})` : '–'}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
       )}
+
       {recorded.movingKmh && Math.abs(recorded.movingKmh - timing.packSpeed) >= 0.05 && (
-        <button
-          type="button"
-          className="mt-2 px-3 py-1 rounded bg-blue-600 text-white text-sm"
-          onClick={() => onUseSpeed(recorded.movingKmh)}
-        >
+        <button type="button" className={BTN_PRIMARY + ' mt-4'} onClick={() => onUseSpeed(recorded.movingKmh)}>
           Use {recorded.movingKmh.toFixed(1)} km/h as my moving speed
         </button>
       )}
-      <p className="text-xs text-gray-500 mt-1">
+      <p className="text-xs text-slate-500 mt-3">
         Planned = this app's estimate for the same track. Moving = walking at {RECORDED_MOVING_KMH} km/h or more; pauses over 10 minutes and nights are left out.
         Actual ascent and descent: {watch ? 'as the watch recorded them (FIT session totals)' : 'from the recorded elevation (the file has no watch totals), so they match the plan'}.
-        Grades are measured over at least {SLOPE_WINDOW_M} m. The button sets the speed field; with a pack, the pack slowdown still applies on top.
+        Slopes are measured over at least {SLOPE_WINDOW_M} m; a slope needs 0.2 km of walking to get a speed. The button sets the moving speed; with a pack, the pack slowdown still applies on top.
       </p>
     </div>
   );
