@@ -10,6 +10,7 @@ import { isFitFile, parseFitRecords, parseFitTotals } from './fit.js';
 import { listPlans, savePlan, deletePlan, planId } from './savedPlans.js';
 import { fetchCountries } from './countries.js';
 import { buildPlanGpx, downloadText } from './gpxExport.js';
+import { buildPlanFile, readPlanFile, buildPlanLink, readPlanLink, safeFileName, LINK_PREFIX } from './planShare.js';
 import {
   MOVING_SPEED_DEFAULT, MOVING_SPEED_MIN, MOVING_SPEED_MAX, BREAK_MIN_PER_KM_DEFAULT, BREAK_MIN_PER_100M_DEFAULT,
   BREAK_INPUT_MAX, RECORDED_MOVING_KMH, estimateTiming, recordedTiming, recordedSpeedByGrade,
@@ -1069,6 +1070,8 @@ export default function TrailAnalyzer() {
   // Water points near the trail: { status: 'idle' | 'loading' | 'ok' | 'error', points }
   const [waterPoints, setWaterPoints] = useState({ status: 'idle', points: [] });
   const [waterPointsTry, setWaterPointsTry] = useState(0);
+  // Share dialog (#58): null, or { status, url, thinnedM, copied }
+  const [share, setShare] = useState(null);
   // Map legend open or folded (#59): remembered on this device; folded at first on phones
   const [legendOpen, setLegendOpen] = useState(() => {
     try {
@@ -1129,6 +1132,17 @@ export default function TrailAnalyzer() {
   const [loadedFile, setLoadedFile] = useState(null);
   const [savedPlans, setSavedPlans] = useState([]);
   useEffect(() => { listPlans().then(setSavedPlans); }, []);
+  const [sharedFile, setSharedFile] = useState(null);
+  // A shared plan link (#58): "#plan=…" opens the plan, then the link part is removed from the address
+  useEffect(() => {
+    if (!window.location.hash.startsWith(LINK_PREFIX)) return;
+    const hash = window.location.hash;
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    readPlanLink(hash).then((shared) => {
+      if (shared) setSharedFile(new File([shared.gpxText], `${safeFileName(shared.name)} - plan.gpx`, { type: 'application/gpx+xml' }));
+      else setError('This plan link is incomplete or damaged. Ask for the link again, or for the plan file.');
+    });
+  }, []);
 
   // Reads a GPX or FIT file. Goes on to step 2, unless `restore` (a saved plan) is given:
   // then its settings are put back and the results open at once.
@@ -1143,7 +1157,13 @@ export default function TrailAnalyzer() {
     try {
       const buffer = await file.arrayBuffer();
       const fit = isFitFile(buffer) || /\.fit$/i.test(file.name);
-      const result = fit ? analyzeFit(buffer) : analyzeGpx(new TextDecoder().decode(buffer));
+      const text = fit ? '' : new TextDecoder().decode(buffer);
+      const result = fit ? analyzeFit(buffer) : analyzeGpx(text);
+      // A plan file shared from this app (#58) carries its settings: open it like a saved plan
+      if (!restore && !fit) {
+        const shared = readPlanFile(text);
+        if (shared) restore = { settings: shared.settings, dayEnds: shared.dayEnds ?? [], water: shared.water ?? null };
+      }
       if (!result) setError(fit ? 'No positions found in this FIT file.' : 'No route or track points found in this GPX file.');
       setReversed(Boolean(restore?.settings?.reversed));
       // A saved plan brings its water points, unless they are older than WATER_CACHE_DAYS (#59)
@@ -1186,6 +1206,12 @@ export default function TrailAnalyzer() {
     }
   };
   const openSavedPlan = (plan) => loadFile(new File([plan.file], plan.fileName), plan);
+  // The plan from a shared link is opened once it is decoded (#58)
+  useEffect(() => {
+    if (!sharedFile) return undefined;
+    const timer = setTimeout(() => { setSharedFile(null); loadFile(sharedFile); }, 0);
+    return () => clearTimeout(timer);
+  }, [sharedFile]); // eslint-disable-line react-hooks/exhaustive-deps
   const removeSavedPlan = async (id) => {
     await deletePlan(id);
     setSavedPlans(await listPlans());
@@ -2446,6 +2472,83 @@ export default function TrailAnalyzer() {
     const base = (trailName || 'plan').replace(/[\\/:*?"<>|]+/g, '').trim() || 'plan';
     downloadText(gpx, `${base} - plan${reversed ? ' (reversed)' : ''}.gpx`);
   };
+  // Share the plan (#58): a GPX file with the settings inside, or a link
+  const sharePlan = () => ({ settings: planSettings, dayEnds });
+  const shareFileText = () => buildPlanFile({ name: trailName, points: fileAnalysis.points, plan: { ...sharePlan(), water: waterCache } });
+  const openShare = async () => {
+    setShare({ status: 'building' });
+    const base = window.location.origin + window.location.pathname;
+    try {
+      const link = await buildPlanLink({ base, name: trailName, points: fileAnalysis.points, plan: sharePlan() });
+      setShare({ status: 'ready', ...link, copied: false });
+    } catch {
+      setShare({ status: 'ready', url: null, copied: false });
+    }
+  };
+  const copyShareLink = async () => {
+    try {
+      await navigator.clipboard.writeText(share.url);
+      setShare((v) => ({ ...v, copied: true }));
+    } catch {
+      setShare((v) => ({ ...v, copied: 'failed' }));
+    }
+  };
+  const shareFileName = () => `${safeFileName(trailName)} - plan.gpx`;
+  const sendShareFile = async () => {
+    const file = new File([shareFileText()], shareFileName(), { type: 'application/gpx+xml' });
+    if (navigator.canShare?.({ files: [file] })) {
+      try { await navigator.share({ files: [file], title: trailName }); return; } catch (e) { if (e.name === 'AbortError') return; }
+    }
+    downloadText(shareFileText(), shareFileName());
+  };
+  // ---------- Share dialog (#58) ----------
+  const shareDialog = share && (
+    <div className="fixed inset-0 z-[3000] bg-black/40 flex items-end sm:items-center justify-center" onClick={() => setShare(null)}>
+      <div role="dialog" aria-modal="true" aria-labelledby="shareTitle"
+        className="bg-white w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl shadow-xl" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between px-4 sm:px-6 py-3 border-b">
+          <h2 id="shareTitle" className="text-lg font-semibold">Share this plan</h2>
+          <button type="button" className="text-2xl leading-none px-2 text-slate-500" aria-label="Close" onClick={() => setShare(null)}>×</button>
+        </div>
+        <div className="px-4 sm:px-6 py-4 space-y-5 text-sm">
+          <p className="text-slate-600">The trail and every setting (start, days, pace, pack, water) open the same way on another device. The plan then shows under Recent plans there.</p>
+          <div>
+            <h3 className="font-semibold mb-1">Link</h3>
+            {share.status === 'building' && <p className="text-slate-500">Making the link…</p>}
+            {share.status === 'ready' && !share.url && <p className="text-red-700">This browser cannot make links. Send the plan file instead.</p>}
+            {share.status === 'ready' && share.url && (
+              <>
+                <div className="flex gap-2">
+                  <input readOnly value={share.url} onFocus={(e) => e.target.select()} aria-label="Plan link"
+                    className="flex-1 min-w-0 border rounded px-2 py-1.5 text-xs text-slate-600 bg-slate-50" />
+                  <button type="button" className={BTN_PRIMARY + ' !py-1.5 !px-3'} onClick={copyShareLink}>
+                    {share.copied === true ? 'Copied' : 'Copy link'}
+                  </button>
+                </div>
+                {share.copied === 'failed' && <p className="text-red-700 mt-1">Could not copy. Select the link and copy it.</p>}
+                <p className={HINT + ' mt-1'}>
+                  {(share.url.length / 1000).toFixed(1)} thousand characters.
+                  {share.thinnedM > 0 && ` To keep the link short, the track keeps points about ${share.thinnedM} m apart; the plan file keeps every point.`}
+                  {' '}The plan is inside the link itself: it is not uploaded anywhere.
+                </p>
+              </>
+            )}
+          </div>
+          <div>
+            <h3 className="font-semibold mb-1">Plan file</h3>
+            <button type="button" className={BTN_SECONDARY + ' !py-2'} onClick={sendShareFile}>
+              {typeof navigator !== 'undefined' && navigator.canShare ? 'Send plan file' : 'Download plan file'}
+            </button>
+            <p className={HINT + ' mt-1'}>
+              A GPX file with the plan inside{waterCache ? ' (and the water points)' : ''}. Open it in this app to see the whole plan; map apps show the trail.
+              {fileAnalysis?.stats?.recorded && ' Recording times are not included.'}
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
   const stepResults = s && timing && (
     <section>
       <div className="flex flex-wrap items-end justify-between gap-2 mb-3">
@@ -2456,7 +2559,14 @@ export default function TrailAnalyzer() {
             {finishAt && ` · finish ${formatDateTime(finishAt)}`}
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className={BTN_SECONDARY + ' !py-2 flex items-center gap-2'} onClick={openShare}
+            title="Send this plan to another device or a hiking partner">
+            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4" />
+            </svg>
+            Share
+          </button>
           <button type="button" className={BTN_SECONDARY + ' !py-2 flex items-center gap-2'} onClick={exportGpx}
             title="Trail with one segment per day, and waypoints for day starts and ends, key climbs and descents, and water points">
             <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -2829,6 +2939,7 @@ export default function TrailAnalyzer() {
         {step === 3 && stepResults}
       </main>
       {showParams && paramsSheet}
+      {shareDialog}
     </div>
   );
 }
