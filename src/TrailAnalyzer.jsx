@@ -14,7 +14,8 @@ import {
   BODY_WEIGHT_DEFAULT_KG, BODY_WEIGHT_MIN, BODY_WEIGHT_MAX, PACK_WEIGHT_MAX, packTimeFactor,
   PACK_BREAK_MIN_PER_KG_HOUR_DEFAULT, PACK_BREAK_INPUT_MAX, packBreakHours,
 } from './pack.js';
-import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceDot } from 'recharts';
+import { splitDays, fetchDayWeather, summarizeDay, describeCode } from './weather.js';
+import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceDot, ComposedChart, Bar, Legend } from 'recharts';
 
 // ---------- Constants ----------
 const SLOPE_WINDOW_M = 50; // slopes are measured over at least this distance
@@ -340,6 +341,87 @@ function MapHover({ points, onHover }) {
 
 // ---------- Component ----------
 
+// ---------- Weather forecast per hiking day (#17) ----------
+const SOURCE_NOTE = {
+  forecast: 'Forecast',
+  archive: 'Measured weather on that day',
+};
+const fmt = (v, digits = 0) => (typeof v === 'number' && Number.isFinite(v) ? v.toFixed(digits) : '–');
+
+function WeatherDay({ d }) {
+  if (d.error) {
+    return <div className="p-3 bg-white rounded border"><strong>Day {d.day}</strong>: weather not available.</div>;
+  }
+  const w = d.summary;
+  const { symbol, label } = describeCode(w.code);
+  const chart = d.hours.map((h) => ({
+    hour: h.time.slice(11, 16),
+    temp: h.temp === null ? null : Math.round(h.temp * 10) / 10,
+    rain: h.precip === null ? null : Math.round(h.precip * 10) / 10,
+    wind: h.wind === null ? null : Math.round(h.wind),
+  }));
+  return (
+    <div className="p-3 bg-white rounded border">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h3 className="font-semibold text-indigo-800">
+          Day {d.day}: {d.start.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}
+        </h3>
+        <span className="text-sm text-gray-600">km {fmt(d.fromKm, 1)} to {fmt(d.toKm, 1)}, {formatDuration(hoursToMinutes(d.hours))} hiking</span>
+      </div>
+      <p className="text-xs text-gray-500">
+        {d.source === 'history' ? `Typical weather (average ${d.years}), not a forecast` : SOURCE_NOTE[d.source]}
+        {' '}at km {fmt((d.fromKm + d.toKm) / 2, 1)} ({Math.round(d.elevation)} m), over the hiking hours
+      </p>
+      <div className="mt-2 grid grid-cols-2 sm:grid-cols-4 gap-2 text-sm">
+        <div><span className="text-2xl mr-1" aria-hidden="true">{symbol}</span>{label}</div>
+        <div><strong>{fmt(w.minTemp)} to {fmt(w.maxTemp)} °C</strong></div>
+        <div>Rain {fmt(w.precip, 1)} mm, chance {fmt(w.rainChance)} %</div>
+        <div>Wind {fmt(w.wind)} km/h, gusts {fmt(w.gust)} km/h</div>
+      </div>
+      {w.warnings.length > 0 && (
+        <ul className="mt-2 text-sm text-red-700 list-disc pl-5">
+          {w.warnings.map((t) => <li key={t}>{t}</li>)}
+        </ul>
+      )}
+      <div className="h-48 w-full mt-2">
+        <ResponsiveContainer width="100%" height="100%">
+          <ComposedChart data={chart} margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
+            <CartesianGrid strokeDasharray="3 3" />
+            <XAxis dataKey="hour" tick={{ fontSize: 11 }} />
+            <YAxis yAxisId="t" tick={{ fontSize: 11 }} unit="°" width={40} />
+            <YAxis yAxisId="r" orientation="right" tick={{ fontSize: 11 }} width={40} allowDecimals />
+            <Tooltip />
+            <Legend wrapperStyle={{ fontSize: 12 }} />
+            <Bar yAxisId="r" dataKey="rain" name="Rain (mm)" fill="#60a5fa" />
+            <Line yAxisId="t" type="monotone" dataKey="temp" name="Temperature (°C)" stroke="#ef4444" dot={false} />
+            <Line yAxisId="r" type="monotone" dataKey="wind" name="Wind (km/h)" stroke="#6b7280" dot={false} strokeDasharray="4 2" />
+          </ComposedChart>
+        </ResponsiveContainer>
+      </div>
+    </div>
+  );
+}
+
+function WeatherSection({ state }) {
+  return (
+    <div className="p-4 bg-indigo-50 rounded-lg md:col-span-2">
+      <h2 className="text-xl font-semibold mb-2 text-indigo-800">Weather Forecast</h2>
+      {state.status === 'idle' && <p>Set a start date and time to see the weather.</p>}
+      {state.status === 'loading' && <p>Loading weather…</p>}
+      {state.status === 'error' && <p>The weather could not be loaded. Try again later.</p>}
+      {state.status === 'ok' && (
+        <div className="space-y-3">
+          {state.days.map((d) => <WeatherDay key={d.day} d={d} />)}
+        </div>
+      )}
+      <p className="text-xs text-gray-500 mt-2">
+        From Open-Meteo. Forecast up to 15 days ahead; later dates show the 5-year average for those dates.
+        Multi-day hikes are split into days of equal hiking time, each starting at the same clock time as day 1.
+      </p>
+    </div>
+  );
+}
+
 export default function TrailAnalyzer() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -496,6 +578,30 @@ export default function TrailAnalyzer() {
     }, 600);
     return () => { clearTimeout(timer); controller.abort(); };
   }, [firstPoint, startDateTime, weatherHours]);
+
+  // Weather forecast per hiking day (#17): equal hiking time per day, each day starting at the
+  // same clock time as day 1, weather at the middle of each day's stage
+  const weatherDays = useMemo(() => {
+    if (!timing?.start) return [];
+    const timeAt = (km, ascentM) => estimateTiming(km, ascentM, {
+      movingSpeed: timing.packSpeed, breakMinPerKm: breakPerKm, breakMinPer100m: breakPer100m,
+    }).totalHours;
+    return splitDays(analysis.points, timing.hours, days, timing.start, timeAt);
+  }, [analysis, timing, days, breakPerKm, breakPer100m]);
+  const [dayWeather, setDayWeather] = useState({ status: 'idle', days: [] });
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      if (weatherDays.length === 0) { setDayWeather({ status: 'idle', days: [] }); return; }
+      setDayWeather((w) => ({ ...w, status: 'loading' }));
+      Promise.all(weatherDays.map((d) => fetchDayWeather(d.lat, d.lon, d.start, d.hours, controller.signal)
+        .then((r) => ({ ...d, ...r, summary: summarizeDay(r.hours, { maxElevation: d.maxElevation, gridElevation: r.gridElevation }) }))
+        .catch((e) => { if (e.name === 'AbortError') throw e; return { ...d, error: true }; })))
+        .then((list) => setDayWeather({ status: 'ok', days: list }))
+        .catch((e) => { if (e.name !== 'AbortError') setDayWeather({ status: 'error', days: [] }); });
+    }, 800);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [weatherDays]);
 
   const lphFromTemp = weather.status === 'ok' ? litresPerHourFromTemp(weather.temp) : LPH_FALLBACK;
   const litresPerHour = lphOverride ?? lphFromTemp;
@@ -1121,6 +1227,8 @@ export default function TrailAnalyzer() {
                 </div>
               )}
             </div>
+
+            <WeatherSection state={dayWeather} />
 
             <div className="p-4 bg-sky-50 rounded-lg md:col-span-2">
               <h2 className="text-xl font-semibold mb-2 text-sky-800">Water Points Along the Trail</h2>
