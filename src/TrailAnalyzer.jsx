@@ -23,7 +23,8 @@ import {
   MAX_DAY_HOURS_DEFAULT, MAX_DAY_HOURS_MIN, MAX_DAY_HOURS_MAX, MAX_DAY_KM_DEFAULT, MAX_DAY_KM_MIN, MAX_DAY_KM_MAX,
 } from './daylight.js';
 import { findKeySections } from './climbs.js';
-import { fetchDayWeather, summarizeDay, describeCode } from './weather.js';
+import { fetchDayWeather, summarizeDay, describeCode, trailProfile } from './weather.js';
+import { dayHeat, heatSuggestion } from './heat.js';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceDot, ReferenceArea, ComposedChart, Bar, BarChart, Cell, Legend } from 'recharts';
 
 // ---------- Constants ----------
@@ -688,13 +689,20 @@ function SectionChips({ items, onOpen }) {
 }
 
 // Day by Day plan (#20, #32): a table on wide screens, a card per day on phones
+// Heat and sun risk (#45)
+const HEAT_STYLE = { warm: 'bg-amber-50 text-amber-800', hot: 'bg-orange-100 text-orange-800', 'very-hot': 'bg-red-100 text-red-800' };
+function HeatBadge({ level, title }) {
+  if (!level) return null;
+  return <span className={`inline-block px-2 py-0.5 rounded-full text-xs font-medium ${HEAT_STYLE[level.key]}`} title={title}>☀ {level.label}</span>;
+}
+
 const DIFFICULTY_STYLE = { Hard: 'bg-red-100 text-red-800', Moderate: 'bg-amber-100 text-amber-800', 'Easy to Moderate': 'bg-emerald-100 text-emerald-800' };
 function DifficultyBadge({ level }) {
   if (!level) return '–';
   return <span className={`inline-block px-2 py-0.5 rounded-full text-xs font-medium ${DIFFICULTY_STYLE[level] ?? 'bg-slate-100'}`}>{level === 'Easy to Moderate' ? 'Easy–moderate' : level}</span>;
 }
 
-function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm, onReset, daylight, difficulty = [], weatherDays, sections, onOpenSection }) {
+function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm, onReset, daylight, difficulty = [], heat = [], weatherDays, sections, onOpenSection }) {
   const fmtTime = (d) => d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
   const litres = (v) => `${v.toFixed(1)} L`;
   const rows = legs.map((leg, i) => {
@@ -711,6 +719,11 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
     ? <EndKmInput key={leg.toKm} leg={leg} totalKm={totalKm} onEndKm={onEndKm} />
     : leg.toKm.toFixed(1));
   const temps = (wx) => (wx ? <>{fmt(wx.maxTemp)}° <span className="text-slate-400">/ {fmt(wx.minTemp)}°</span></> : '–');
+  const heatOf = (leg) => heat.find((h) => h.day === leg.day);
+  const heatBadge = (leg) => {
+    const h = heatOf(leg);
+    return h?.level ? <span className="block mt-0.5"><HeatBadge level={h.level} title={`Up to ${Math.round(h.peak)} °C in the sun. See the Weather tab.`} /></span> : null;
+  };
   const rain = (wx) => (wx ? `${fmt(wx.rainChance)} % · ${fmt(wx.precip, 1)} mm` : '–');
   const waterText = (wtr) => (wtr ? <>{litres(wtr.perPerson)}{groupSize > 1 && <span className="block text-xs text-slate-500">{litres(wtr.perPerson * groupSize)} group</span>}</> : '–');
   return (
@@ -764,7 +777,7 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
                 <td className="text-right">{Math.round(leg.ascent)} / {Math.round(leg.descent)} m</td>
                 <td className="text-right">{shortDuration(hoursToMinutes(leg.hours))}</td>
                 <td>{fmtTime(leg.start)}–{fmtTime(computeFinish(leg.start, leg.hours))}</td>
-                <td className="text-right">{temps(wx)}</td>
+                <td className="text-right">{temps(wx)}{heatBadge(leg)}</td>
                 <td className="text-right">{rain(wx)}</td>
                 <td><SectionChips items={daySections} onOpen={onOpenSection} /></td>
                 <td><DarknessBadges dl={dl} short /></td>
@@ -793,7 +806,7 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
               <div><dt className="text-xs text-slate-500">Ascent / descent</dt><dd>{Math.round(leg.ascent)} / {Math.round(leg.descent)} m</dd></div>
               <div><dt className="text-xs text-slate-500">Difficulty</dt><dd><DifficultyBadge level={difficulty[i]} /></dd></div>
               <div><dt className="text-xs text-slate-500">Water per person</dt><dd>{waterText(wtr)}</dd></div>
-              <div><dt className="text-xs text-slate-500">High / low</dt><dd>{temps(wx)}</dd></div>
+              <div><dt className="text-xs text-slate-500">High / low</dt><dd>{temps(wx)}{heatBadge(leg)}</dd></div>
               <div><dt className="text-xs text-slate-500">Rain</dt><dd>{rain(wx)}</dd></div>
               <div><dt className="text-xs text-slate-500">Key climbs</dt><dd><SectionChips items={daySections} onOpen={onOpenSection} /></dd></div>
               <div><dt className="text-xs text-slate-500">Darkness</dt><dd><DarknessBadges dl={dl} /></dd></div>
@@ -812,6 +825,7 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
 }
 
 const clock = (d) => d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+const clock24 = (d) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 
 // ---------- Weather per hiking day (#17, #31) ----------
 const SOURCE_NOTE = {
@@ -2234,12 +2248,84 @@ export default function TrailAnalyzer() {
     </div>
   );
 
+  // Heat and sun risk per hiking day (#45): sun feel along the hike, hot climbs, and a better start time
+  const timeProfile = useMemo(() => {
+    if (!analysis || !timing) return null;
+    const timeAt = (km, ascentM) => estimateTiming(km, ascentM, {
+      movingSpeed: timing.packSpeed, breakMinPerKm: breakPerKm, breakMinPer100m: breakPer100m,
+    }).totalHours;
+    return trailProfile(analysis.points, timing.hours, timeAt);
+  }, [analysis, timing, breakPerKm, breakPer100m]);
+  const heatDays = useMemo(() => {
+    if (dayWeather.status !== 'ok' || !timeProfile) return [];
+    const { t } = timeProfile;
+    return dayWeather.days.filter((d) => !d.error && d.weather?.allHours).map((d) => {
+      const i = weatherDays.findIndex((w) => w.day === d.day);
+      const climbs = keySections.climbs
+        .filter((x) => x.toIndex > d.fromIndex && x.fromIndex < d.toIndex)
+        .map((x) => ({ id: x.id, fromH: t[Math.max(x.fromIndex, d.fromIndex)] - t[d.fromIndex], toH: t[Math.min(x.toIndex, d.toIndex)] - t[d.fromIndex] }));
+      const args = { allHours: d.weather.allHours, start: d.start, hours: d.hours, climbs };
+      const dl = daylight[i];
+      const earliest = dl?.sunrise ? new Date(dl.sunrise.getTime() - 30 * 60000) : null;
+      const latest = dl?.sunset ? new Date(dl.sunset.getTime() - (stopBeforeSunset / 60 + d.hours) * 3600000) : null;
+      return { day: d.day, start: d.start, heat: dayHeat(args), suggestion: heatSuggestion({ ...args, earliest, latest }) };
+    });
+  }, [dayWeather, timeProfile, keySections, weatherDays, daylight, stopBeforeSunset]);
+  const applyHeatStart = (h) => {
+    if (h.day === 1) setStartDateTime(toDateTimeLocalValue(h.suggestion.start));
+    else setMorningStart(clock24(h.suggestion.start));
+  };
+
   // Difficulty of each hiking day (#49), with the same rule as the whole trail
   const dayDifficulty = weatherDays.map((d) => {
     const pts = data.slice(d.fromIndex, d.toIndex + 1);
     const elev = pts.map((p) => p.elevation);
     return difficultyRating(pts.length ? Math.max(...elev) - Math.min(...elev) : 0, d.ascent).split(' - ')[0];
   });
+  const heatCard = dayWeather.status === 'ok' && heatDays.length > 0 && (
+    <Card title="Heat & Sun" className="mb-4">
+      {heatDays.every((h) => !h.heat.level) ? (
+        <p className="text-sm text-slate-600">No heat risk: in the sun it feels under 24 °C on every hiking day.</p>
+      ) : (
+        <ul className="divide-y">
+          {heatDays.map((h) => {
+            const hotClimbs = h.heat.climbs.filter((c) => c.level);
+            return (
+              <li key={h.day} className="py-2 text-sm">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium">{heatDays.length > 1 ? `Day ${h.day}, ` : ''}{h.start.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}</span>
+                  {h.heat.level ? <HeatBadge level={h.heat.level} /> : <span className="text-xs text-emerald-700">No heat risk</span>}
+                  {h.heat.peak !== null && <span className="text-slate-600">up to {Math.round(h.heat.peak)} °C in the sun at {clock(h.heat.peakAt)}</span>}
+                </div>
+                {hotClimbs.length > 0 && (
+                  <p className="mt-1 text-slate-700">
+                    Hot climbs: {hotClimbs.map((c) => `${c.id} at ${clock(c.at)} (${Math.round(c.feel)} °C)`).join(', ')}
+                  </p>
+                )}
+                {h.suggestion && (
+                  <div className="mt-1 flex flex-wrap items-center gap-2 text-amber-900">
+                    <span>
+                      Start at <strong>{clock(h.suggestion.start)}</strong> instead of {clock(h.start)}: about {h.suggestion.less} % less heat
+                      {h.suggestion.start < daylight[weatherDays.findIndex((w) => w.day === h.day)]?.sunrise ? ' (in the twilight before sunrise)' : ''}.
+                    </span>
+                    <button type="button" className="text-emerald-700 underline" onClick={() => applyHeatStart(h)}>
+                      {h.day === 1 ? 'Use this start' : 'Use for the next days'}
+                    </button>
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <p className={HINT + ' mt-2'}>
+        An estimate: the feels-like temperature plus up to 5 °C in full sun, as most trails give little shade. Climbs count as 2 °C hotter.
+        Warm from 24 °C, hot from 28 °C, very hot from 32 °C. A suggested start stays between 30 minutes before sunrise and the latest start that still ends the day before sunset.
+        {weatherDays.length > 1 && ' For day 2 on, "Use for the next days" sets "Next days start at" for all following days.'}
+      </p>
+    </Card>
+  );
+
   const daysTab = weatherDays.length > 0 && s && (
     <DaySplit
       legs={weatherDays}
@@ -2256,6 +2342,7 @@ export default function TrailAnalyzer() {
       onReset={() => setDayEndsState({ for: splitKey, ends: [] })}
       daylight={daylight}
       difficulty={dayDifficulty}
+      heat={heatDays.map((h) => ({ day: h.day, level: h.heat.level, peak: h.heat.peak }))}
       weatherDays={dayWeather.status === 'ok' ? dayWeather.days : []}
       sections={[...keySections.climbs, ...keySections.descents]}
       onOpenSection={(id) => {
@@ -2323,6 +2410,7 @@ export default function TrailAnalyzer() {
       </nav>
       {activeTab === 'overview' && overviewTab}
       {activeTab === 'elevation' && elevationTab}
+      {activeTab === 'weather' && heatCard}
       {activeTab === 'weather' && <Card title="Weather Forecast"><WeatherSection state={dayWeather} /></Card>}
       {activeTab === 'water' && waterTab}
       {activeTab === 'days' && daysTab}
