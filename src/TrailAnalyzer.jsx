@@ -633,81 +633,166 @@ function DaylightList({ items, greenMin = 60 }) {
   );
 }
 
-// ---------- Weather forecast per hiking day (#17) ----------
+// ---------- Weather per hiking day (#17, #31) ----------
 const SOURCE_NOTE = {
   forecast: 'Forecast',
   archive: 'Measured weather on that day',
 };
 const fmt = (v, digits = 0) => (typeof v === 'number' && Number.isFinite(v) ? v.toFixed(digits) : '–');
+const pad2 = (n) => String(n).padStart(2, '0');
+// Open-Meteo hour key ("YYYY-MM-DDTHH:00") of the hour a Date falls in, in local time
+const hourKeyOf = (date) => `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}T${pad2(date.getHours())}:00`;
+const sourceNote = (w) => (w.source === 'history' ? `Typical weather (average ${w.years}), not a forecast` : SOURCE_NOTE[w.source]);
 
-function WeatherDay({ d }) {
+// One card per hiking day: day, date, symbol, max/min temperature, rain chance and mm, warnings
+function WeatherCard({ d, selected, onSelect }) {
+  const head = (
+    <>
+      <span className="block text-xs font-semibold uppercase tracking-wide text-slate-500">Day {d.day}</span>
+      <span className="block font-semibold text-slate-900">{d.start.toLocaleDateString(undefined, { weekday: 'long' })}</span>
+      <span className="block text-sm text-slate-600">{d.start.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}</span>
+    </>
+  );
+  const base = `w-full text-left rounded-2xl border p-3 transition-colors ${selected ? 'border-emerald-500 ring-2 ring-emerald-500/30 bg-emerald-50' : 'border-slate-200 bg-white hover:bg-slate-50'}`;
   if (d.error) {
-    return <div className="p-3 bg-white rounded border"><strong>Day {d.day}</strong>: weather not available.</div>;
+    return <button type="button" className={base} onClick={onSelect}>{head}<span className="block mt-2 text-sm text-slate-500">Weather not available</span></button>;
   }
   const w = d.summary;
   const { symbol, label } = describeCode(w.code);
-  const chart = d.hours.map((h) => ({
-    hour: h.time.slice(11, 16),
+  return (
+    <button type="button" className={base} onClick={onSelect} aria-pressed={selected}>
+      {head}
+      <span className="flex items-center gap-2 mt-2">
+        <span className="text-3xl" aria-hidden="true">{symbol}</span>
+        <span>
+          <span className="block text-lg font-semibold leading-tight">{fmt(w.maxTemp)}°<span className="text-slate-400 font-normal"> / {fmt(w.minTemp)}°</span></span>
+          <span className="block text-xs text-slate-500">{label}</span>
+        </span>
+      </span>
+      <span className="block mt-2 text-sm text-sky-700">💧 {fmt(w.rainChance)} % · {fmt(w.precip, 1)} mm</span>
+      {w.warnings.length > 0 && (
+        <span className="mt-2 inline-flex items-center gap-1 rounded-full bg-red-100 text-red-800 text-xs font-medium px-2 py-0.5">
+          ⚠ {w.warnings.length} {w.warnings.length === 1 ? 'warning' : 'warnings'}
+        </span>
+      )}
+      {d.weather.source === 'history' && <span className="block mt-1 text-xs text-amber-700">Typical weather</span>}
+    </button>
+  );
+}
+
+// The selected day in detail: hiking window, warnings, and every hour of the day (#31)
+function WeatherDetail({ d }) {
+  if (d.error) return <p className="text-sm text-slate-600">The weather for day {d.day} could not be loaded.</p>;
+  const w = d.summary;
+  const finish = computeFinish(d.start, d.hours);
+  const startKey = hourKeyOf(d.start);
+  const finishKey = hourKeyOf(finish);
+  const all = d.weather.allHours ?? d.weather.hours;
+  const isHiking = (time) => time >= startKey && time <= finishKey;
+  const chart = all.map((h) => ({
+    time: h.time,
     temp: h.temp === null ? null : Math.round(h.temp * 10) / 10,
     rain: h.precip === null ? null : Math.round(h.precip * 10) / 10,
     wind: h.wind === null ? null : Math.round(h.wind),
   }));
+  const multiDate = all.length > 24;
+  const tick = (t) => (multiDate && t.endsWith('T00:00') ? `${t.slice(8, 10)}.${t.slice(5, 7)}` : t.slice(11, 13));
+  const dayPrecip = all.reduce((sum, h) => sum + (Number.isFinite(h.precip) ? h.precip : 0), 0);
   return (
-    <div className="p-3 bg-white rounded border">
+    <div>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h3 className="font-semibold text-indigo-800">
-          Day {d.day}: {d.start.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}
+        <h3 className="text-lg font-semibold">
+          Day {d.day}: {d.start.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
         </h3>
-        <span className="text-sm text-gray-600">km {fmt(d.fromKm, 1)} to {fmt(d.toKm, 1)}, {formatDuration(hoursToMinutes(d.hours))} hiking</span>
+        <span className="text-sm text-slate-600">
+          Hiking {clock(d.start)}–{clock(finish)} · km {fmt(d.fromKm, 1)}–{fmt(d.toKm, 1)}
+        </span>
       </div>
-      <p className="text-xs text-gray-500">
-        {d.source === 'history' ? `Typical weather (average ${d.years}), not a forecast` : SOURCE_NOTE[d.source]}
-        {' '}at km {fmt((d.fromKm + d.toKm) / 2, 1)} ({Math.round(d.elevation)} m), over the hiking hours
+      <p className="text-xs text-slate-500">
+        {sourceNote(d.weather)} at km {fmt((d.fromKm + d.toKm) / 2, 1)} ({Math.round(d.elevation)} m).
       </p>
-      <div className="mt-2 grid grid-cols-2 sm:grid-cols-4 gap-2 text-sm">
-        <div><span className="text-2xl mr-1" aria-hidden="true">{symbol}</span>{label}</div>
-        <div><strong>{fmt(w.minTemp)} to {fmt(w.maxTemp)} °C</strong></div>
-        <div>Rain {fmt(w.precip, 1)} mm, chance {fmt(w.rainChance)} %</div>
-        <div>Wind {fmt(w.wind)} km/h, gusts {fmt(w.gust)} km/h</div>
-      </div>
+      <dl className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <Stat label="While hiking" value={`${fmt(w.minTemp)} to ${fmt(w.maxTemp)} °C`} note={describeCode(w.code).label} />
+        <Stat label="Rain while hiking" value={`${fmt(w.rainChance)} % · ${fmt(w.precip, 1)} mm`} note={`Whole day ${dayPrecip.toFixed(1)} mm`} />
+        <Stat label="Wind while hiking" value={`${fmt(w.wind)} km/h`} note={`Gusts ${fmt(w.gust)} km/h`} />
+        <Stat label="Hiking time" value={formatDuration(hoursToMinutes(d.hours))} />
+      </dl>
       {w.warnings.length > 0 && (
-        <ul className="mt-2 text-sm text-red-700 list-disc pl-5">
-          {w.warnings.map((t) => <li key={t}>{t}</li>)}
+        <ul className="mt-3 space-y-1">
+          {w.warnings.map((t) => <li key={t} className="text-sm rounded-lg bg-red-50 text-red-800 px-3 py-1.5">⚠ {t}</li>)}
         </ul>
       )}
-      <div className="h-48 w-full mt-2">
+      <div className="h-56 w-full mt-4">
         <ResponsiveContainer width="100%" height="100%">
-          <ComposedChart data={chart} margin={{ top: 5, right: 10, left: 0, bottom: 5 }}>
+          <ComposedChart data={chart} margin={{ top: 5, right: 5, left: -10, bottom: 5 }}>
             <CartesianGrid strokeDasharray="3 3" />
-            <XAxis dataKey="hour" tick={{ fontSize: 11 }} />
+            <XAxis dataKey="time" tick={{ fontSize: 11 }} tickFormatter={tick} interval={2} />
             <YAxis yAxisId="t" tick={{ fontSize: 11 }} unit="°" width={40} />
-            <YAxis yAxisId="r" orientation="right" tick={{ fontSize: 11 }} width={40} allowDecimals />
-            <Tooltip />
+            <YAxis yAxisId="r" orientation="right" tick={{ fontSize: 11 }} width={36} allowDecimals />
+            <Tooltip labelFormatter={(t) => `${t.slice(11, 16)}${isHiking(t) ? ' (hiking)' : ''}`} />
             <Legend wrapperStyle={{ fontSize: 12 }} />
+            <ReferenceArea yAxisId="t" x1={startKey} x2={finishKey} fill="#10b981" fillOpacity={0.12} label={{ value: 'Hiking', position: 'insideTop', fontSize: 11, fill: '#047857' }} />
             <Bar yAxisId="r" dataKey="rain" name="Rain (mm)" fill="#60a5fa" />
-            <Line yAxisId="t" type="monotone" dataKey="temp" name="Temperature (°C)" stroke="#ef4444" dot={false} />
-            <Line yAxisId="r" type="monotone" dataKey="wind" name="Wind (km/h)" stroke="#6b7280" dot={false} strokeDasharray="4 2" />
+            <Line yAxisId="t" type="monotone" dataKey="temp" name="Temperature (°C)" stroke="#ef4444" dot={false} isAnimationActive={false} />
+            <Line yAxisId="r" type="monotone" dataKey="wind" name="Wind (km/h)" stroke="#6b7280" dot={false} strokeDasharray="4 2" isAnimationActive={false} />
           </ComposedChart>
         </ResponsiveContainer>
+      </div>
+      <div className="overflow-x-auto mt-3">
+        <table className="w-full text-sm whitespace-nowrap [&_td]:px-2 [&_th]:px-2">
+          <thead>
+            <tr className="text-left text-slate-500">
+              <th className="font-medium">Time</th>
+              <th className="font-medium">Weather</th>
+              <th className="font-medium text-right">Temp</th>
+              <th className="font-medium text-right">Rain</th>
+              <th className="font-medium text-right">Chance</th>
+              <th className="font-medium text-right">Wind / gusts</th>
+            </tr>
+          </thead>
+          <tbody>
+            {all.map((h) => {
+              const hiking = isHiking(h.time);
+              const { symbol, label } = describeCode(h.code);
+              return (
+                <tr key={h.time} className={`border-t ${hiking ? 'bg-emerald-50 text-slate-900' : 'text-slate-500'}`}>
+                  <td>{multiDate ? `${h.time.slice(8, 10)}.${h.time.slice(5, 7)} ` : ''}{h.time.slice(11, 16)}{hiking && <span className="ml-1 text-emerald-700 text-xs">hiking</span>}</td>
+                  <td><span aria-hidden="true">{symbol}</span> {label}</td>
+                  <td className="text-right">{fmt(h.temp)} °C</td>
+                  <td className="text-right">{fmt(h.precip, 1)} mm</td>
+                  <td className="text-right">{fmt(h.rainChance)} %</td>
+                  <td className="text-right">{fmt(h.wind)} / {fmt(h.gust)} km/h</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
       </div>
     </div>
   );
 }
 
 function WeatherSection({ state }) {
+  const [selected, setSelected] = useState(1);
+  const days = state.status === 'ok' ? state.days : [];
+  const current = days.find((d) => d.day === selected) ?? days[0];
   return (
     <div>
       {state.status === 'idle' && <p>Set a start date and time to see the weather.</p>}
       {state.status === 'loading' && <p>Loading weather…</p>}
       {state.status === 'error' && <p>The weather could not be loaded. Try again later.</p>}
       {state.status === 'ok' && (
-        <div className="space-y-3">
-          {state.days.map((d) => <WeatherDay key={d.day} d={d} />)}
-        </div>
+        <>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+            {days.map((d) => <WeatherCard key={d.day} d={d} selected={current?.day === d.day} onSelect={() => setSelected(d.day)} />)}
+          </div>
+          <p className="text-xs text-slate-500 mt-2">Temperatures, rain and warnings on the cards are for the hiking hours. Click a day for every hour of it.</p>
+          {current && <div className="mt-4 pt-4 border-t"><WeatherDetail d={current} /></div>}
+        </>
       )}
-      <p className="text-xs text-gray-500 mt-2">
+      <p className="text-xs text-slate-500 mt-3">
         From Open-Meteo. Forecast up to 15 days ahead; later dates show the 5-year average for those dates.
-        Multi-day hikes use the same days as the day plan.
+        Warnings are worked out from the forecast (heat, heavy rain, thunderstorms, strong wind, frost at the highest point); they are not official weather alerts.
       </p>
     </div>
   );
@@ -950,7 +1035,7 @@ export default function TrailAnalyzer() {
       if (weatherDays.length === 0) { setDayWeather({ status: 'idle', days: [] }); return; }
       setDayWeather((w) => ({ ...w, status: 'loading' }));
       Promise.all(weatherDays.map((d) => fetchDayWeather(d.lat, d.lon, d.start, d.hours, controller.signal)
-        .then((r) => ({ ...d, ...r, summary: summarizeDay(r.hours, { maxElevation: d.maxElevation, gridElevation: r.gridElevation }) }))
+        .then((r) => ({ ...d, weather: r, summary: summarizeDay(r.hours, { maxElevation: d.maxElevation, gridElevation: r.gridElevation }) }))
         .catch((e) => { if (e.name === 'AbortError') throw e; return { ...d, error: true }; })))
         .then((list) => setDayWeather({ status: 'ok', days: list }))
         .catch((e) => { if (e.name !== 'AbortError') setDayWeather({ status: 'error', days: [] }); });

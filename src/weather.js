@@ -152,19 +152,39 @@ const mostCommon = (vs) => {
   return best;
 };
 
-// Hourly weather for one hiking day. Returns { source, years?, gridElevation, hours: [{ time, temp, precip, rainChance, wind, gust, code }] }
+// Every hour key of the calendar days from `first` to `last` ("YYYY-MM-DD"), 00:00 to 23:00
+export function wholeDayKeys(first, last) {
+  const keys = [];
+  const d = new Date(+first.slice(0, 4), +first.slice(5, 7) - 1, +first.slice(8, 10));
+  const end = new Date(+last.slice(0, 4), +last.slice(5, 7) - 1, +last.slice(8, 10));
+  const p = (n) => String(n).padStart(2, '0');
+  while (d <= end) {
+    const day = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+    for (let h = 0; h < 24; h++) keys.push(`${day}T${p(h)}:00`);
+    d.setDate(d.getDate() + 1);
+  }
+  return keys;
+}
+
+// Hourly weather for one hiking day. Returns { source, years?, gridElevation, hours, allHours }:
+// hours = the hiking hours (used for the summary), allHours = the whole calendar day(s), so the
+// weather before the start and after the finish can be shown too (#31).
+// Each hour: { time, temp, precip, rainChance, wind, gust, code }
 export async function fetchDayWeather(lat, lon, start, hours, signal, today = new Date()) {
   const keys = hourKeys(start, hours);
   const first = keys[0].slice(0, 10);
   const last = keys[keys.length - 1].slice(0, 10);
+  const dayKeys = wholeDayKeys(first, last);
+  const hiking = new Set(keys);
   const source = weatherSource(start, today);
   if (source !== 'history') {
     const { map, elevation } = await fetchHourlyVars(source === 'forecast' ? FORECAST_URL : ARCHIVE_URL, lat, lon, first, last, signal);
-    const rows = keys.filter((k) => map.has(k)).map((k) => ({ time: k, ...map.get(k) }));
-    if (!rows.some((r) => finite(r.temp))) throw new Error('No weather for these hours');
+    const all = dayKeys.filter((k) => map.has(k)).map((k) => ({ time: k, ...map.get(k) }));
     // Measured past days: rain chance is 100 % where rain fell, else 0 %
-    if (source === 'archive') rows.forEach((r) => { r.rainChance = finite(r.precip) ? (r.precip >= 0.1 ? 100 : 0) : null; });
-    return { source, gridElevation: elevation, hours: rows };
+    if (source === 'archive') all.forEach((r) => { r.rainChance = finite(r.precip) ? (r.precip >= 0.1 ? 100 : 0) : null; });
+    const rows = all.filter((r) => hiking.has(r.time));
+    if (!rows.some((r) => finite(r.temp))) throw new Error('No weather for these hours');
+    return { source, gridElevation: elevation, hours: rows, allHours: all };
   }
   // Typical weather: the same calendar hours in each of the last HISTORY_YEARS complete years
   const latestYear = today.getFullYear() - 1;
@@ -173,7 +193,7 @@ export async function fetchDayWeather(lat, lon, start, hours, signal, today = ne
   const y0 = +first.slice(0, 4);
   const results = await Promise.all(years.map((y) => fetchHourlyVars(ARCHIVE_URL, lat, lon, shift(first, y0 - y), shift(last, y0 - y), signal)
     .then((r) => ({ ...r, dy: y0 - y }))));
-  const rows = keys.map((k) => {
+  const all = dayKeys.map((k) => {
     const samples = results.map(({ map, dy }) => map.get(shift(k, dy))).filter(Boolean);
     const precs = samples.map((v) => v.precip).filter(finite);
     return {
@@ -186,8 +206,9 @@ export async function fetchDayWeather(lat, lon, start, hours, signal, today = ne
       code: mostCommon(samples.map((v) => v.code)),
     };
   });
+  const rows = all.filter((r) => hiking.has(r.time));
   if (!rows.some((r) => finite(r.temp))) throw new Error('No past weather for these hours');
-  return { source, years: `${years[years.length - 1]}–${years[0]}`, gridElevation: results[0]?.elevation, hours: rows };
+  return { source, years: `${years[years.length - 1]}–${years[0]}`, gridElevation: results[0]?.elevation, hours: rows, allHours: all };
 }
 
 // Day summary and warnings. maxElevation: highest point of the day's stage; gridElevation: height
