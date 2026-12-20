@@ -350,6 +350,7 @@ function MapResize({ bounds, fitKey }) {
   return null;
 }
 
+const WATER_CACHE_DAYS = 30; // saved water points older than this are loaded again (#59)
 const WATER_POINT_MAX_M = 2000; // water points farther than this from the trail are not loaded
 // Off-trail filter choices (m) and the default (#25)
 const WATER_POINT_FILTER_M = [100, 250, 500, 1000, 2000];
@@ -420,6 +421,30 @@ function FitFocus({ focus, points, bounds }) {
     }
   }, [map, key, focus, points, bounds]);
   return null;
+}
+
+// Tooltip of the elevation profile: distance and elevation, plus any water point within 150 m along the trail (#59)
+const WATER_TOOLTIP_KM = 0.15;
+function ProfileTooltip({ active, payload, waterPoints = [] }) {
+  const p = active && payload?.[0]?.payload;
+  if (!p) return null;
+  const near = waterPoints.filter((wp) => Math.abs(wp.atKm - p.distance) <= WATER_TOOLTIP_KM);
+  return (
+    <div className="bg-white border border-slate-300 rounded shadow-sm px-3 py-2 text-xs max-w-[16rem]">
+      <div className="font-medium">Distance: {p.distance.toFixed(2)} km</div>
+      <div>Elevation: {p.elevation.toFixed(0)} m</div>
+      {near.map((wp) => (
+        <div key={wp.id} className="mt-1.5 pt-1.5 border-t">
+          <div className="flex items-center gap-1 font-medium">
+            <span className="inline-block w-2.5 h-2.5 rounded-full" style={{ background: WATER_POINT_COLOR[wp.drinkable] }} />
+            {wp.type}{wp.name && ` · ${wp.name}`}
+          </div>
+          <div>{wp.drinkable === true ? 'Drinking water' : wp.drinkable === false ? 'Not drinking water' : 'Drinkable: unknown'}</div>
+          <div>At {wp.atKm.toFixed(1)} km, {Math.round(wp.offTrailM)} m off the trail</div>
+        </div>
+      ))}
+    </div>
+  );
 }
 
 const GROUP_MIN = 1;
@@ -1044,6 +1069,20 @@ export default function TrailAnalyzer() {
   // Water points near the trail: { status: 'idle' | 'loading' | 'ok' | 'error', points }
   const [waterPoints, setWaterPoints] = useState({ status: 'idle', points: [] });
   const [waterPointsTry, setWaterPointsTry] = useState(0);
+  // Map legend open or folded (#59): remembered on this device; folded at first on phones
+  const [legendOpen, setLegendOpen] = useState(() => {
+    try {
+      const v = localStorage.getItem('mapLegendOpen');
+      if (v !== null) return v === '1';
+    } catch { /* no storage */ }
+    return typeof window === 'undefined' || window.innerWidth >= 640;
+  });
+  const toggleLegend = (open) => {
+    setLegendOpen(open);
+    try { localStorage.setItem('mapLegendOpen', open ? '1' : '0'); } catch { /* no storage */ }
+  };
+  // Water points as loaded from OpenStreetMap, kept with the saved plan (#59): { fetchedAt, points } | null
+  const [waterCache, setWaterCache] = useState(null);
   // Countries the trail passes through (#49): { status: 'idle' | 'loading' | 'ok' | 'error', list: [{ code, name }] }
   const [countries, setCountries] = useState({ status: 'idle', list: [] });
   // Water point filters (#25): types shown and maximum distance off the trail
@@ -1107,6 +1146,9 @@ export default function TrailAnalyzer() {
       const result = fit ? analyzeFit(buffer) : analyzeGpx(new TextDecoder().decode(buffer));
       if (!result) setError(fit ? 'No positions found in this FIT file.' : 'No route or track points found in this GPX file.');
       setReversed(Boolean(restore?.settings?.reversed));
+      // A saved plan brings its water points, unless they are older than WATER_CACHE_DAYS (#59)
+      const cached = restore?.water;
+      setWaterCache(cached?.points && Date.now() - cached.fetchedAt < WATER_CACHE_DAYS * 86400000 ? cached : null);
       setReverseDraft(null);
       setAnalysis(result);
       if (result && restore) {
@@ -1296,7 +1338,16 @@ export default function TrailAnalyzer() {
   // Picking a day selects it on the profile, the map and the day chips, and zooms the map to it (#51)
   // The day chips toggle; clicking a day on the profile or the map only selects it
   const pickDay = (day, toggle = true) => {
-    setSelectedDay(toggle && selectedDay === day ? null : day);
+    const next = toggle && selectedDay === day ? null : day;
+    setSelectedDay(next);
+    // Bring the map into view when it is off screen, so the zoom to the day is seen (#59)
+    if (next !== null) setTimeout(() => {
+      const box = mapBoxRef.current;
+      if (!box) return;
+      const r = box.getBoundingClientRect();
+      const visible = Math.min(r.bottom, window.innerHeight) - Math.max(r.top, 0);
+      if (visible < r.height * 0.6) box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 0);
     setSelectedSectionState({ for: analysis, id: null });
     setSelectedWaterState({ for: analysis, id: null });
   };
@@ -1374,18 +1425,22 @@ export default function TrailAnalyzer() {
   // Water points on each hiking day (#46): by the km where they meet the trail
   const waterPointsOnDay = (d, i) => shownWaterPoints.filter((wp) => wp.atKm >= d.fromKm && (i === weatherDays.length - 1 ? wp.atKm <= d.toKm + 1e-9 : wp.atKm < d.toKm));
 
-  // Water points are loaded once per trail
+  // Water points are loaded once per trail, or taken from the saved plan (#59)
   useEffect(() => {
     if (!map) return undefined;
     const controller = new AbortController();
     const timer = setTimeout(() => {
+      if (waterCache) {
+        setWaterPoints({ status: 'ok', points: waterPointsAlongTrail(waterCache.points, analysis.points), cachedAt: waterCache.fetchedAt });
+        return;
+      }
       setWaterPoints({ status: 'loading', points: [] });
       fetchWaterPoints(map.bounds, controller.signal)
-        .then((wps) => setWaterPoints({ status: 'ok', points: waterPointsAlongTrail(wps, analysis.points) }))
+        .then((wps) => setWaterCache({ fetchedAt: Date.now(), points: wps }))
         .catch((e) => { if (e.name !== 'AbortError') setWaterPoints({ status: 'error', points: [] }); });
     }, 0);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [map, analysis, waterPointsTry]);
+  }, [map, analysis, waterPointsTry, waterCache]);
 
   // Countries along the trail (#49), in walking order
   useEffect(() => {
@@ -1441,12 +1496,12 @@ export default function TrailAnalyzer() {
     const timer = setTimeout(async () => {
       const ok = await savePlan({
         id: planId(file.name, file.size), fileName: file.name, trailName: settings.trailName, savedAt: Date.now(),
-        distanceKm: analysis.stats.totalDistance, days: effectiveDays, settings, dayEnds: ends, file,
+        distanceKm: analysis.stats.totalDistance, days: effectiveDays, settings, dayEnds: ends, file, water: waterCache,
       });
       if (ok) setSavedPlans(await listPlans());
     }, 500);
     return () => clearTimeout(timer);
-  }, [planKey, analysis, effectiveDays, loadedFile]);
+  }, [planKey, analysis, effectiveDays, loadedFile, waterCache]);
 
   const stepFile = (
     <section className="max-w-xl mx-auto">
@@ -1787,10 +1842,7 @@ export default function TrailAnalyzer() {
                     label={{ value: 'Elevation (m)', angle: -90, position: 'insideLeft' }}
                     domain={[Math.floor(s.minElevation / 50) * 50, Math.ceil(s.maxElevation / 50) * 50]}
                   />
-                  <Tooltip
-                    formatter={(value) => [typeof value === 'number' ? `${value.toFixed(1)} m` : value, 'Elevation']}
-                    labelFormatter={(value) => `Distance: ${typeof value === 'number' ? value.toFixed(2) : value} km`}
-                  />
+                  <Tooltip content={<ProfileTooltip waterPoints={shownWaterPoints} />} />
                   {map && (
                     <defs>
                       <linearGradient id="slopeGradient" x1="0" y1="0" x2="1" y2="0">
@@ -2047,8 +2099,29 @@ export default function TrailAnalyzer() {
                   </svg>
                 </button>
 
-                {/* Legend */}
+                {/* Legend, collapsible to save space (#59) */}
+                {!legendOpen ? (
+                  <button
+                    type="button"
+                    onClick={() => toggleLegend(true)}
+                    className="absolute bottom-6 right-2 z-[1000] bg-white/90 rounded-md shadow px-3 py-1.5 text-xs font-bold flex items-center gap-1 hover:bg-white"
+                    aria-expanded="false"
+                    title="Show the legend"
+                  >
+                    Legend <span aria-hidden="true">▴</span>
+                  </button>
+                ) : (
                 <div className="absolute bottom-6 right-2 z-[1000] bg-white/90 rounded-md shadow px-3 py-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => toggleLegend(false)}
+                    className="float-right -mr-1 -mt-0.5 ml-2 px-1 text-slate-500 hover:text-slate-900"
+                    aria-expanded="true"
+                    aria-label="Hide the legend"
+                    title="Hide the legend"
+                  >
+                    ▾
+                  </button>
                   <div className="font-bold mb-1">Slope Difficulty</div>
                   {SLOPE_LEGEND.map(([color, label]) => (
                     <div key={color} className="flex items-center gap-2">
@@ -2077,6 +2150,7 @@ export default function TrailAnalyzer() {
                     </div>
                   ))}
                 </div>
+                )}
               </div>
             </div>
           )}
@@ -2091,7 +2165,7 @@ export default function TrailAnalyzer() {
               {waterPoints.status === 'error' && (
                 <p>
                   Water points could not be loaded: all OpenStreetMap servers are busy.{' '}
-                  <button type="button" className="text-sky-700 underline" onClick={() => setWaterPointsTry((n) => n + 1)}>Try again</button>
+                  <button type="button" className="text-sky-700 underline" onClick={() => { setWaterCache(null); setWaterPointsTry((n) => n + 1); }}>Try again</button>
                 </p>
               )}
               {waterPoints.status === 'ok' && waterPoints.points.length > 0 && (
@@ -2117,6 +2191,12 @@ export default function TrailAnalyzer() {
                   </label>
                   <span className="text-gray-600">{shownWaterPoints.length} of {waterPoints.points.length} shown</span>
                 </div>
+              )}
+              {waterPoints.status === 'ok' && waterPoints.cachedAt && (
+                <p className="text-xs text-slate-500 mb-2">
+                  Saved with this plan on {new Date(waterPoints.cachedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}, so not loaded again from OpenStreetMap.{' '}
+                  <button type="button" className="text-sky-700 underline" onClick={() => { setWaterCache(null); setWaterPointsTry((n) => n + 1); }}>Load again</button>
+                </p>
               )}
               {waterPoints.status === 'ok' && shownWaterPoints.length === 0 && (
                 <p>
