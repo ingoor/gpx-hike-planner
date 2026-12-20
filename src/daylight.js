@@ -84,8 +84,9 @@ const FINISH_SLACK_H = 1 / 6; // up to 10 minutes past the stop time to finish t
 
 // Plan hiking days by daylight: hike from the start until `stopBeforeSunsetMin` before sunset, then go on
 // each next morning at `morning` ('sunrise' at that day's start point, or a fixed "HH:MM"), until the trail is done.
+// endsKm (optional): typed end km per day (null = by daylight).
 // Returns { legs (same shape as splitDays), startMoved (day 1 had no time left), tooLong (more than MAX_PLAN_DAYS) }.
-export function planDaylightDays(points, totalHours, start, timeAt, { stopBeforeSunsetMin = STOP_BEFORE_SUNSET_MIN_DEFAULT, morning = MORNING_START_DEFAULT } = {}) {
+export function planDaylightDays(points, totalHours, start, timeAt, { stopBeforeSunsetMin = STOP_BEFORE_SUNSET_MIN_DEFAULT, morning = MORNING_START_DEFAULT, endsKm = [] } = {}) {
   if (!points?.length || !start || !(totalHours >= 0)) return { legs: [], startMoved: false, tooLong: false };
   const profile = trailProfile(points, totalHours, timeAt);
   const last = points.length - 1;
@@ -109,6 +110,16 @@ export function planDaylightDays(points, totalHours, start, timeAt, { stopBefore
       const { sunset } = sunTimes(dayStart, p.lat, p.lon);
       available = sunset ? (sunset.getTime() - stopBeforeSunsetMin * 60000 - dayStart.getTime()) / 3600000 : 12;
       p = points[profile.indexAtHours(Math.min(totalHours, done + Math.max(0, available)))];
+    }
+    // A day end the user typed (km) wins over the daylight stop
+    const typedKm = endsKm?.[starts.length];
+    if (Number.isFinite(typedKm)) {
+      const i = points.findIndex((q) => q.distance >= typedKm);
+      const end = Math.max(bounds[bounds.length - 1], i < 0 ? last : i);
+      starts.push(dayStart);
+      bounds.push(end);
+      done = profile.t[end];
+      continue;
     }
     if (available < MIN_DAY_HOURS) {
       if (starts.length === 0) startMoved = true;

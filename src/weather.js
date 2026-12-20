@@ -93,13 +93,21 @@ export function buildLegs(points, profile, bounds, starts) {
   });
 }
 
-// Split the hike into `days` legs of equal hiking time. Each day starts at the same clock time as day 1.
+// Split the hike into `days` legs of equal hiking time (endsKm: optional typed end km per day, null = equal time). Each day starts at the same clock time as day 1.
 // points: [{ lat, lon, elevation, distance (km, cumulative), segment }]; totalHours: the app's total time.
-export function splitDays(points, totalHours, days, start, timeAt) {
+export function splitDays(points, totalHours, days, start, timeAt, endsKm = []) {
   if (!points?.length || !start || !(totalHours >= 0) || !(days >= 1)) return [];
   const profile = trailProfile(points, totalHours, timeAt);
+  const indexAtKm = (km) => {
+    const i = points.findIndex((p) => p.distance >= km);
+    return i < 0 ? points.length - 1 : i;
+  };
   const bounds = [0];
-  for (let d = 1; d < days; d++) bounds.push(Math.max(bounds[d - 1], profile.indexAtHours((d * totalHours) / days)));
+  for (let d = 1; d < days; d++) {
+    const km = endsKm?.[d - 1];
+    const idx = Number.isFinite(km) ? indexAtKm(km) : profile.indexAtHours((d * totalHours) / days);
+    bounds.push(Math.max(bounds[d - 1], idx));
+  }
   bounds.push(points.length - 1);
   const starts = Array.from({ length: days }, (_, d) => {
     const dayStart = new Date(start);
