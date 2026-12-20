@@ -1,40 +1,148 @@
-name: Deploy to GitHub Pages
+name: Deploy site and PR previews
+
+# One Pages site holds the live app at the root and a preview of every open
+# pull request at /pr-<number>/. Every run rebuilds the whole site, so a
+# merged or closed pull request's preview disappears on the next run.
+#
+# Pull request events arrive through the "PR preview trigger" workflow and
+# workflow_run, which runs in the context of main, so the deploy passes the
+# github-pages environment's branch rule (pull_request_target is blocked by
+# default in public repositories since December 2, 2026). Pull request code
+# is only built in the build job, which has a read-only token, and only for
+# pull requests from branches of this repository (not forks).
 
 on:
   push:
     branches: [main]
+  workflow_run:
+    workflows: [PR preview trigger]
+    types: [completed]
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      previews: ${{ steps.prs.outputs.previews }}
+    env:
+      BASE: /${{ github.event.repository.name }}/
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
-          cache: npm
-      - run: npm ci
-      - run: npm run build
-      - uses: actions/upload-pages-artifact@v3
+
+      - name: List open pull requests from this repository
+        id: prs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          previews=$(gh api "repos/$REPO/pulls?state=open&per_page=100" \
+            --jq ".[] | select(.head.repo.full_name == \"$REPO\") | \"\(.number):\(.head.sha)\"" | tr '\n' ' ')
+          echo "Previews: $previews"
+          echo "previews=$previews" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch pull request code
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIEWS: ${{ steps.prs.outputs.previews }}
+        run: |
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          for p in $PREVIEWS; do
+            n=${p%%:*}; sha=${p#*:}
+            git -c "http.https://github.com/.extraheader=$auth" fetch --no-tags --depth=1 origin "$sha"
+            git worktree add --detach "../pr-$n" "$sha"
+          done
+
+      - name: Build live site
+        run: |
+          npm ci
+          npm run build -- --base="$BASE"
+
+      - name: Build pull request previews
+        env:
+          PREVIEWS: ${{ steps.prs.outputs.previews }}
+        run: |
+          site="$PWD/dist"
+          for p in $PREVIEWS; do
+            n=${p%%:*}
+            echo "::group::Preview for pull request $n"
+            ( cd "../pr-$n" && npm ci && npm run build -- --base="${BASE}pr-$n/" ) \
+              && cp -r "../pr-$n/dist" "$site/pr-$n" \
+              || echo "::warning::Preview build failed for pull request $n"
+            echo "::endgroup::"
+          done
+
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: dist
 
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
+    outputs:
+      page_url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
+
+  comment:
+    needs: [build, deploy]
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PAGE_URL: ${{ needs.deploy.outputs.page_url }}
+      PREVIEWS: ${{ needs.build.outputs.previews }}
+      PR_BRANCH: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_branch || '' }}
+    steps:
+      - name: Post or update the preview link on each pull request
+        run: |
+          marker='<!-- pr-preview-link -->'
+          upsert() {
+            n=$1; body="$marker"$'\n'"$2"
+            id=$(gh api "repos/$REPO/issues/$n/comments?per_page=100" \
+              --jq "[.[] | select(.body | startswith(\"$marker\"))][0].id // empty")
+            if [ -n "$id" ]; then
+              gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$body" > /dev/null
+            elif [ "$3" != "update-only" ]; then
+              gh api "repos/$REPO/issues/$n/comments" -f body="$body" > /dev/null
+            fi
+          }
+          for p in $PREVIEWS; do
+            n=${p%%:*}; sha=${p#*:}
+            url="${PAGE_URL%/}/pr-$n/"
+            if curl -sfo /dev/null "$url"; then
+              upsert "$n" "**Preview:** $url"$'\n\n'"Built from ${sha:0:7}. Updates on every push to this pull request."
+            else
+              upsert "$n" "**Preview:** the build for ${sha:0:7} failed, see the workflow run: $GITHUB_SERVER_URL/$REPO/actions/runs/$GITHUB_RUN_ID"
+            fi
+          done
+          if [ -n "$PR_BRANCH" ]; then
+            for n in $(gh api "repos/$REPO/pulls?state=closed&head=${REPO%%/*}:$PR_BRANCH&per_page=100" --jq '.[].number'); do
+              case " $PREVIEWS" in *" $n:"*) continue;; esac
+              upsert "$n" "**Preview:** removed, because this pull request was closed." update-only
+            done
+          fi
