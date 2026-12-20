@@ -3,8 +3,9 @@ import { MapContainer, TileLayer, LayersControl, LayerGroup, Polyline, ScaleCont
 import 'leaflet/dist/leaflet.css';
 import {
   LPH_FALLBACK, LPH_MIN, LPH_MAX, LPH_COOL_TEMP, LPH_HOT_TEMP,
-  litresPerHourFromTemp, hikingWater, fetchHikeTemperature, fetchWaterPoints,
+  litresPerHourFromTemp, hikingWater, ascentWater, ASCENT_ML_DEFAULT, ASCENT_ML_MAX, fetchHikeTemperature, fetchWaterPoints,
 } from './water.js';
+import { isFitFile, parseFitRecords } from './fit.js';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceDot } from 'recharts';
 
 // ---------- Constants ----------
@@ -103,7 +104,7 @@ export function slopeColor(slopePercent) {
   return '#ef4444';
 }
 
-// Groups consecutive points into polylines of one colour. A gap between GPX segments (slope null) starts a new line.
+// Groups consecutive points into polylines of one colour. A gap between segments (slope null) starts a new line.
 export function buildTrailLines(points, slopes) {
   const lines = [];
   let current = null;
@@ -121,7 +122,7 @@ export function buildTrailLines(points, slopes) {
 
 // Colour stops for the elevation graph line, coloured by slope like the map track.
 // Offsets are fractions of the total distance; each colour change gets two stops so the colours do not blend.
-// A gap between GPX segments (slope null) is grey.
+// A gap between segments (slope null) is grey.
 export function buildSlopeGradientStops(points, slopes) {
   const total = points.length ? points[points.length - 1].distance : 0;
   if (!(total > 0)) return [];
@@ -152,7 +153,31 @@ export function analyzeGpx(gpxText) {
     groups = Array.from(xmlDoc.getElementsByTagName('trkseg'))
       .map((seg) => Array.from(seg.getElementsByTagName('trkpt')));
   }
-  groups = groups.filter((g) => g.length > 0);
+  return analyzePointGroups(groups.map((nodes) => nodes.map((node) => {
+    const eleNode = node.getElementsByTagName('ele')[0];
+    return {
+      lat: parseFloat(node.getAttribute('lat') || '0'),
+      lon: parseFloat(node.getAttribute('lon') || '0'),
+      elevation: parseFloat(eleNode ? eleNode.textContent || '0' : '0'),
+    };
+  })));
+}
+
+// Garmin FIT course or activity file (ArrayBuffer). All points form one segment.
+// Points without altitude take the nearest known altitude (0 m if the file has none at all).
+export function analyzeFit(buffer) {
+  const records = parseFitRecords(buffer);
+  let last = records.find((r) => r.elevation !== null)?.elevation ?? 0;
+  const points = records.map((r) => {
+    if (r.elevation !== null) last = r.elevation;
+    return { lat: r.lat, lon: r.lon, elevation: last, time: r.time };
+  });
+  return analyzePointGroups([points]);
+}
+
+// Groups of { lat, lon, elevation } in file order -> analysis. A gap between groups adds nothing.
+export function analyzePointGroups(inputGroups) {
+  const groups = inputGroups.filter((g) => g.length > 0);
   if (groups.length === 0) return null;
 
   const points = [];
@@ -163,11 +188,7 @@ export function analyzeGpx(gpxText) {
   let minElevation = Infinity;
 
   groups.forEach((nodes, segment) => {
-    nodes.forEach((node, k) => {
-      const lat = parseFloat(node.getAttribute('lat') || '0');
-      const lon = parseFloat(node.getAttribute('lon') || '0');
-      const eleNode = node.getElementsByTagName('ele')[0];
-      const elevation = parseFloat(eleNode ? eleNode.textContent || '0' : '0');
+    nodes.forEach(({ lat, lon, elevation }, k) => {
       maxElevation = Math.max(maxElevation, elevation);
       minElevation = Math.min(minElevation, elevation);
       // The gap between two segments adds no distance, ascent or descent
@@ -324,6 +345,8 @@ export default function TrailAnalyzer() {
   const [days, setDays] = useState(1);
   // Litres per person per night: dinner, drinking during the night and breakfast
   const [overnightLitres, setOvernightLitres] = useState(1);
+  // Extra millilitres per person per 100 m of ascent (0 switches it off)
+  const [ascentMl, setAscentMl] = useState(ASCENT_ML_DEFAULT);
   // Water points near the trail: { status: 'idle' | 'loading' | 'ok' | 'error', points }
   const [waterPoints, setWaterPoints] = useState({ status: 'idle', points: [] });
 
@@ -339,8 +362,25 @@ export default function TrailAnalyzer() {
     };
   }, [maximized]);
 
-  const handleFileUpload = async (event) => {
-    const file = event.target.files?.[0];
+  const handleFileUpload = (event) => {
+    loadFile(event.target.files?.[0]);
+    event.target.value = ''; // picking the same file again reloads it
+  };
+
+  // Drag and drop onto the file field
+  const [dragOver, setDragOver] = useState(false);
+  const handleDragOver = (event) => {
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+    setDragOver(true);
+  };
+  const handleDrop = (event) => {
+    event.preventDefault();
+    setDragOver(false);
+    loadFile(event.dataTransfer.files?.[0]);
+  };
+
+  const loadFile = async (file) => {
     if (!file) return;
     setFileName(file.name);
     setTrailName(file.name.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' '));
@@ -348,11 +388,13 @@ export default function TrailAnalyzer() {
     setError('');
     setHover(null);
     try {
-      const result = analyzeGpx(await file.text());
-      if (!result) setError('No route or track points found in this GPX file.');
+      const buffer = await file.arrayBuffer();
+      const fit = isFitFile(buffer) || /\.fit$/i.test(file.name);
+      const result = fit ? analyzeFit(buffer) : analyzeGpx(new TextDecoder().decode(buffer));
+      if (!result) setError(fit ? 'No positions found in this FIT file.' : 'No route or track points found in this GPX file.');
       setAnalysis(result);
     } catch {
-      setError('Could not read this GPX file.');
+      setError('Could not read this file. Use a GPX file or a Garmin FIT course or activity file.');
       setAnalysis(null);
     } finally {
       setLoading(false);
@@ -415,9 +457,10 @@ export default function TrailAnalyzer() {
   const water = timing ? (() => {
     const hiking = hikingWater(litresPerHour, timing.hours);
     const nights = days - 1;
+    const ascent = ascentWater(s.totalAscent, ascentMl);
     const overnight = nights * overnightLitres;
-    const perPerson = hiking + overnight;
-    return { hiking, nights, overnight, perPerson, group: perPerson * groupSize };
+    const perPerson = hiking + ascent + overnight;
+    return { hiking, ascent, nights, overnight, perPerson, group: perPerson * groupSize };
   })() : null;
 
   // Map geometry is computed once per file
@@ -452,14 +495,19 @@ export default function TrailAnalyzer() {
 
       {/* File upload section */}
       <div className="mb-8 bg-blue-50 p-6 rounded-lg">
-        <h2 className="text-xl font-semibold mb-4">Upload a GPX File</h2>
+        <h2 className="text-xl font-semibold mb-4">Upload a GPX or FIT File</h2>
         <div className="flex flex-col items-center">
-          <label className="flex flex-col items-center px-4 py-6 bg-white rounded-lg shadow-lg tracking-wide border border-blue-200 cursor-pointer hover:bg-blue-100 w-full max-w-lg mb-4">
+          <label
+            className={`flex flex-col items-center px-4 py-6 rounded-lg shadow-lg tracking-wide border cursor-pointer hover:bg-blue-100 w-full max-w-lg mb-4 ${dragOver ? 'bg-blue-100 border-2 border-dashed border-blue-500' : 'bg-white border-blue-200'}`}
+            onDragOver={handleDragOver}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={handleDrop}
+          >
             <svg className="w-8 h-8 text-blue-500" fill="currentColor" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">
               <path d="M16.88 9.1A4 4 0 0 1 16 17H5a5 5 0 0 1-1-9.9V7a3 3 0 0 1 4.52-2.59A4.98 4.98 0 0 1 17 8c0 .38-.04.74-.12 1.1zM11 11h3l-4-4-4 4h3v3h2v-3z" />
             </svg>
-            <span className="mt-2 text-base leading-normal">Select a GPX file</span>
-            <input type="file" className="hidden" accept=".gpx" onChange={handleFileUpload} />
+            <span className="mt-2 text-base leading-normal">Select or drop a GPX or Garmin FIT file</span>
+            <input type="file" className="hidden" accept=".gpx,.fit" onChange={handleFileUpload} />
           </label>
           {fileName && <p className="mt-2 text-sm text-gray-600">Selected file: {fileName}</p>}
           {error && <p className="mt-2 text-sm text-red-600">{error}</p>}
@@ -666,6 +714,26 @@ export default function TrailAnalyzer() {
                         : `Default ${LPH_FALLBACK} L/h until a temperature is available.`}
                     </p>
                   )}
+                  <label className="block mt-2" htmlFor="ascentMl">
+                    <strong>Extra water per 100 m ascent:</strong>{' '}
+                    <input
+                      id="ascentMl"
+                      type="number"
+                      min="0"
+                      max={ASCENT_ML_MAX}
+                      step="10"
+                      className="w-20 border rounded px-1"
+                      value={ascentMl}
+                      onChange={(e) => {
+                        const v = parseFloat(e.target.value);
+                        setAscentMl(Number.isFinite(v) ? Math.min(ASCENT_ML_MAX, Math.max(0, v)) : 0);
+                      }}
+                    />{' '}
+                    ml
+                  </label>
+                  <p className="text-xs text-gray-500">
+                    Per person, for {s.totalAscent.toFixed(0)} m of ascent. Descent adds none. 0 switches it off.
+                  </p>
                   <table className="mt-2 w-full text-sm">
                     <thead>
                       <tr className="text-left">
@@ -675,19 +743,26 @@ export default function TrailAnalyzer() {
                       </tr>
                     </thead>
                     <tbody>
+                      {(water.ascent > 0 || water.nights > 0) && (
+                        <tr>
+                          <td>Hiking</td>
+                          <td className="text-right">{water.hiking.toFixed(1)} L</td>
+                          {groupSize > 1 && <td className="text-right">{(water.hiking * groupSize).toFixed(1)} L</td>}
+                        </tr>
+                      )}
+                      {water.ascent > 0 && (
+                        <tr>
+                          <td>Ascent ({s.totalAscent.toFixed(0)} m)</td>
+                          <td className="text-right">{water.ascent.toFixed(1)} L</td>
+                          {groupSize > 1 && <td className="text-right">{(water.ascent * groupSize).toFixed(1)} L</td>}
+                        </tr>
+                      )}
                       {water.nights > 0 && (
-                        <>
-                          <tr>
-                            <td>Hiking</td>
-                            <td className="text-right">{water.hiking.toFixed(1)} L</td>
-                            {groupSize > 1 && <td className="text-right">{(water.hiking * groupSize).toFixed(1)} L</td>}
-                          </tr>
-                          <tr>
-                            <td>Overnight ({water.nights} {water.nights === 1 ? 'night' : 'nights'})</td>
-                            <td className="text-right">{water.overnight.toFixed(1)} L</td>
-                            {groupSize > 1 && <td className="text-right">{(water.overnight * groupSize).toFixed(1)} L</td>}
-                          </tr>
-                        </>
+                        <tr>
+                          <td>Overnight ({water.nights} {water.nights === 1 ? 'night' : 'nights'})</td>
+                          <td className="text-right">{water.overnight.toFixed(1)} L</td>
+                          {groupSize > 1 && <td className="text-right">{(water.overnight * groupSize).toFixed(1)} L</td>}
+                        </tr>
                       )}
                       <tr className="font-bold border-t">
                         <td>Total</td>

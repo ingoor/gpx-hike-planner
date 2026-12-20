@@ -17,9 +17,17 @@ export function litresPerHourFromTemp(tempC) {
   return Math.round((LPH_MIN + f * (LPH_MAX - LPH_MIN)) * 20) / 20;
 }
 
-// Hiking water per person: litres per hour x hiking hours. Climbing only counts through the hiking time.
+// Hiking water per person: litres per hour x hiking hours
 export function hikingWater(litresPerHour, hours) {
   return litresPerHour * hours;
+}
+
+export const ASCENT_ML_DEFAULT = 100; // extra millilitres per 100 m of ascent, per person
+export const ASCENT_ML_MAX = 500;
+
+// Extra water per person for climbing, in litres: ascent / 100 m x millilitres per 100 m. Descent adds none.
+export function ascentWater(ascentM, mlPer100m) {
+  return (Math.max(0, ascentM) / 100) * (mlPer100m / 1000);
 }
 
 const pad2 = (n) => String(n).padStart(2, '0');
