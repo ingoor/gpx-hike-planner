@@ -352,7 +352,9 @@ const DAYLIGHT_STYLE = {
 const clock = (d) => d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
 
 function DaylightLine({ d, multi }) {
-  const prefix = multi ? `Day ${d.day}: ` : '';
+  const prefix = multi
+    ? `Day ${d.day}, ${d.start.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}: `
+    : '';
   if (d.level === 'none') {
     return <li className={`px-2 py-1 rounded ${DAYLIGHT_STYLE.none}`}>{prefix}No sunset on this day (polar day or night).</li>;
   }
@@ -640,6 +642,8 @@ export default function TrailAnalyzer() {
     const finish = computeFinish(d.start, d.hours);
     return { day: d.day, start: d.start, finish, ...daylightCheck(d.start, finish, d.hours, d.endLat, d.endLon) };
   }), [weatherDays]);
+  // Multi-day hikes finish at the end of the last hiking day, not start + total time without nights
+  const finishAt = weatherDays.length > 1 ? daylight[daylight.length - 1].finish : timing?.finish ?? null;
   const [dayWeather, setDayWeather] = useState({ status: 'idle', days: [] });
   useEffect(() => {
     const controller = new AbortController();
@@ -930,7 +934,7 @@ export default function TrailAnalyzer() {
                   <li><strong>Break Time:</strong> {formatDuration(timing.breakMinutes)}</li>
                   <li><strong>Total Time:</strong> {formatDuration(timing.minutes)}</li>
                   <li className="pt-2 border-t mt-2"><strong>Start:</strong> {timing.start ? formatDateTime(timing.start) : 'Not set'}</li>
-                  <li><strong>Estimated Finish:</strong> {timing.finish ? formatDateTime(timing.finish) : 'Not set'}</li>
+                  <li><strong>Estimated Finish:</strong> {finishAt ? formatDateTime(finishAt) : 'Not set'}{days > 1 && finishAt && ` (end of day ${days})`}</li>
                   {daylight.length > 0 && <DaylightList items={daylight} />}
                 </ul>
               </div>
