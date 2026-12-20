@@ -7,6 +7,7 @@ import {
   WATER_TYPES, litresPerHourFromTemp, hikingWater, ascentWater, ASCENT_ML_DEFAULT, ASCENT_ML_MAX, fetchHikeTemperature, fetchWaterPoints,
 } from './water.js';
 import { isFitFile, parseFitRecords, parseFitTotals } from './fit.js';
+import { listPlans, savePlan, deletePlan, planId } from './savedPlans.js';
 import {
   MOVING_SPEED_DEFAULT, MOVING_SPEED_MIN, MOVING_SPEED_MAX, BREAK_MIN_PER_KM_DEFAULT, BREAK_MIN_PER_100M_DEFAULT,
   BREAK_INPUT_MAX, RECORDED_MOVING_KMH, estimateTiming, recordedTiming, recordedSpeedByGrade,
@@ -982,8 +983,16 @@ export default function TrailAnalyzer() {
     loadFile(event.dataTransfer.files?.[0]);
   };
 
-  const loadFile = async (file) => {
+  // Saved plans (#43): the file just loaded (to save it with the plan) and the list for step 1
+  const [loadedFile, setLoadedFile] = useState(null);
+  const [savedPlans, setSavedPlans] = useState([]);
+  useEffect(() => { listPlans().then(setSavedPlans); }, []);
+
+  // Reads a GPX or FIT file. Goes on to step 2, unless `restore` (a saved plan) is given:
+  // then its settings are put back and the results open at once.
+  const loadFile = async (file, restore = null) => {
     if (!file) return;
+    setLoadedFile(file);
     setFileName(file.name);
     setTrailName(file.name.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' '));
     setLoading(true);
@@ -995,13 +1004,44 @@ export default function TrailAnalyzer() {
       const result = fit ? analyzeFit(buffer) : analyzeGpx(new TextDecoder().decode(buffer));
       if (!result) setError(fit ? 'No positions found in this FIT file.' : 'No route or track points found in this GPX file.');
       setAnalysis(result);
-      if (result) setStep(2);
+      if (result && restore) {
+        applySettings(restore.settings, restore.dayEnds, result);
+        setTab('overview');
+        setStep(3);
+      } else if (result) setStep(2);
     } catch {
       setError('Could not read this file. Use a GPX file or a Garmin FIT course or activity file.');
       setAnalysis(null);
     } finally {
       setLoading(false);
     }
+  };
+
+  // Every setting a saved plan keeps (#43)
+  const planSettings = {
+    trailName, startDateTime, planMode, maxDayHours, maxDayKm, movingSpeed, breakPerKm, breakPer100m,
+    packWeight, packBreakRate, bodyWeightText, lphOverride, groupSize, hideSprings, morningStart,
+    stopBeforeSunset, overnightLitres, ascentMl, wpHiddenTypes, wpMaxM,
+  };
+  const applySettings = (st = {}, ends = [], result = null) => {
+    const set = (v, fn) => { if (v !== undefined) fn(v); };
+    set(st.trailName, setTrailName); set(st.startDateTime, setStartDateTime); set(st.planMode, setPlanMode);
+    set(st.maxDayHours, setMaxDayHours); set(st.maxDayKm, setMaxDayKm); set(st.movingSpeed, setMovingSpeed);
+    set(st.breakPerKm, setBreakPerKm); set(st.breakPer100m, setBreakPer100m); set(st.packWeight, setPackWeight);
+    set(st.packBreakRate, setPackBreakRate); set(st.bodyWeightText, setBodyWeightText); set(st.lphOverride, setLphOverride);
+    set(st.groupSize, setGroupSize); set(st.hideSprings, setHideSprings); set(st.morningStart, setMorningStart);
+    set(st.stopBeforeSunset, setStopBeforeSunset); set(st.overnightLitres, setOvernightLitres); set(st.ascentMl, setAscentMl);
+    set(st.wpHiddenTypes, setWpHiddenTypes); set(st.wpMaxM, setWpMaxM);
+    if (result && ends?.length) {
+      const mode = st.planMode ?? 'daylight';
+      const limit = mode === 'hours' ? st.maxDayHours : mode === 'km' ? st.maxDayKm : '';
+      setDayEndsState({ for: `${mode}${limit}|${result.points.length}|${result.stats.totalDistance}`, ends });
+    }
+  };
+  const openSavedPlan = (plan) => loadFile(new File([plan.file], plan.fileName), plan);
+  const removeSavedPlan = async (id) => {
+    await deletePlan(id);
+    setSavedPlans(await listPlans());
   };
 
   const data = analysis?.points ?? [];
@@ -1227,6 +1267,22 @@ export default function TrailAnalyzer() {
   const [difficultyLevel, difficultyText] = s ? s.difficulty.split(' - ') : ['', ''];
 
   // ---------- Step 1: choose the file ----------
+  // Saves the plan whenever the results are shown or a setting changes there (#43), half a second after the last change
+  const planKey = step === 3 && analysis && loadedFile ? JSON.stringify([planSettings, dayEnds]) : null;
+  useEffect(() => {
+    if (!planKey) return undefined;
+    const file = loadedFile;
+    const [settings, ends] = JSON.parse(planKey);
+    const timer = setTimeout(async () => {
+      const ok = await savePlan({
+        id: planId(file.name, file.size), fileName: file.name, trailName: settings.trailName, savedAt: Date.now(),
+        distanceKm: analysis.stats.totalDistance, days: effectiveDays, settings, dayEnds: ends, file,
+      });
+      if (ok) setSavedPlans(await listPlans());
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [planKey, analysis, effectiveDays, loadedFile]);
+
   const stepFile = (
     <section className="max-w-xl mx-auto">
       <h2 className="text-2xl font-semibold mb-1">Choose your trail</h2>
@@ -1255,6 +1311,28 @@ export default function TrailAnalyzer() {
         <button type="button" className={BTN_SECONDARY + ' mt-4 w-full'} onClick={() => setStep(2)}>
           Continue with {fileName}
         </button>
+      )}
+      {savedPlans.length > 0 && (
+        <div className="mt-6">
+          <h3 className="font-semibold text-slate-900">Recent plans</h3>
+          <ul className="mt-2 divide-y divide-slate-200 rounded-2xl border border-slate-200 bg-white overflow-hidden">
+            {savedPlans.map((p) => (
+              <li key={p.id} className="flex items-center">
+                <button type="button" className="flex-1 min-w-0 text-left px-4 py-3 hover:bg-emerald-50" onClick={() => openSavedPlan(p)} disabled={loading}>
+                  <span className="block font-medium text-slate-900 truncate">{p.trailName || p.fileName}</span>
+                  <span className="block text-xs text-slate-500">
+                    {p.distanceKm.toFixed(1)} km · {p.days} {p.days === 1 ? 'day' : 'days'}
+                    {p.settings?.startDateTime && ` · start ${formatDateTime(new Date(p.settings.startDateTime))}`}
+                  </span>
+                </button>
+                <button type="button" className="px-4 py-3 text-slate-400 hover:text-red-600" onClick={() => removeSavedPlan(p.id)} aria-label={`Delete ${p.trailName || p.fileName}`} title="Delete">
+                  <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" /></svg>
+                </button>
+              </li>
+            ))}
+          </ul>
+          <p className="text-xs text-slate-500 mt-1">Plans are saved automatically, only in this browser on this device. Tap one to open its results.</p>
+        </div>
       )}
     </section>
   );
