@@ -517,70 +517,161 @@ function EndKmInput({ leg, totalKm, onEndKm }) {
   );
 }
 
-function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm, onReset }) {
+// "10 h 22 min", for narrow table cells
+const shortDuration = (min) => `${Math.floor(min / 60)} h ${min % 60} min`;
+
+// Darkness on a hiking day (#32): before sunrise in the morning, after sunset or after dark in the evening
+function darkness(dl) {
+  if (!dl || dl.level === 'none') return [];
+  const out = [];
+  if (dl.startsInDark) out.push({ text: 'Starts before sunrise', short: 'Before sunrise', tone: 'red' });
+  if (dl.level === 'red') out.push({ text: 'Ends after dark', short: 'After dark', tone: 'red' });
+  else if (dl.marginH < 0) out.push({ text: 'Ends after sunset', short: 'After sunset', tone: 'amber' });
+  return out;
+}
+
+function DarknessBadges({ dl, short = false }) {
+  const items = darkness(dl);
+  if (items.length === 0) return <span className="text-xs text-emerald-700">☀ Daylight</span>;
+  return (
+    <span className="inline-flex flex-wrap gap-1">
+      {items.map((x) => (
+        <span key={x.text} className={`text-xs rounded-full px-2 py-0.5 ${x.tone === 'red' ? 'bg-red-100 text-red-800' : 'bg-amber-100 text-amber-800'}`} title={x.text}>🌙 {short ? x.short : x.text}</span>
+      ))}
+    </span>
+  );
+}
+
+function SectionChips({ items, onOpen }) {
+  if (items.length === 0) return <span className="text-slate-400">–</span>;
+  return (
+    <span className="inline-flex gap-1">
+      {items.map((x) => (
+        <button
+          key={x.id}
+          type="button"
+          onClick={(e) => { e.stopPropagation(); onOpen(x.id); }}
+          title={`km ${x.fromKm.toFixed(1)}–${x.toKm.toFixed(1)}, ${x.kind === 'climb' ? '+' : '−'}${Math.round(Math.abs(x.heightM))} m. Show on Elevation & Map`}
+          className="text-xs font-semibold rounded-full px-2 py-0.5 text-white"
+          style={{ background: SECTION_COLOR[x.kind] }}
+        >
+          {x.id}
+        </button>
+      ))}
+    </span>
+  );
+}
+
+// Day by Day plan (#20, #32): a table on wide screens, a card per day on phones
+function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm, onReset, daylight, weatherDays, sections, onOpenSection }) {
   const fmtTime = (d) => d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
-  const litres = (v) => `${v.toFixed(1)} L${groupSize > 1 ? ` (${(v * groupSize).toFixed(1)} L group)` : ''}`;
+  const litres = (v) => `${v.toFixed(1)} L`;
+  const rows = legs.map((leg, i) => {
+    const dl = daylight[i];
+    const w = weatherDays.find((x) => x.day === leg.day);
+    const wx = w && !w.error ? w.summary : null;
+    const daySections = sections
+      .filter((x) => x.fromKm < leg.toKm && x.toKm > leg.fromKm)
+      .sort((a, b) => a.fromKm - b.fromKm);
+    return { leg, i, dl, wx, daySections, water: water[i] };
+  });
+  const dateLabel = (d) => d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+  const endKm = (leg, i) => (i < legs.length - 1
+    ? <EndKmInput key={leg.toKm} leg={leg} totalKm={totalKm} onEndKm={onEndKm} />
+    : leg.toKm.toFixed(1));
+  const temps = (wx) => (wx ? <>{fmt(wx.maxTemp)}° <span className="text-slate-400">/ {fmt(wx.minTemp)}°</span></> : '–');
+  const rain = (wx) => (wx ? `${fmt(wx.rainChance)} % · ${fmt(wx.precip, 1)} mm` : '–');
+  const waterText = (wtr) => (wtr ? <>{litres(wtr.perPerson)}{groupSize > 1 && <span className="block text-xs text-slate-500">{litres(wtr.perPerson * groupSize)} group</span>}</> : '–');
   return (
     <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5">
       <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2">
         <h3 className="font-semibold text-slate-900">Day by Day Plan</h3>
-        <button type="button" className="text-sm text-indigo-700 underline" onClick={onReset}>Reset day ends</button>
+        <button type="button" className="text-sm text-emerald-700 underline" onClick={onReset}>Reset day ends</button>
       </div>
-      <div className="flex flex-wrap gap-2 mb-3">
-        {legs.map((leg) => (
-          <button
-            key={leg.day}
-            type="button"
-            onClick={() => onSelect(leg.day)}
-            className={`px-3 py-1 rounded-full border text-sm ${selected === leg.day ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-white text-indigo-800 border-indigo-300'}`}
-          >
-            Day {leg.day}: {leg.distance.toFixed(1)} km
-          </button>
+
+      {/* Sunrise and sunset at the top (#32) */}
+      <div className="flex gap-2 overflow-x-auto pb-1 mb-3">
+        {rows.map(({ leg, dl }) => (
+          <div key={leg.day} className="shrink-0 rounded-xl bg-amber-50 border border-amber-200 px-3 py-1.5 text-sm">
+            <span className="font-medium">Day {leg.day}</span>{' '}
+            <span className="text-slate-600">{dateLabel(leg.start)}</span>
+            <span className="block text-amber-900">
+              🌅 {dl?.sunrise ? clock(dl.sunrise) : '–'} · 🌇 {dl?.sunset ? clock(dl.sunset) : '–'}
+            </span>
+          </div>
         ))}
       </div>
-      <div className="overflow-x-auto">
-        <table className="w-full text-sm whitespace-nowrap [&_td]:pr-3 [&_th]:pr-3">
+
+      {/* Wide screens: one table */}
+      <div className="hidden lg:block overflow-x-auto">
+        <table className="w-full text-sm whitespace-nowrap [&_td]:px-1.5 [&_th]:px-1.5 [&_td]:py-1.5">
           <thead>
-            <tr className="text-left">
-              <th className="font-semibold">Day</th>
-              <th className="font-semibold">From–to km</th>
-              <th className="font-semibold text-right">Distance</th>
-              <th className="font-semibold text-right">Ascent</th>
-              <th className="font-semibold text-right">Descent</th>
-              <th className="font-semibold text-right">Time</th>
-              <th className="font-semibold text-right">Start–finish</th>
-              <th className="font-semibold text-right">Water</th>
-              <th className="font-semibold text-right">Water so far</th>
+            <tr className="text-left text-slate-500">
+              <th className="font-medium">Day</th>
+              <th className="font-medium">km (distance)</th>
+              <th className="font-medium text-right">↑ / ↓</th>
+              <th className="font-medium text-right">Time</th>
+              <th className="font-medium">Start–finish</th>
+              <th className="font-medium text-right">High / low</th>
+              <th className="font-medium text-right">Rain</th>
+              <th className="font-medium">Climbs</th>
+              <th className="font-medium">Darkness</th>
+              <th className="font-medium text-right">Water</th>
             </tr>
           </thead>
           <tbody>
-            {legs.map((leg, i) => (
+            {rows.map(({ leg, i, dl, wx, daySections, water: wtr }) => (
               <tr
                 key={leg.day}
-                className={`border-t cursor-pointer ${selected === leg.day ? 'bg-indigo-100' : ''}`}
+                className={`border-t cursor-pointer ${selected === leg.day ? 'bg-emerald-50' : 'hover:bg-slate-50'}`}
                 onClick={(e) => { if (e.target.tagName !== 'INPUT') onSelect(leg.day); }}
               >
-                <td>{leg.day}</td>
-                <td>
-                  {leg.fromKm.toFixed(1)}–{i < legs.length - 1
-                    ? <EndKmInput key={leg.toKm} leg={leg} totalKm={totalKm} onEndKm={onEndKm} />
-                    : leg.toKm.toFixed(1)}
-                </td>
-                <td className="text-right">{leg.distance.toFixed(1)} km</td>
-                <td className="text-right">{Math.round(leg.ascent)} m</td>
-                <td className="text-right">{Math.round(leg.descent)} m</td>
-                <td className="text-right">{formatDuration(hoursToMinutes(leg.hours))}</td>
-                <td className="text-right">{fmtTime(leg.start)}–{fmtTime(computeFinish(leg.start, leg.hours))}</td>
-                <td className="text-right">{water[i] ? litres(water[i].perPerson) : '–'}</td>
-                <td className="text-right">{water[i] ? litres(water[i].cumulative) : '–'}</td>
+                <td><strong>{leg.day}</strong><span className="block text-xs text-slate-500">{dateLabel(leg.start)}</span></td>
+                <td>{leg.fromKm.toFixed(1)}–{endKm(leg, i)} <span className="text-slate-500">({leg.distance.toFixed(1)} km)</span></td>
+                <td className="text-right">{Math.round(leg.ascent)} / {Math.round(leg.descent)} m</td>
+                <td className="text-right">{shortDuration(hoursToMinutes(leg.hours))}</td>
+                <td>{fmtTime(leg.start)}–{fmtTime(computeFinish(leg.start, leg.hours))}</td>
+                <td className="text-right">{temps(wx)}</td>
+                <td className="text-right">{rain(wx)}</td>
+                <td><SectionChips items={daySections} onOpen={onOpenSection} /></td>
+                <td><DarknessBadges dl={dl} short /></td>
+                <td className="text-right">{waterText(wtr)}</td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-      <p className="text-xs text-gray-500 mt-2">
-        Type where a day ends (km) and press Enter; the days after it are planned again from there. Days you leave alone follow the plan (daylight, and the max hours or km per day). Water per person: hiking + ascent + the night after that day.
-        Click a day to highlight it on the map and the elevation profile; dots on the map mark the end of each day.
+
+      {/* Phones: a card per day */}
+      <div className="lg:hidden grid sm:grid-cols-2 gap-3">
+        {rows.map(({ leg, i, dl, wx, daySections, water: wtr }) => (
+          <div
+            key={leg.day}
+            className={`rounded-xl border p-3 ${selected === leg.day ? 'border-emerald-500 bg-emerald-50' : 'border-slate-200'}`}
+            onClick={(e) => { if (!['INPUT', 'BUTTON'].includes(e.target.tagName)) onSelect(leg.day); }}
+          >
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="font-semibold">Day {leg.day} <span className="font-normal text-slate-500">{dateLabel(leg.start)}</span></span>
+              <span className="text-sm">{fmtTime(leg.start)}–{fmtTime(computeFinish(leg.start, leg.hours))}</span>
+            </div>
+            <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-2 text-sm">
+              <div><dt className="text-xs text-slate-500">km</dt><dd>{leg.fromKm.toFixed(1)}–{endKm(leg, i)} ({leg.distance.toFixed(1)} km)</dd></div>
+              <div><dt className="text-xs text-slate-500">Hiking time</dt><dd>{formatDuration(hoursToMinutes(leg.hours))}</dd></div>
+              <div><dt className="text-xs text-slate-500">Ascent / descent</dt><dd>{Math.round(leg.ascent)} / {Math.round(leg.descent)} m</dd></div>
+              <div><dt className="text-xs text-slate-500">Water per person</dt><dd>{waterText(wtr)}</dd></div>
+              <div><dt className="text-xs text-slate-500">High / low</dt><dd>{temps(wx)}</dd></div>
+              <div><dt className="text-xs text-slate-500">Rain</dt><dd>{rain(wx)}</dd></div>
+              <div><dt className="text-xs text-slate-500">Key climbs</dt><dd><SectionChips items={daySections} onOpen={onOpenSection} /></dd></div>
+              <div><dt className="text-xs text-slate-500">Darkness</dt><dd><DarknessBadges dl={dl} /></dd></div>
+            </dl>
+          </div>
+        ))}
+      </div>
+
+      <p className="text-xs text-slate-500 mt-3">
+        Type where a day ends (km) and press Enter; the days after it are planned again from there. Days you leave alone follow the plan (daylight, and the max hours or km per day).
+        Water per person: hiking + ascent + the night after that day. Temperature and rain are for the hiking hours (Weather tab).
+        Click a climb (C) or descent (D) to see it on Elevation &amp; Map. Sunrise and sunset are at the end of each day&apos;s stage.
       </p>
     </div>
   );
@@ -1688,50 +1779,77 @@ export default function TrailAnalyzer() {
   const waterTab = s && water && (
     <div className="grid gap-4">
       <Card title="Water Needed">
-        <p className="text-sm text-slate-600 mb-2">
-          {groupSize} {groupSize === 1 ? 'person' : 'people'} · {litresPerHour.toFixed(2)} L/h per person
-          {weather.status === 'ok' && ` (${weather.temp.toFixed(1)} °C)`}
-          {' '}· {ascentMl} ml per 100 m ascent{water.nights > 0 && ` · ${overnightLitres} L per night`}
-          {' '}<button type="button" className="text-emerald-700 underline" onClick={() => setShowParams(true)}>Change</button>
-        </p>
-        <table className="mt-2 w-full text-sm">
-                    <thead>
-                      <tr className="text-left">
-                        <th className="font-semibold">Water</th>
-                        <th className="font-semibold text-right">Per person</th>
-                        {groupSize > 1 && <th className="font-semibold text-right">Group ({groupSize})</th>}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(water.ascent > 0 || water.nights > 0) && (
-                        <tr>
-                          <td>Hiking</td>
-                          <td className="text-right">{water.hiking.toFixed(1)} L</td>
-                          {groupSize > 1 && <td className="text-right">{(water.hiking * groupSize).toFixed(1)} L</td>}
-                        </tr>
-                      )}
-                      {water.ascent > 0 && (
-                        <tr>
-                          <td>Ascent ({s.totalAscent.toFixed(0)} m)</td>
-                          <td className="text-right">{water.ascent.toFixed(1)} L</td>
-                          {groupSize > 1 && <td className="text-right">{(water.ascent * groupSize).toFixed(1)} L</td>}
-                        </tr>
-                      )}
-                      {water.nights > 0 && (
-                        <tr>
-                          <td>Overnight ({water.nights} {water.nights === 1 ? 'night' : 'nights'})</td>
-                          <td className="text-right">{water.overnight.toFixed(1)} L</td>
-                          {groupSize > 1 && <td className="text-right">{(water.overnight * groupSize).toFixed(1)} L</td>}
-                        </tr>
-                      )}
-                      <tr className="font-bold border-t">
-                        <td>Total</td>
-                        <td className="text-right">{water.perPerson.toFixed(1)} L</td>
-                        {groupSize > 1 && <td className="text-right">{water.group.toFixed(1)} L</td>}
-                      </tr>
-                    </tbody>
-                  </table>
+        <dl className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <Stat label="Number of people" value={String(groupSize)} note="Set in Additional Parameters" />
+          <Stat label="Per person" value={`${water.perPerson.toFixed(1)} L`} note={`${effectiveDays} ${effectiveDays === 1 ? 'day' : 'days'}, ${water.nights} ${water.nights === 1 ? 'night' : 'nights'}`} />
+          <Stat label="Whole group" value={`${water.group.toFixed(1)} L`} />
+          <Stat label="Water per hour" value={`${litresPerHour.toFixed(2)} L/h`} note={weather.status === 'ok' ? `At ${weather.temp.toFixed(1)} °C` : 'Default until a temperature is loaded'} />
+        </dl>
+        <div className="overflow-x-auto mt-4">
+          <table className="w-full text-sm whitespace-nowrap [&_td]:px-2 [&_th]:px-2 [&_td]:py-1">
+            <thead>
+              <tr className="text-left text-slate-500">
+                <th className="font-medium">What</th>
+                <th className="font-medium text-right">Per person</th>
+                <th className="font-medium text-right">All {groupSize} {groupSize === 1 ? 'person' : 'people'}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {[
+                ['Hiking', `${formatDuration(timing.minutes)} at ${litresPerHour.toFixed(2)} L/h`, water.hiking],
+                ['Ascent', `${Math.round(s.totalAscent)} m at ${ascentMl} ml per 100 m`, water.ascent],
+                ['Overnight', `${water.nights} ${water.nights === 1 ? 'night' : 'nights'} at ${overnightLitres} L`, water.overnight],
+              ].map(([what, how, v]) => (
+                <tr key={what} className="border-t">
+                  <td>{what} <span className="text-xs text-slate-500">{how}</span></td>
+                  <td className="text-right">{v.toFixed(1)} L</td>
+                  <td className="text-right">{(v * groupSize).toFixed(1)} L</td>
+                </tr>
+              ))}
+              <tr className="border-t font-semibold">
+                <td>Total</td>
+                <td className="text-right">{water.perPerson.toFixed(1)} L</td>
+                <td className="text-right">{water.group.toFixed(1)} L</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <button type="button" className="mt-3 text-sm text-emerald-700 underline" onClick={() => setShowParams(true)}>Change water settings</button>
       </Card>
+
+      {/* Water per day (#32) */}
+      {dayWater.length > 0 && (
+        <Card title="Water per Day">
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm whitespace-nowrap [&_td]:px-2 [&_th]:px-2 [&_td]:py-1">
+              <thead>
+                <tr className="text-left text-slate-500">
+                  <th className="font-medium">Day</th>
+                  <th className="font-medium">Date</th>
+                  <th className="font-medium text-right">Water per person</th>
+                  <th className="font-medium text-right">Total water ({groupSize} {groupSize === 1 ? 'person' : 'people'})</th>
+                </tr>
+              </thead>
+              <tbody>
+                {weatherDays.map((d, i) => dayWater[i] && (
+                  <tr key={d.day} className="border-t">
+                    <td>{d.start.toLocaleDateString(undefined, { weekday: 'long' })} <span className="text-slate-500">(day {d.day})</span></td>
+                    <td>{d.start.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}</td>
+                    <td className="text-right">{dayWater[i].perPerson.toFixed(1)} L</td>
+                    <td className="text-right">{(dayWater[i].perPerson * groupSize).toFixed(1)} L</td>
+                  </tr>
+                ))}
+                <tr className="border-t font-semibold">
+                  <td colSpan={2}>Total</td>
+                  <td className="text-right">{dayWater.reduce((t, w) => t + w.perPerson, 0).toFixed(1)} L</td>
+                  <td className="text-right">{(dayWater.reduce((t, w) => t + w.perPerson, 0) * groupSize).toFixed(1)} L</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p className="text-xs text-slate-500 mt-2">Each day: hiking + ascent that day + the night after it (not after the last day).</p>
+        </Card>
+      )}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5">
               <h3 className="font-semibold text-slate-900 mb-3">Water Points Along the Trail</h3>
               {waterPoints.status === 'loading' && <p>Loading water points…</p>}
@@ -1819,6 +1937,14 @@ export default function TrailAnalyzer() {
         setDayEndsState({ for: splitKey, ends: next });
       }}
       onReset={() => setDayEndsState({ for: splitKey, ends: [] })}
+      daylight={daylight}
+      weatherDays={dayWeather.status === 'ok' ? dayWeather.days : []}
+      sections={[...keySections.climbs, ...keySections.descents]}
+      onOpenSection={(id) => {
+        setSelectedSectionState({ for: analysis, id });
+        setTab('elevation');
+        window.scrollTo({ top: 0 });
+      }}
     />
   );
 
