@@ -2,6 +2,9 @@
 // and activity files, in the browser, with no library. Spec: https://developer.garmin.com/fit/protocol/
 
 const MESG_RECORD = 20;
+const MESG_SESSION = 18;
+const FIELD_TOTAL_ASCENT = 22; // uint16, m
+const FIELD_TOTAL_DESCENT = 23; // uint16, m
 const FIELD_LAT = 0; // sint32, semicircles
 const FIELD_LON = 1; // sint32, semicircles
 const FIELD_ALTITUDE = 2; // uint16, scale 5, offset 500 (m)
@@ -44,8 +47,19 @@ export function isFitFile(buffer) {
 // elevation is the device altitude (barometric when the device has a barometer, else GPS), null if missing.
 // time is a Date or null. Chained FIT files (several files back to back) are read one after another.
 export function parseFitRecords(buffer) {
+  return readFit(buffer).points;
+}
+
+// Total ascent and descent the watch recorded (FIT session messages, summed over chained files),
+// or null when the file has none (e.g. a course file).
+export function parseFitTotals(buffer) {
+  return readFit(buffer).totals;
+}
+
+function readFit(buffer) {
   const view = new DataView(buffer);
   const points = [];
+  let totals = null;
   let fileStart = 0;
   while (fileStart + 12 <= buffer.byteLength) {
     const headerSize = view.getUint8(fileStart);
@@ -87,6 +101,21 @@ export function parseFitRecords(buffer) {
       }
       const def = defs.get(local);
       if (!def) throw new Error('FIT data message without definition');
+      if (def.global === MESG_SESSION) {
+        const values = {};
+        let p = pos;
+        def.fields.forEach((f) => {
+          values[f.num] = readValue(view, p, f.size, f.type, def.little);
+          p += f.size;
+        });
+        const up = values[FIELD_TOTAL_ASCENT];
+        const down = values[FIELD_TOTAL_DESCENT];
+        if (up != null || down != null) {
+          totals = totals ?? { ascent: 0, descent: 0 };
+          totals.ascent += up ?? 0;
+          totals.descent += down ?? 0;
+        }
+      }
       if (def.global === MESG_RECORD || def.fields.some((f) => f.num === FIELD_TIMESTAMP)) {
         const values = {};
         let p = pos;
@@ -119,5 +148,5 @@ export function parseFitRecords(buffer) {
     }
     fileStart = end + 2; // skip the file CRC
   }
-  return points;
+  return { points, totals };
 }

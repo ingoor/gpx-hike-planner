@@ -35,6 +35,7 @@ export function estimateTiming(distanceKm, ascentM, {
 export function recordedTiming(groups, distanceKm) {
   let totalS = 0;
   let movingS = 0;
+  let movingKm = 0;
   let timed = 0;
   groups.forEach((pts) => {
     for (let i = 1; i < pts.length; i++) {
@@ -46,11 +47,50 @@ export function recordedTiming(groups, distanceKm) {
       timed++;
       totalS += dt;
       const kmh = distanceKm(pts[i - 1], pts[i]) / (dt / 3600);
-      if (kmh >= RECORDED_MOVING_KMH) movingS += dt;
+      if (kmh >= RECORDED_MOVING_KMH) {
+        movingS += dt;
+        movingKm += distanceKm(pts[i - 1], pts[i]);
+      }
     }
   });
   if (timed === 0) return null;
   const movingHours = movingS / 3600;
   const totalHours = totalS / 3600;
-  return { movingHours, breakHours: totalHours - movingHours, totalHours };
+  return { movingHours, breakHours: totalHours - movingHours, totalHours, movingKm };
+}
+
+// Grade bands (%) for actual moving speed by grade
+export const GRADE_BANDS = [
+  { label: 'Steep down (< -15 %)', min: -Infinity, max: -15 },
+  { label: 'Down (-15 to -5 %)', min: -15, max: -5 },
+  { label: 'Flat (-5 to 5 %)', min: -5, max: 5 },
+  { label: 'Up (5 to 15 %)', min: 5, max: 15 },
+  { label: 'Steep up (> 15 %)', min: 15, max: Infinity },
+];
+
+// Actual moving speed in each grade band of a recorded track.
+// points: [{ time (Date | null), distance (km, cumulative), segment }]; slopes[i]: slope (%) from point i to i + 1.
+// Counts only moving pieces (>= RECORDED_MOVING_KMH, gaps <= RECORDED_MAX_GAP_S), like recordedTiming.
+// Returns [{ label, km, hours, kmh }] (kmh null when the band has under 0.2 km).
+export function recordedSpeedByGrade(points, slopes) {
+  const acc = GRADE_BANDS.map(() => ({ km: 0, s: 0 }));
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1];
+    const b = points[i];
+    const slope = slopes[i - 1];
+    if (!a.time || !b.time || slope === null || slope === undefined || a.segment !== b.segment) continue;
+    const dt = (b.time.getTime() - a.time.getTime()) / 1000;
+    if (!(dt > 0) || dt > RECORDED_MAX_GAP_S) continue;
+    const km = b.distance - a.distance;
+    if (km / (dt / 3600) < RECORDED_MOVING_KMH) continue;
+    const k = GRADE_BANDS.findIndex((g) => slope >= g.min && slope < g.max);
+    acc[k].km += km;
+    acc[k].s += dt;
+  }
+  return GRADE_BANDS.map((g, k) => ({
+    label: g.label,
+    km: acc[k].km,
+    hours: acc[k].s / 3600,
+    kmh: acc[k].km >= 0.2 ? acc[k].km / (acc[k].s / 3600) : null,
+  }));
 }
