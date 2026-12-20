@@ -9,6 +9,7 @@ import {
 import { isFitFile, parseFitRecords, parseFitTotals } from './fit.js';
 import { listPlans, savePlan, deletePlan, planId } from './savedPlans.js';
 import { fetchCountries } from './countries.js';
+import { buildPlanGpx, downloadText } from './gpxExport.js';
 import {
   MOVING_SPEED_DEFAULT, MOVING_SPEED_MIN, MOVING_SPEED_MAX, BREAK_MIN_PER_KM_DEFAULT, BREAK_MIN_PER_100M_DEFAULT,
   BREAK_INPUT_MAX, RECORDED_MOVING_KMH, estimateTiming, recordedTiming, recordedSpeedByGrade,
@@ -2265,6 +2266,19 @@ export default function TrailAnalyzer() {
     />
   );
 
+  // GPX of the plan with waypoints (#44), for Garmin, Komoot, OsmAnd and other map apps
+  const exportGpx = () => {
+    const gpx = buildPlanGpx({
+      name: `${trailName}${reversed ? ' (reversed)' : ''}`,
+      points: data,
+      days: weatherDays.map((d, i) => ({ ...d, finish: daylight[i]?.finish ?? null })),
+      sections: [...keySections.climbs, ...keySections.descents].sort((a, b) => a.fromKm - b.fromKm),
+      water: waterPoints.status === 'ok' ? shownWaterPoints : [],
+      fmt: { dateTime: formatDateTime },
+    });
+    const base = (trailName || 'plan').replace(/[\\/:*?"<>|]+/g, '').trim() || 'plan';
+    downloadText(gpx, `${base} - plan${reversed ? ' (reversed)' : ''}.gpx`);
+  };
   const stepResults = s && timing && (
     <section>
       <div className="flex flex-wrap items-end justify-between gap-2 mb-3">
@@ -2275,12 +2289,21 @@ export default function TrailAnalyzer() {
             {finishAt && ` · finish ${formatDateTime(finishAt)}`}
           </p>
         </div>
-        <button type="button" className={BTN_SECONDARY + ' !py-2 flex items-center gap-2'} onClick={() => { setShowReport(new Date()); window.scrollTo({ top: 0 }); }}>
-          <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" /><path d="M14 3v6h6M12 12v6M9 15l3 3 3-3" />
-          </svg>
-          Export PDF
-        </button>
+        <div className="flex gap-2">
+          <button type="button" className={BTN_SECONDARY + ' !py-2 flex items-center gap-2'} onClick={exportGpx}
+            title="Trail with one segment per day, and waypoints for day starts and ends, key climbs and descents, and water points">
+            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z" /><circle cx="12" cy="9.5" r="2.5" />
+            </svg>
+            Export GPX
+          </button>
+          <button type="button" className={BTN_SECONDARY + ' !py-2 flex items-center gap-2'} onClick={() => { setShowReport(new Date()); window.scrollTo({ top: 0 }); }}>
+            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" /><path d="M14 3v6h6M12 12v6M9 15l3 3 3-3" />
+            </svg>
+            Export PDF
+          </button>
+        </div>
       </div>
       <nav className="sticky top-[57px] z-[1400] -mx-3 sm:mx-0 px-3 sm:px-0 bg-slate-50/95 backdrop-blur border-b border-slate-200 mb-4" aria-label="Result tabs">
         <div className="flex gap-1 overflow-x-auto py-2" role="tablist">
