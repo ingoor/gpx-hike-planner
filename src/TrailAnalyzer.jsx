@@ -11,7 +11,7 @@ import {
   BREAK_INPUT_MAX, RECORDED_MOVING_KMH, estimateTiming, recordedTiming, recordedSpeedByGrade,
 } from './timing.js';
 import {
-  BODY_WEIGHT_DEFAULT_KG, BODY_WEIGHT_MIN, BODY_WEIGHT_MAX, PACK_WEIGHT_MAX, packTimeFactor,
+  BODY_WEIGHT_DEFAULT_KG, BODY_WEIGHT_MIN, BODY_WEIGHT_MAX, PACK_WEIGHT_MAX, PACK_WEIGHT_DEFAULT_KG, packTimeFactor,
   PACK_BREAK_MIN_PER_KG_HOUR_DEFAULT, PACK_BREAK_INPUT_MAX, packBreakHours,
 } from './pack.js';
 import { daylightCheck, planDaylightDays, STOP_BEFORE_SUNSET_MIN_DEFAULT, MORNING_START_DEFAULT } from './daylight.js';
@@ -382,9 +382,9 @@ function ActualVsPlanned({ s, timing, recorded, onUseSpeed }) {
       <Delta key="d" planned={s.totalDescent} actual={actualDescent} unit="m" />],
   ];
   return (
-    <div className="mt-3 pt-3 border-t">
-      <h3 className="font-semibold text-blue-800">Recorded in This File: Actual vs. Planned</h3>
-      <table className="w-full text-sm mt-1">
+    <div>
+      <h3 className="font-semibold text-slate-700">Recorded in This File: Actual vs. Planned</h3>
+      <div className="overflow-x-auto"><table className="w-full text-sm mt-1">
         <thead>
           <tr className="text-left">
             <th className="font-semibold"></th>
@@ -403,9 +403,9 @@ function ActualVsPlanned({ s, timing, recorded, onUseSpeed }) {
             </tr>
           ))}
         </tbody>
-      </table>
+      </table></div>
       {s.gradeSpeeds && (
-        <table className="w-full text-sm mt-3">
+        <div className="overflow-x-auto"><table className="w-full text-sm mt-3">
           <thead>
             <tr className="text-left">
               <th className="font-semibold">Moving speed by grade</th>
@@ -424,7 +424,7 @@ function ActualVsPlanned({ s, timing, recorded, onUseSpeed }) {
               </tr>
             ))}
           </tbody>
-        </table>
+        </table></div>
       )}
       {recorded.movingKmh && Math.abs(recorded.movingKmh - timing.packSpeed) >= 0.05 && (
         <button
@@ -448,11 +448,11 @@ function ActualVsPlanned({ s, timing, recorded, onUseSpeed }) {
 function KeySections({ sections, selected, onSelect }) {
   const rows = [...sections.climbs, ...sections.descents];
   if (rows.length === 0) {
-    return <p className="mt-3 pt-3 border-t text-sm">No long steep sections (10 % or more over at least 20 m of height).</p>;
+    return <p className="text-sm">No long steep sections (10 % or more over at least 20 m of height).</p>;
   }
   return (
-    <div className="mt-3 pt-3 border-t">
-      <h4 className="font-medium text-amber-800">Key Climbs and Descents</h4>
+    <div>
+      <h3 className="font-semibold text-slate-900">Key Climbs and Descents</h3>
       <ul className="mt-1 space-y-1 text-sm">
         {rows.map((x) => (
           <li key={x.id}>
@@ -502,9 +502,9 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
   const fmtTime = (d) => d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
   const litres = (v) => `${v.toFixed(1)} L${groupSize > 1 ? ` (${(v * groupSize).toFixed(1)} L group)` : ''}`;
   return (
-    <div className="mb-6 p-4 bg-indigo-50 rounded-lg">
+    <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5">
       <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2">
-        <h2 className="text-xl font-semibold text-indigo-800">Day by Day</h2>
+        <h3 className="font-semibold text-slate-900">Day by Day Plan</h3>
         <button type="button" className="text-sm text-indigo-700 underline" onClick={onReset}>Reset day ends</button>
       </div>
       <div className="flex flex-wrap gap-2 mb-3">
@@ -520,7 +520,7 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
         ))}
       </div>
       <div className="overflow-x-auto">
-        <table className="w-full text-sm">
+        <table className="w-full text-sm whitespace-nowrap [&_td]:pr-3 [&_th]:pr-3">
           <thead>
             <tr className="text-left">
               <th className="font-semibold">Day</th>
@@ -603,9 +603,8 @@ function DaylightLine({ d, multi }) {
 
 function DaylightList({ items, greenMin = 60 }) {
   return (
-    <li className="mt-1">
-      <strong>Daylight:</strong>
-      <ul className="mt-1 space-y-1 text-sm">
+    <li>
+      <ul className="space-y-1 text-sm">
         {items.map((d) => <DaylightLine key={d.day} d={d} multi={items.length > 1} />)}
       </ul>
       <p className="text-xs text-gray-500 mt-1">
@@ -678,8 +677,7 @@ function WeatherDay({ d }) {
 
 function WeatherSection({ state }) {
   return (
-    <div className="p-4 bg-indigo-50 rounded-lg md:col-span-2">
-      <h2 className="text-xl font-semibold mb-2 text-indigo-800">Weather Forecast</h2>
+    <div>
       {state.status === 'idle' && <p>Set a start date and time to see the weather.</p>}
       {state.status === 'loading' && <p>Loading weather…</p>}
       {state.status === 'error' && <p>The weather could not be loaded. Try again later.</p>}
@@ -707,7 +705,7 @@ export default function TrailAnalyzer() {
   const [breakPerKm, setBreakPerKm] = useState(BREAK_MIN_PER_KM_DEFAULT);
   const [breakPer100m, setBreakPer100m] = useState(BREAK_MIN_PER_100M_DEFAULT);
   // Pack weight slows moving speed (Pandolf); body weight is needed for the equation
-  const [packWeight, setPackWeight] = useState(0);
+  const [packWeight, setPackWeight] = useState(PACK_WEIGHT_DEFAULT_KG);
   // Extra break minutes per moving hour per kg of pack
   const [packBreakRate, setPackBreakRate] = useState(PACK_BREAK_MIN_PER_KG_HOUR_DEFAULT);
   // Body weight is kept as typed, so typing e.g. 88.8 is not clamped after its first digit
@@ -725,7 +723,10 @@ export default function TrailAnalyzer() {
   const [groupSize, setGroupSize] = useState(1);
   const [days, setDays] = useState(1);
   // Plan days by daylight: hike until a buffer before sunset, go on next morning; days follow from it
-  const [planByDaylight, setPlanByDaylight] = useState(true);
+  // Plan mode (#28): 'daylight' (default) or 'days' (typed number of days, equal hiking time).
+  // Planning by max hours or max km per day follows in #29.
+  const [planMode, setPlanMode] = useState('daylight');
+  const planByDaylight = planMode === 'daylight';
   const [morningStart, setMorningStart] = useState(MORNING_START_DEFAULT);
   const [stopBeforeSunset, setStopBeforeSunset] = useState(STOP_BEFORE_SUNSET_MIN_DEFAULT);
   // Multi-day legs (#20): where each day ends (km, null = equal hiking time) and the selected day
@@ -742,6 +743,10 @@ export default function TrailAnalyzer() {
   // Water point filters (#25): types shown and maximum distance off the trail
   const [wpHiddenTypes, setWpHiddenTypes] = useState([]);
   const [wpMaxM, setWpMaxM] = useState(WATER_POINT_FILTER_DEFAULT_M);
+  // Screens (#28): 1 = choose file, 2 = plan parameters, 3 = results in tabs; Additional Parameters is a sheet on top
+  const [step, setStep] = useState(1);
+  const [tab, setTab] = useState('overview');
+  const [showParams, setShowParams] = useState(false);
 
   useEffect(() => {
     if (!maximized) return undefined;
@@ -786,6 +791,7 @@ export default function TrailAnalyzer() {
       const result = fit ? analyzeFit(buffer) : analyzeGpx(new TextDecoder().decode(buffer));
       if (!result) setError(fit ? 'No positions found in this FIT file.' : 'No route or track points found in this GPX file.');
       setAnalysis(result);
+      if (result) setStep(2);
     } catch {
       setError('Could not read this file. Use a GPX file or a Garmin FIT course or activity file.');
       setAnalysis(null);
@@ -972,456 +978,295 @@ export default function TrailAnalyzer() {
     return () => { clearTimeout(timer); controller.abort(); };
   }, [map, analysis, waterPointsTry]);
 
-  return (
-    <div className="p-4 max-w-6xl mx-auto">
-      <h1 className="text-3xl font-bold mb-6 text-center">GPX Trail Analyzer</h1>
+  // Escape closes the Additional Parameters sheet
+  useEffect(() => {
+    if (!showParams) return undefined;
+    const onKey = (e) => { if (e.key === 'Escape') setShowParams(false); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showParams]);
 
-      {/* File upload section */}
-      <div className="mb-8 bg-blue-50 p-6 rounded-lg">
-        <h2 className="text-xl font-semibold mb-4">Upload a GPX or FIT File</h2>
-        <div className="flex flex-col items-center">
-          <label
-            className={`flex flex-col items-center px-4 py-6 rounded-lg shadow-lg tracking-wide border cursor-pointer hover:bg-blue-100 w-full max-w-lg mb-4 ${dragOver ? 'bg-blue-100 border-2 border-dashed border-blue-500' : 'bg-white border-blue-200'}`}
-            onDragOver={handleDragOver}
-            onDragLeave={() => setDragOver(false)}
-            onDrop={handleDrop}
-          >
-            <svg className="w-8 h-8 text-blue-500" fill="currentColor" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">
-              <path d="M16.88 9.1A4 4 0 0 1 16 17H5a5 5 0 0 1-1-9.9V7a3 3 0 0 1 4.52-2.59A4.98 4.98 0 0 1 17 8c0 .38-.04.74-.12 1.1zM11 11h3l-4-4-4 4h3v3h2v-3z" />
-            </svg>
-            <span className="mt-2 text-base leading-normal">Select or drop a GPX or Garmin FIT file</span>
-            <input type="file" className="hidden" accept=".gpx,.fit" onChange={handleFileUpload} />
-          </label>
-          {fileName && <p className="mt-2 text-sm text-gray-600">Selected file: {fileName}</p>}
-          {error && <p className="mt-2 text-sm text-red-600">{error}</p>}
+  const canCalculate = Boolean(analysis && parseDateTimeLocal(startDateTime));
+  const tabs = [
+    ['overview', 'Overview'],
+    ['elevation', 'Elevation & Map'],
+    ['weather', 'Weather'],
+    ['water', 'Water'],
+    ['days', 'Day by Day Plan'],
+    ...(recorded ? [['actual', 'Planned vs Actual']] : []),
+  ];
+  const activeTab = tabs.some(([id]) => id === tab) ? tab : 'overview';
+  const goToStep = (n) => {
+    if (n === 1 || (n === 2 && analysis) || (n === 3 && canCalculate)) setStep(n);
+  };
+  const [difficultyLevel, difficultyText] = s ? s.difficulty.split(' - ') : ['', ''];
 
-          {/* Start date/time input */}
-          <div className="w-full max-w-lg mt-4">
-            <label className="block text-gray-700 text-sm font-bold mb-2" htmlFor="startDateTime">
-              Planned Start Date and Time:
-            </label>
-            <input
-              type="datetime-local"
-              id="startDateTime"
-              className="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none"
-              value={startDateTime}
-              onChange={(e) => setStartDateTime(e.target.value)}
-            />
-            <p className="text-sm text-gray-500 mt-1">Enter your planned hike start date and time</p>
+  // ---------- Step 1: choose the file ----------
+  const stepFile = (
+    <section className="max-w-xl mx-auto">
+      <h2 className="text-2xl font-semibold mb-1">Choose your trail</h2>
+      <p className="text-slate-600 mb-4">Open the GPX file you planned in your map app, or a Garmin FIT file.</p>
+      <label
+        className={`flex flex-col items-center justify-center text-center px-4 py-12 rounded-2xl border-2 border-dashed cursor-pointer transition-colors ${dragOver ? 'bg-emerald-50 border-emerald-500' : 'bg-white border-slate-300 hover:border-emerald-400 hover:bg-emerald-50/40'}`}
+        onDragOver={handleDragOver}
+        onDragLeave={() => setDragOver(false)}
+        onDrop={handleDrop}
+      >
+        <svg className="w-10 h-10 text-emerald-600" fill="currentColor" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" aria-hidden="true">
+          <path d="M16.88 9.1A4 4 0 0 1 16 17H5a5 5 0 0 1-1-9.9V7a3 3 0 0 1 4.52-2.59A4.98 4.98 0 0 1 17 8c0 .38-.04.74-.12 1.1zM11 11h3l-4-4-4 4h3v3h2v-3z" />
+        </svg>
+        <span className="mt-3 text-lg font-medium">Select or drop a GPX or FIT file</span>
+        <span className="mt-1 text-sm text-slate-500">Recorded files (FIT, or GPX with times) also unlock Planned vs Actual</span>
+        <input type="file" className="hidden" accept=".gpx,.fit" onChange={handleFileUpload} />
+      </label>
+      {loading && (
+        <p className="mt-4 flex items-center gap-2 text-slate-600">
+          <span className="inline-block h-5 w-5 animate-spin rounded-full border-2 border-emerald-600 border-r-transparent" />
+          Reading the trail…
+        </p>
+      )}
+      {error && <p className="mt-4 text-red-600">{error}</p>}
+      {analysis && !loading && (
+        <button type="button" className={BTN_SECONDARY + ' mt-4 w-full'} onClick={() => setStep(2)}>
+          Continue with {fileName}
+        </button>
+      )}
+    </section>
+  );
+
+  // ---------- Step 2: main planning parameters ----------
+  const planModes = [
+    ['daylight', 'By daylight', 'Each day ends before sunset; the next day starts in the morning.'],
+    ['hours', 'By max hiking hours per day', 'Coming next (#29).', true],
+    ['km', 'By max km per day', 'Coming next (#29).', true],
+    ['days', 'Fixed number of days', 'Equal hiking time per day.'],
+  ];
+  const stepPlan = s && (
+    <section className="max-w-xl mx-auto">
+      <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 sm:p-6">
+        <p className="text-sm text-slate-500">Trail</p>
+        <h2 className="text-xl font-semibold break-words">{trailName}</h2>
+        <p className="text-sm text-slate-600 mt-1">
+          {s.totalDistance.toFixed(1)} km · ↑ {Math.round(s.totalAscent)} m · ↓ {Math.round(s.totalDescent)} m
+        </p>
+
+        <div className="mt-6">
+          <label className="block font-semibold mb-1" htmlFor="startDateTime">Planned start date and time</label>
+          <input
+            type="datetime-local"
+            id="startDateTime"
+            className={INPUT}
+            value={startDateTime}
+            onChange={(e) => setStartDateTime(e.target.value)}
+          />
+        </div>
+
+        <fieldset className="mt-6">
+          <legend className="font-semibold mb-2">Multi-day hiking plan</legend>
+          <div className="grid gap-2">
+            {planModes.map(([id, label, hint, disabled]) => (
+              <label
+                key={id}
+                className={`flex items-start gap-3 rounded-xl border p-3 ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'} ${planMode === id ? 'border-emerald-500 bg-emerald-50' : 'border-slate-200'}`}
+              >
+                <input type="radio" name="planMode" className="mt-1 accent-emerald-600" checked={planMode === id} disabled={disabled} onChange={() => setPlanMode(id)} />
+                <span>
+                  <span className="font-medium">{label}</span>
+                  <span className="block text-sm text-slate-500">{hint}</span>
+                  {id === 'days' && planMode === 'days' && (
+                    <span className="flex items-center gap-2 mt-2 text-sm">
+                      <input
+                        type="number"
+                        aria-label="Number of days"
+                        min={DAYS_MIN}
+                        max={DAYS_MAX}
+                        step="1"
+                        className={INPUT + ' w-24'}
+                        value={days}
+                        onChange={(e) => setDays(clampInt(e.target.value, DAYS_MIN, DAYS_MAX))}
+                      />
+                      days
+                    </span>
+                  )}
+                </span>
+              </label>
+            ))}
           </div>
+        </fieldset>
 
-          {/* Moving speed slider */}
-          <div className="w-full max-w-lg mt-4">
-            <label className="block text-gray-700 text-sm font-bold mb-2" htmlFor="movingSpeed">
-              Moving Speed: <span className="text-blue-600">{movingSpeed.toFixed(1)} km/h</span>
-            </label>
-            <div className="flex items-center">
-              <span className="text-sm mr-2">{MOVING_SPEED_MIN} km/h</span>
+        <div className="mt-6 flex flex-col-reverse sm:flex-row gap-2 sm:justify-between">
+          <button type="button" className={BTN_SECONDARY} onClick={() => setShowParams(true)}>Additional Parameters</button>
+          <button
+            type="button"
+            className={BTN_PRIMARY}
+            disabled={!canCalculate}
+            onClick={() => { setTab('overview'); setStep(3); }}
+          >
+            Calculate Plan
+          </button>
+        </div>
+      </div>
+      <button type="button" className="mt-3 text-sm text-slate-600 underline" onClick={() => setStep(1)}>← Choose another file</button>
+    </section>
+  );
+
+  // ---------- Additional Parameters (sheet on top of any step) ----------
+  const paramsSheet = (
+    <div className="fixed inset-0 z-[3000] bg-black/40 flex items-end sm:items-center justify-center" onClick={() => setShowParams(false)}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="paramsTitle"
+        className="bg-white w-full sm:max-w-2xl max-h-[92vh] flex flex-col rounded-t-2xl sm:rounded-2xl shadow-xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between px-4 sm:px-6 py-3 border-b">
+          <h2 id="paramsTitle" className="text-lg font-semibold">Additional Parameters</h2>
+          <button type="button" className="text-2xl leading-none px-2 text-slate-500" aria-label="Close" onClick={() => setShowParams(false)}>×</button>
+        </div>
+        <div className="overflow-y-auto px-4 sm:px-6 py-4 space-y-6">
+          <ParamGroup title="Speed & Time">
+            <div className="sm:col-span-2">
+              <label className={LABEL} htmlFor="movingSpeed">Moving speed: <span className="text-emerald-700">{movingSpeed.toFixed(1)} km/h</span></label>
               <input
                 type="range"
                 id="movingSpeed"
                 min={MOVING_SPEED_MIN}
                 max={MOVING_SPEED_MAX}
                 step="0.1"
-                className="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer"
+                className="w-full accent-emerald-600"
                 value={movingSpeed}
                 onChange={(e) => setMovingSpeed(parseFloat(e.target.value))}
               />
-              <span className="text-sm ml-2">{MOVING_SPEED_MAX} km/h</span>
+              <div className="flex justify-between text-xs text-slate-500"><span>{MOVING_SPEED_MIN} km/h</span><span>Speed while walking, without breaks</span><span>{MOVING_SPEED_MAX} km/h</span></div>
             </div>
-            <div className="flex justify-between text-xs text-gray-500 px-1">
-              <span>Slow</span>
-              <span>Moderate</span>
-              <span>Fast</span>
-            </div>
-            <p className="text-sm text-gray-500 mt-1">Speed while walking, without breaks</p>
-          </div>
+            <NumberField id="breakPerKm" label="Break minutes per km" hint={`Default ${BREAK_MIN_PER_KM_DEFAULT}`} min={0} max={BREAK_INPUT_MAX} step={0.1}
+              value={breakPerKm} onChange={(v) => setBreakPerKm(clampNumber(v, 0, BREAK_INPUT_MAX))} />
+            <NumberField id="breakPer100m" label="Break minutes per 100 m ascent" hint={`Default ${BREAK_MIN_PER_100M_DEFAULT}`} min={0} max={BREAK_INPUT_MAX} step={1}
+              value={breakPer100m} onChange={(v) => setBreakPer100m(clampNumber(v, 0, BREAK_INPUT_MAX))} />
+            <NumberField id="packBreakRate" label="Pack break minutes per moving hour per kg" hint={`Default ${PACK_BREAK_MIN_PER_KG_HOUR_DEFAULT} (from your Garmin hikes)`} min={0} max={PACK_BREAK_INPUT_MAX} step={0.05}
+              value={packBreakRate} onChange={(v) => setPackBreakRate(clampNumber(v, 0, PACK_BREAK_INPUT_MAX))} />
+          </ParamGroup>
 
-          {/* Break time */}
-          <div className="w-full max-w-lg mt-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-gray-700 text-sm font-bold mb-2" htmlFor="breakPerKm">
-                Break Minutes per km:
-              </label>
-              <input
-                type="number"
-                id="breakPerKm"
-                min="0"
-                max={BREAK_INPUT_MAX}
-                step="0.1"
-                className="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none"
-                value={breakPerKm}
-                onChange={(e) => setBreakPerKm(clampNumber(e.target.value, 0, BREAK_INPUT_MAX))}
-              />
-              <p className="text-sm text-gray-500 mt-1">Default {BREAK_MIN_PER_KM_DEFAULT}</p>
+          <ParamGroup title="Plan Hiking Days">
+            <div className="sm:col-span-2 text-sm text-slate-600">
+              Plan mode: <strong>{planModes.find(([id]) => id === planMode)?.[1]}</strong> (change it on the Plan screen).
             </div>
             <div>
-              <label className="block text-gray-700 text-sm font-bold mb-2" htmlFor="breakPer100m">
-                Break Minutes per 100 m Ascent:
-              </label>
-              <input
-                type="number"
-                id="breakPer100m"
-                min="0"
-                max={BREAK_INPUT_MAX}
-                step="1"
-                className="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none"
-                value={breakPer100m}
-                onChange={(e) => setBreakPer100m(clampNumber(e.target.value, 0, BREAK_INPUT_MAX))}
-              />
-              <p className="text-sm text-gray-500 mt-1">Default {BREAK_MIN_PER_100M_DEFAULT}</p>
-            </div>
-          </div>
-
-          {/* Pack weight and body weight */}
-          <div className="w-full max-w-lg mt-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-gray-700 text-sm font-bold mb-2" htmlFor="packWeight">
-                Pack Weight (kg):
-              </label>
-              <input
-                type="number"
-                id="packWeight"
-                min={0}
-                max={PACK_WEIGHT_MAX}
-                step="0.5"
-                className="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none"
-                value={packWeight}
-                onChange={(e) => setPackWeight(clampNumber(e.target.value, 0, PACK_WEIGHT_MAX))}
-              />
-              <p className="text-sm text-gray-500 mt-1">Default 0. Slows moving speed, most on steep climbs and descents</p>
-            </div>
-            <div>
-              <label className="block text-gray-700 text-sm font-bold mb-2" htmlFor="bodyWeight">
-                Body Weight (kg):
-              </label>
-              <input
-                type="number"
-                id="bodyWeight"
-                min={BODY_WEIGHT_MIN}
-                max={BODY_WEIGHT_MAX}
-                step="0.1"
-                className="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none"
-                value={bodyWeightText}
-                onChange={(e) => setBodyWeightText(e.target.value)}
-              />
-              <p className="text-sm text-gray-500 mt-1">Default {BODY_WEIGHT_DEFAULT_KG} (Garmin Index S2), {BODY_WEIGHT_MIN} to {BODY_WEIGHT_MAX}</p>
-            </div>
-            <div>
-              <label className="block text-gray-700 text-sm font-bold mb-2" htmlFor="packBreakRate">
-                Pack Break Minutes per Moving Hour per kg:
-              </label>
-              <input
-                type="number"
-                id="packBreakRate"
-                min="0"
-                max={PACK_BREAK_INPUT_MAX}
-                step="0.05"
-                className="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none"
-                value={packBreakRate}
-                onChange={(e) => setPackBreakRate(clampNumber(e.target.value, 0, PACK_BREAK_INPUT_MAX))}
-              />
-              <p className="text-sm text-gray-500 mt-1">Default {PACK_BREAK_MIN_PER_KG_HOUR_DEFAULT} (from your Garmin hikes)</p>
-            </div>
-          </div>
-
-          {/* Group size and trip length */}
-          <div className="w-full max-w-lg mt-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-gray-700 text-sm font-bold mb-2" htmlFor="groupSize">
-                Number of People:
-              </label>
-              <input
-                type="number"
-                id="groupSize"
-                min={GROUP_MIN}
-                max={GROUP_MAX}
-                step="1"
-                className="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none"
-                value={groupSize}
-                onChange={(e) => setGroupSize(clampInt(e.target.value, GROUP_MIN, GROUP_MAX))}
-              />
-              <p className="text-sm text-gray-500 mt-1">{GROUP_MIN} to {GROUP_MAX}</p>
-            </div>
-            <div>
-              <label className="block text-gray-700 text-sm font-bold mb-2" htmlFor="days">
-                Number of Days:
-              </label>
-              <input
-                type="number"
-                id="days"
-                min={DAYS_MIN}
-                max={DAYS_MAX}
-                step="1"
-                className="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none"
-                value={effectiveDays}
-                disabled={planByDaylight}
-                onChange={(e) => setDays(clampInt(e.target.value, DAYS_MIN, DAYS_MAX))}
-              />
-              <p className="text-sm text-gray-500 mt-1">
-                {effectiveDays - 1} {effectiveDays - 1 === 1 ? 'night' : 'nights'} on the trail{planByDaylight && ', from daylight'}
-              </p>
-              <label className="flex items-center gap-2 mt-1 text-sm">
-                <input type="checkbox" checked={planByDaylight} onChange={(e) => setPlanByDaylight(e.target.checked)} />
-                Plan days by daylight
-              </label>
-            </div>
-            {planByDaylight && (
-              <>
-                <div>
-                  <label className="block text-gray-700 text-sm font-bold mb-2" htmlFor="morningStart">Next Days Start At:</label>
-                  <label className="flex items-center gap-2 text-sm mb-1">
-                    <input
-                      type="checkbox"
-                      checked={morningStart === 'sunrise'}
-                      onChange={(e) => setMorningStart(e.target.checked ? 'sunrise' : MORNING_START_DEFAULT)}
-                    />
-                    Sunrise
-                  </label>
-                  {morningStart !== 'sunrise' && (
-                    <input
-                      type="time"
-                      id="morningStart"
-                      className="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none"
-                      value={morningStart}
-                      onChange={(e) => setMorningStart(e.target.value || MORNING_START_DEFAULT)}
-                    />
-                  )}
-                  <p className="text-sm text-gray-500 mt-1">Default {MORNING_START_DEFAULT}, or tick Sunrise. Day 1 starts at the planned start.</p>
-                </div>
-                <div>
-                  <label className="block text-gray-700 text-sm font-bold mb-2" htmlFor="stopBeforeSunset">Stop Hiking Before Sunset (minutes):</label>
-                  <input
-                    type="number"
-                    id="stopBeforeSunset"
-                    min="0"
-                    max="180"
-                    step="5"
-                    className="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none"
-                    value={stopBeforeSunset}
-                    onChange={(e) => setStopBeforeSunset(clampInt(e.target.value, 0, 180))}
-                  />
-                  <p className="text-sm text-gray-500 mt-1">Default {STOP_BEFORE_SUNSET_MIN_DEFAULT}. Each day ends this long before sunset.</p>
-                </div>
-              </>
-            )}
-            {effectiveDays > 1 && (
-              <div className="sm:col-span-2">
-                <label className="block text-gray-700 text-sm font-bold mb-2" htmlFor="overnightLitres">
-                  Overnight Water per Person per Night (litres):
-                </label>
+              <label className={LABEL} htmlFor="morningStart">Next days start at</label>
+              <label className="flex items-center gap-2 text-sm mb-1">
                 <input
-                  type="number"
-                  id="overnightLitres"
-                  min="0"
-                  max="10"
-                  step="0.1"
-                  className="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none"
-                  value={overnightLitres}
-                  onChange={(e) => {
-                    const v = parseFloat(e.target.value);
-                    setOvernightLitres(Number.isFinite(v) ? Math.min(10, Math.max(0, v)) : 0);
-                  }}
+                  type="checkbox"
+                  className="accent-emerald-600"
+                  checked={morningStart === 'sunrise'}
+                  onChange={(e) => setMorningStart(e.target.checked ? 'sunrise' : MORNING_START_DEFAULT)}
                 />
-                <p className="text-sm text-gray-500 mt-1">Dinner, drinking during the night and breakfast</p>
-              </div>
-            )}
-          </div>
+                Sunrise
+              </label>
+              {morningStart !== 'sunrise' && (
+                <input type="time" id="morningStart" className={INPUT} value={morningStart} onChange={(e) => setMorningStart(e.target.value || MORNING_START_DEFAULT)} />
+              )}
+              <p className={HINT}>Default {MORNING_START_DEFAULT}, or Sunrise. Day 1 starts at the planned start. Used when planning by daylight.</p>
+            </div>
+            <NumberField id="stopBeforeSunset" label="Stop hiking before sunset (minutes)" hint={`Default ${STOP_BEFORE_SUNSET_MIN_DEFAULT}. Used when planning by daylight.`} min={0} max={180} step={5}
+              value={stopBeforeSunset} onChange={(v) => setStopBeforeSunset(clampInt(v, 0, 180))} />
+            <NumberField id="maxHours" label="Max hiking hours per day" hint="Coming next (#29)" disabled value="" onChange={() => {}} />
+            <NumberField id="maxKm" label="Max km per day" hint="Coming next (#29)" disabled value="" onChange={() => {}} />
+          </ParamGroup>
+
+          <ParamGroup title="Weight">
+            <NumberField id="packWeight" label="Pack weight (kg)" hint={`Default ${PACK_WEIGHT_DEFAULT_KG}. Slows moving speed, most on steep climbs and descents`} min={0} max={PACK_WEIGHT_MAX} step={0.5}
+              value={packWeight} onChange={(v) => setPackWeight(clampNumber(v, 0, PACK_WEIGHT_MAX))} />
+            <NumberField id="bodyWeight" label="Body weight (kg)" hint={`Default ${BODY_WEIGHT_DEFAULT_KG} (Garmin Index S2), ${BODY_WEIGHT_MIN} to ${BODY_WEIGHT_MAX}`} min={BODY_WEIGHT_MIN} max={BODY_WEIGHT_MAX} step={0.1}
+              value={bodyWeightText} onChange={setBodyWeightText} />
+          </ParamGroup>
+
+          <ParamGroup title="Water">
+            <NumberField id="groupSize" label="Number of people" hint={`${GROUP_MIN} to ${GROUP_MAX}`} min={GROUP_MIN} max={GROUP_MAX} step={1}
+              value={groupSize} onChange={(v) => setGroupSize(clampInt(v, GROUP_MIN, GROUP_MAX))} />
+            <NumberField id="overnightLitres" label="Overnight water per person per night (litres)" hint="Dinner, drinking during the night and breakfast" min={0} max={10} step={0.1}
+              value={overnightLitres} onChange={(v) => { const n = parseFloat(v); setOvernightLitres(Number.isFinite(n) ? Math.min(10, Math.max(0, n)) : 0); }} />
+            <div>
+              <NumberField id="litresPerHour" label="Water per hour per person (L/h)" min={0.1} max={3} step={0.05}
+                value={litresPerHour} onChange={(v) => { const n = parseFloat(v); setLphOverride(Number.isFinite(n) && n > 0 ? n : null); }}
+                hint={lphOverride !== null ? null : (weather.status === 'ok'
+                  ? `From the temperature (${weather.temp.toFixed(1)} °C): ${LPH_MIN} L/h at ${LPH_COOL_TEMP} °C up to ${LPH_MAX} L/h at ${LPH_HOT_TEMP} °C.`
+                  : `Default ${LPH_FALLBACK} L/h until a temperature is available.`)} />
+              {lphOverride !== null && (
+                <button type="button" className="text-xs text-emerald-700 underline" onClick={() => setLphOverride(null)}>
+                  Reset to {lphFromTemp.toFixed(2)} L/h from temperature
+                </button>
+              )}
+            </div>
+            <NumberField id="ascentMl" label="Extra water per 100 m ascent (ml)" hint="Per person. Descent adds none. 0 switches it off." min={0} max={ASCENT_ML_MAX} step={10}
+              value={ascentMl} onChange={(v) => { const n = parseFloat(v); setAscentMl(Number.isFinite(n) ? Math.min(ASCENT_ML_MAX, Math.max(0, n)) : 0); }} />
+            <label className="flex items-center gap-2 text-sm opacity-50 sm:col-span-2">
+              <input type="checkbox" disabled defaultChecked /> Hide springs from water points along the trail (coming next, #29)
+            </label>
+          </ParamGroup>
+        </div>
+        <div className="px-4 sm:px-6 py-3 border-t flex justify-end">
+          <button type="button" className={BTN_PRIMARY} onClick={() => setShowParams(false)}>Done</button>
         </div>
       </div>
+    </div>
+  );
 
-      {loading && (
-        <div className="flex items-center justify-center h-64">
-          <div className="text-center">
-            <div className="inline-block h-8 w-8 animate-spin rounded-full border-4 border-solid border-blue-600 border-r-transparent align-middle"></div>
-            <p className="mt-4 text-lg">Analyzing trail data...</p>
-          </div>
-        </div>
+  // ---------- Step 3: results ----------
+  const overviewTab = s && timing && (
+    <div className="grid gap-4 md:grid-cols-2">
+      <Card title="Trail Difficulty" className="md:col-span-2">
+        <p className="text-lg"><strong>{difficultyLevel}</strong>{difficultyText && <span className="text-slate-600"> · {difficultyText}</span>}</p>
+      </Card>
+      <Card title="Trail">
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
+          <Stat label="Total distance" value={`${s.totalDistance.toFixed(2)} km`} />
+          <Stat label="Average slope" value={`${s.averageSlope.toFixed(1)} %`} />
+          <Stat label="Total ascent" value={`${Math.round(s.totalAscent)} m`} />
+          <Stat label="Total descent" value={`${Math.round(s.totalDescent)} m`} />
+          <Stat label="Max ascent slope" value={`${s.maxAscentSlope.toFixed(1)} %`} />
+          <Stat label="Max descent slope" value={`${s.maxDescentSlope.toFixed(1)} %`} />
+          <Stat label="Starting elevation" value={`${Math.round(data[0].elevation)} m`} />
+          <Stat label="Elevation range" value={`${Math.round(s.elevationRange)} m`} />
+          <Stat label="Max elevation" value={`${Math.round(s.maxElevation)} m`} />
+          <Stat label="Min elevation" value={`${Math.round(s.minElevation)} m`} />
+        </dl>
+        <p className={HINT + ' mt-3'}>Max slopes are measured over at least {SLOPE_WINDOW_M} m.</p>
+      </Card>
+      <Card title="Duration">
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
+          <Stat label="Moving speed" value={`${timing.packSpeed.toFixed(1)} km/h`}
+            note={packWeight > 0 ? `${movingSpeed.toFixed(1)} km/h slowed ${Math.round((timing.packFactor - 1) * 100)} % by a ${packWeight} kg pack` : null} />
+          <Stat label="Number of days" value={String(effectiveDays)} note={`${effectiveDays - 1} ${effectiveDays - 1 === 1 ? 'night' : 'nights'} on the trail`} />
+          <Stat label="Moving time" value={formatDuration(timing.movingMinutes)} />
+          <Stat label="Break time" value={formatDuration(timing.breakMinutes)}
+            note={`Distance ${formatDuration(timing.distanceBreakMinutes)}, climbing ${formatDuration(timing.climbBreakMinutes)}${packWeight > 0 ? `, pack ${formatDuration(timing.packBreakMinutes)}` : ''}`} />
+          <Stat label="Total time" value={formatDuration(timing.minutes)} />
+        </dl>
+        <dl className="grid gap-3 mt-4 pt-4 border-t">
+          <Stat label="Start" value={timing.start ? formatDateTime(timing.start) : 'Not set'} />
+          <Stat label="Estimated finish" value={finishAt ? formatDateTime(finishAt) : 'Not set'} note={effectiveDays > 1 && finishAt ? `End of day ${effectiveDays}` : null} />
+        </dl>
+        {dayPlan.startMoved && <p className="mt-2 text-sm text-amber-800">The start is too close to sunset, so hiking begins the next morning.</p>}
+        {dayPlan.tooLong && <p className="mt-2 text-sm text-red-700">The trail needs more than 30 days at this pace; the last day is shown as the rest.</p>}
+      </Card>
+      {daylight.length > 0 && (
+        <Card title="Daylight" className="md:col-span-2">
+          <ul className="list-none">
+            <DaylightList items={daylight} greenMin={planByDaylight ? stopBeforeSunset : 60} />
+          </ul>
+        </Card>
       )}
+    </div>
+  );
 
-      {!loading && s && timing && (
-        <>
-          <h1 className="text-2xl font-bold mb-4">{trailName || 'Trail Analysis'}</h1>
-
-          <div className="mb-8">
-            <h2 className="text-xl font-semibold mb-2">Trail Statistics</h2>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {/* Distance & Time */}
-              <div className="bg-blue-50 p-4 rounded-lg">
-                <h3 className="font-medium text-blue-800">Distance & Time</h3>
-                <ul className="mt-2">
-                  <li><strong>Total Distance:</strong> {s.totalDistance.toFixed(2)} km</li>
-                  <li><strong>Moving Speed:</strong> {movingSpeed.toFixed(1)} km/h{packWeight > 0 && ` (${timing.packSpeed.toFixed(1)} km/h with ${packWeight} kg pack)`}</li>
-                  <li><strong>Moving Time:</strong> {formatDuration(timing.movingMinutes)}</li>
-                  <li><strong>Break Time:</strong> {formatDuration(timing.breakMinutes)}</li>
-                  <li><strong>Total Time:</strong> {formatDuration(timing.minutes)}</li>
-                  <li className="pt-2 border-t mt-2"><strong>Start:</strong> {timing.start ? formatDateTime(timing.start) : 'Not set'}</li>
-                  <li><strong>Estimated Finish:</strong> {finishAt ? formatDateTime(finishAt) : 'Not set'}{effectiveDays > 1 && finishAt && ` (end of day ${effectiveDays})`}</li>
-                  {daylight.length > 0 && <DaylightList items={daylight} greenMin={planByDaylight ? stopBeforeSunset : 60} />}
-                  {dayPlan.startMoved && <li className="text-sm text-amber-800">The start is too close to sunset, so hiking begins the next morning.</li>}
-                  {dayPlan.tooLong && <li className="text-sm text-red-700">The trail needs more than 30 days at this pace; the last day is shown as the rest.</li>}
-                </ul>
-              </div>
-
-              {/* Elevation */}
-              <div className="bg-green-50 p-4 rounded-lg">
-                <h3 className="font-medium text-green-800">Elevation</h3>
-                <ul className="mt-2">
-                  <li><strong>Starting Elevation:</strong> {data[0].elevation.toFixed(2)} m</li>
-                  <li><strong>Max Elevation:</strong> {s.maxElevation.toFixed(2)} m</li>
-                  <li><strong>Min Elevation:</strong> {s.minElevation.toFixed(2)} m</li>
-                  <li><strong>Elevation Range:</strong> {s.elevationRange.toFixed(2)} m</li>
-                </ul>
-              </div>
-
-              {/* Climbing */}
-              <div className="bg-amber-50 p-4 rounded-lg">
-                <h3 className="font-medium text-amber-800">Climbing</h3>
-                <ul className="mt-2">
-                  <li><strong>Total Ascent:</strong> {s.totalAscent.toFixed(2)} m</li>
-                  <li><strong>Total Descent:</strong> {s.totalDescent.toFixed(2)} m</li>
-                  <li><strong>Max Ascent Slope:</strong> <span className="font-semibold">{s.maxAscentSlope.toFixed(2)}%</span></li>
-                  <li><strong>Max Descent Slope:</strong> <span className="font-semibold">{s.maxDescentSlope.toFixed(2)}%</span></li>
-                  <li><strong>Average Slope:</strong> {s.averageSlope.toFixed(2)}%</li>
-                </ul>
-                <p className="text-xs text-gray-500 mt-1">Max slopes are measured over at least {SLOPE_WINDOW_M} m.</p>
-                <KeySections sections={keySections} selected={selectedSectionId} onSelect={selectSection} />
-              </div>
-
-              {/* Difficulty & Water */}
-              <div className="bg-purple-50 p-4 rounded-lg">
-                <h3 className="font-medium text-purple-800">Difficulty & Water</h3>
-                <ul className="mt-2">
-                  <li><strong>Trail Difficulty:</strong> {s.difficulty}</li>
-                </ul>
-                <div className="mt-3 pt-2 border-t">
-                  <p>
-                    <strong>Temperature:</strong>{' '}
-                    {weather.status === 'loading' && 'loading…'}
-                    {weather.status === 'error' && 'not available'}
-                    {weather.status === 'ok' && (
-                      <>
-                        {weather.temp.toFixed(1)} °C{' '}
-                        <span className="text-xs text-gray-500">
-                          {weather.source === 'forecast' && '(forecast for the hiking hours)'}
-                          {weather.source === 'archive' && '(measured on that day)'}
-                          {weather.source === 'history' && `(average for these dates, ${weather.years})`}
-                        </span>
-                      </>
-                    )}
-                  </p>
-                  <label className="block mt-2" htmlFor="litresPerHour">
-                    <strong>Water per hour per person:</strong>{' '}
-                    <input
-                      id="litresPerHour"
-                      type="number"
-                      min="0.1"
-                      max="3"
-                      step="0.05"
-                      className="w-20 border rounded px-1"
-                      value={litresPerHour}
-                      onChange={(e) => {
-                        const v = parseFloat(e.target.value);
-                        setLphOverride(Number.isFinite(v) && v > 0 ? v : null);
-                      }}
-                    />{' '}
-                    L/h
-                  </label>
-                  {lphOverride !== null ? (
-                    <button type="button" className="text-xs text-blue-600 underline" onClick={() => setLphOverride(null)}>
-                      Reset to {lphFromTemp.toFixed(2)} L/h from temperature
-                    </button>
-                  ) : (
-                    <p className="text-xs text-gray-500">
-                      {weather.status === 'ok'
-                        ? `From temperature: ${LPH_MIN} L/h at ${LPH_COOL_TEMP} °C up to ${LPH_MAX} L/h at ${LPH_HOT_TEMP} °C.`
-                        : `Default ${LPH_FALLBACK} L/h until a temperature is available.`}
-                    </p>
-                  )}
-                  <label className="block mt-2" htmlFor="ascentMl">
-                    <strong>Extra water per 100 m ascent:</strong>{' '}
-                    <input
-                      id="ascentMl"
-                      type="number"
-                      min="0"
-                      max={ASCENT_ML_MAX}
-                      step="10"
-                      className="w-20 border rounded px-1"
-                      value={ascentMl}
-                      onChange={(e) => {
-                        const v = parseFloat(e.target.value);
-                        setAscentMl(Number.isFinite(v) ? Math.min(ASCENT_ML_MAX, Math.max(0, v)) : 0);
-                      }}
-                    />{' '}
-                    ml
-                  </label>
-                  <p className="text-xs text-gray-500">
-                    Per person, for {s.totalAscent.toFixed(0)} m of ascent. Descent adds none. 0 switches it off.
-                  </p>
-                  <table className="mt-2 w-full text-sm">
-                    <thead>
-                      <tr className="text-left">
-                        <th className="font-semibold">Water</th>
-                        <th className="font-semibold text-right">Per person</th>
-                        {groupSize > 1 && <th className="font-semibold text-right">Group ({groupSize})</th>}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(water.ascent > 0 || water.nights > 0) && (
-                        <tr>
-                          <td>Hiking</td>
-                          <td className="text-right">{water.hiking.toFixed(1)} L</td>
-                          {groupSize > 1 && <td className="text-right">{(water.hiking * groupSize).toFixed(1)} L</td>}
-                        </tr>
-                      )}
-                      {water.ascent > 0 && (
-                        <tr>
-                          <td>Ascent ({s.totalAscent.toFixed(0)} m)</td>
-                          <td className="text-right">{water.ascent.toFixed(1)} L</td>
-                          {groupSize > 1 && <td className="text-right">{(water.ascent * groupSize).toFixed(1)} L</td>}
-                        </tr>
-                      )}
-                      {water.nights > 0 && (
-                        <tr>
-                          <td>Overnight ({water.nights} {water.nights === 1 ? 'night' : 'nights'})</td>
-                          <td className="text-right">{water.overnight.toFixed(1)} L</td>
-                          {groupSize > 1 && <td className="text-right">{(water.overnight * groupSize).toFixed(1)} L</td>}
-                        </tr>
-                      )}
-                      <tr className="font-bold border-t">
-                        <td>Total</td>
-                        <td className="text-right">{water.perPerson.toFixed(1)} L</td>
-                        {groupSize > 1 && <td className="text-right">{water.group.toFixed(1)} L</td>}
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {effectiveDays > 1 && weatherDays.length > 1 && (
-            <DaySplit
-              legs={weatherDays}
-              water={dayWater}
-              groupSize={groupSize}
-              totalKm={s.totalDistance}
-              selected={selectedDay}
-              onSelect={(d) => setSelectedDay(selectedDay === d ? null : d)}
-              onEndKm={(i, km) => {
-                const next = Array.from({ length: Math.max(dayEnds.length, i + 1) }, (_, k) => dayEnds[k] ?? null);
-                next[i] = km;
-                setDayEndsState({ for: splitKey, ends: next });
-              }}
-              onReset={() => setDayEndsState({ for: splitKey, ends: [] })}
-            />
-          )}
-
-          {/* Map and elevation graph. When maximised they fill the window: map on top, slightly smaller graph below */}
+  const elevationTab = s && (
+    <div>
+      {/* Map and elevation graph. When maximised they fill the window: map on top, slightly smaller graph below */}
           <div className={maximized ? 'fixed inset-0 z-[2000] bg-white p-3 flex flex-col gap-2' : ''}>
           {/* Elevation profile */}
           <div className={maximized ? 'order-2 flex-[1] min-h-[140px] flex flex-col' : 'mb-6'}>
-            {!maximized && <h2 className="text-xl font-semibold mb-2">Elevation Profile</h2>}
+            {!maximized && <h3 className="font-semibold text-slate-900 mb-2">Elevation Profile</h3>}
             <div className={maximized ? 'flex-1 min-h-0 w-full' : 'h-64 w-full'}>
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart
@@ -1509,8 +1354,8 @@ export default function TrailAnalyzer() {
           {/* Trail Map */}
           {map && (
             <div className={maximized ? 'order-1 flex-[3] min-h-0 flex flex-col' : 'mb-6'}>
-              {!maximized && <h2 className="text-xl font-semibold mb-2">Trail Map with Slope Difficulty</h2>}
-              <div className={`relative border rounded-lg overflow-hidden ${maximized ? 'flex-1 min-h-0' : 'h-[32rem]'}`}>
+              {!maximized && <h3 className="font-semibold text-slate-900 mb-2">Trail Map with Slope Difficulty</h3>}
+              <div className={`relative isolate border rounded-2xl overflow-hidden ${maximized ? 'flex-1 min-h-0' : 'h-[60vh] sm:h-[32rem]'}`}>
                 <MapContainer bounds={map.bounds} className="h-full w-full" scrollWheelZoom>
                   <LayersControl position="topright">
                     <LayersControl.BaseLayer checked name="OpenTopoMap (topographic)">
@@ -1618,10 +1463,61 @@ export default function TrailAnalyzer() {
             </div>
           )}
           </div>
+      <Card>
+        <KeySections sections={keySections} selected={selectedSectionId} onSelect={selectSection} />
+      </Card>
+    </div>
+  );
 
-          {/* Water points, right below the map (#25) */}
-            <div className="p-4 bg-sky-50 rounded-lg mb-6">
-              <h2 className="text-xl font-semibold mb-2 text-sky-800">Water Points Along the Trail</h2>
+  const waterTab = s && water && (
+    <div className="grid gap-4">
+      <Card title="Water Needed">
+        <p className="text-sm text-slate-600 mb-2">
+          {groupSize} {groupSize === 1 ? 'person' : 'people'} · {litresPerHour.toFixed(2)} L/h per person
+          {weather.status === 'ok' && ` (${weather.temp.toFixed(1)} °C)`}
+          {' '}· {ascentMl} ml per 100 m ascent{water.nights > 0 && ` · ${overnightLitres} L per night`}
+          {' '}<button type="button" className="text-emerald-700 underline" onClick={() => setShowParams(true)}>Change</button>
+        </p>
+        <table className="mt-2 w-full text-sm">
+                    <thead>
+                      <tr className="text-left">
+                        <th className="font-semibold">Water</th>
+                        <th className="font-semibold text-right">Per person</th>
+                        {groupSize > 1 && <th className="font-semibold text-right">Group ({groupSize})</th>}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(water.ascent > 0 || water.nights > 0) && (
+                        <tr>
+                          <td>Hiking</td>
+                          <td className="text-right">{water.hiking.toFixed(1)} L</td>
+                          {groupSize > 1 && <td className="text-right">{(water.hiking * groupSize).toFixed(1)} L</td>}
+                        </tr>
+                      )}
+                      {water.ascent > 0 && (
+                        <tr>
+                          <td>Ascent ({s.totalAscent.toFixed(0)} m)</td>
+                          <td className="text-right">{water.ascent.toFixed(1)} L</td>
+                          {groupSize > 1 && <td className="text-right">{(water.ascent * groupSize).toFixed(1)} L</td>}
+                        </tr>
+                      )}
+                      {water.nights > 0 && (
+                        <tr>
+                          <td>Overnight ({water.nights} {water.nights === 1 ? 'night' : 'nights'})</td>
+                          <td className="text-right">{water.overnight.toFixed(1)} L</td>
+                          {groupSize > 1 && <td className="text-right">{(water.overnight * groupSize).toFixed(1)} L</td>}
+                        </tr>
+                      )}
+                      <tr className="font-bold border-t">
+                        <td>Total</td>
+                        <td className="text-right">{water.perPerson.toFixed(1)} L</td>
+                        {groupSize > 1 && <td className="text-right">{water.group.toFixed(1)} L</td>}
+                      </tr>
+                    </tbody>
+                  </table>
+      </Card>
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5">
+              <h3 className="font-semibold text-slate-900 mb-3">Water Points Along the Trail</h3>
               {waterPoints.status === 'loading' && <p>Loading water points…</p>}
               {waterPoints.status === 'error' && (
                 <p>
@@ -1658,7 +1554,8 @@ export default function TrailAnalyzer() {
                 </p>
               )}
               {waterPoints.status === 'ok' && shownWaterPoints.length > 0 && (
-                <table className="w-full text-sm">
+                <div className="overflow-x-auto">
+                <table className="w-full text-sm whitespace-nowrap [&_td]:pr-3 [&_th]:pr-3">
                   <thead>
                     <tr className="text-left">
                       <th className="font-semibold">At km</th>
@@ -1680,45 +1577,184 @@ export default function TrailAnalyzer() {
                     ))}
                   </tbody>
                 </table>
+                </div>
               )}
               <p className="text-xs text-gray-500 mt-2">
                 Springs, taps and drinking water up to {WATER_POINT_MAX_M / 1000} km off the trail, from OpenStreetMap. The filters also apply to the map. Check locally that they flow.
               </p>
             </div>
+    </div>
+  );
 
-          {/* Details sections */}
-          <div className="mt-6 grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="p-4 bg-red-50 rounded-lg">
-              <h2 className="text-xl font-semibold mb-2 text-red-800">Detailed Difficulty Assessment</h2>
-              <p className="mb-2">This trail is rated as <strong>{s.difficulty.split(' - ')[0]}</strong>.</p>
-            </div>
+  const daysTab = weatherDays.length > 0 && s && (
+    <DaySplit
+      legs={weatherDays}
+      water={dayWater}
+      groupSize={groupSize}
+      totalKm={s.totalDistance}
+      selected={selectedDay}
+      onSelect={(d) => setSelectedDay(selectedDay === d ? null : d)}
+      onEndKm={(i, km) => {
+        const next = Array.from({ length: Math.max(dayEnds.length, i + 1) }, (_, k) => dayEnds[k] ?? null);
+        next[i] = km;
+        setDayEndsState({ for: splitKey, ends: next });
+      }}
+      onReset={() => setDayEndsState({ for: splitKey, ends: [] })}
+    />
+  );
 
-            <div className="p-4 bg-blue-50 rounded-lg">
-              <h2 className="text-xl font-semibold mb-2 text-blue-800">Estimated Time Breakdown</h2>
-              <ul className="list-disc pl-5 space-y-1">
-                <li><strong>Moving Time:</strong> {formatDuration(timing.movingMinutes)} ({s.totalDistance.toFixed(1)} km at {timing.packSpeed.toFixed(1)} km/h{packWeight > 0 && `, ${movingSpeed.toFixed(1)} km/h slowed ${Math.round((timing.packFactor - 1) * 100)}% by a ${packWeight} kg pack`})</li>
-                <li><strong>Breaks for Distance:</strong> {formatDuration(timing.distanceBreakMinutes)} ({breakPerKm} min per km)</li>
-                <li><strong>Breaks for Climbing:</strong> {formatDuration(timing.climbBreakMinutes)} ({breakPer100m} min per 100 m ascent)</li>
-                {packWeight > 0 && (
-                  <li><strong>Breaks for Pack:</strong> {formatDuration(timing.packBreakMinutes)} ({packBreakRate} min per moving hour per kg, {packWeight} kg)</li>
-                )}
-                <li><strong>Total Time:</strong> {formatDuration(timing.minutes)}</li>
-              </ul>
-              {recorded && (
-                <ActualVsPlanned
-                  s={s}
-                  timing={timing}
-                  recorded={recorded}
-                  onUseSpeed={(kmh) => setMovingSpeed(Math.min(MOVING_SPEED_MAX, Math.max(MOVING_SPEED_MIN, Math.round(kmh * 10) / 10)))}
-                />
-              )}
-            </div>
-
-            <WeatherSection state={dayWeather} />
-
-          </div>
-        </>
+  const stepResults = s && timing && (
+    <section>
+      <div className="flex flex-wrap items-end justify-between gap-2 mb-3">
+        <div className="min-w-0">
+          <h2 className="text-xl sm:text-2xl font-semibold break-words">{trailName}</h2>
+          <p className="text-sm text-slate-600">
+            {s.totalDistance.toFixed(1)} km · {effectiveDays} {effectiveDays === 1 ? 'day' : 'days'} · {formatDuration(timing.minutes)}
+            {finishAt && ` · finish ${formatDateTime(finishAt)}`}
+          </p>
+        </div>
+      </div>
+      <nav className="sticky top-[57px] z-[1400] -mx-3 sm:mx-0 px-3 sm:px-0 bg-slate-50/95 backdrop-blur border-b border-slate-200 mb-4" aria-label="Result tabs">
+        <div className="flex gap-1 overflow-x-auto py-2" role="tablist">
+          {tabs.map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === id}
+              onClick={() => setTab(id)}
+              className={`shrink-0 px-3 py-1.5 rounded-full text-sm font-medium whitespace-nowrap ${activeTab === id ? 'bg-emerald-600 text-white' : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </nav>
+      {activeTab === 'overview' && overviewTab}
+      {activeTab === 'elevation' && elevationTab}
+      {activeTab === 'weather' && <Card title="Weather Forecast"><WeatherSection state={dayWeather} /></Card>}
+      {activeTab === 'water' && waterTab}
+      {activeTab === 'days' && daysTab}
+      {activeTab === 'actual' && recorded && (
+        <Card title="Planned vs Actual">
+          <ActualVsPlanned
+            s={s}
+            timing={timing}
+            recorded={recorded}
+            onUseSpeed={(kmh) => setMovingSpeed(Math.min(MOVING_SPEED_MAX, Math.max(MOVING_SPEED_MIN, Math.round(kmh * 10) / 10)))}
+          />
+        </Card>
       )}
+    </section>
+  );
+
+  const steps = [[1, 'File'], [2, 'Plan'], [3, 'Results']];
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-800">
+      <header className="sticky top-0 z-[1500] bg-white border-b border-slate-200">
+        <div className="max-w-6xl mx-auto px-3 sm:px-4 h-14 flex items-center justify-between gap-2">
+          <h1 className="font-bold text-lg flex items-center gap-2 shrink-0">
+            <svg viewBox="0 0 24 24" className="w-6 h-6 text-emerald-600" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M3 20l6-11 4 6 3-4 5 9z" />
+            </svg>
+            <span className="hidden sm:inline">GPX Hike Planner</span>
+          </h1>
+          <ol className="flex items-center gap-1 text-sm">
+            {steps.map(([n, label]) => {
+              const reachable = n === 1 || (n === 2 && analysis) || (n === 3 && canCalculate);
+              return (
+                <li key={n}>
+                  <button
+                    type="button"
+                    disabled={!reachable}
+                    onClick={() => goToStep(n)}
+                    aria-current={step === n ? 'step' : undefined}
+                    className={`flex items-center gap-1 px-2 py-1 rounded-full ${step === n ? 'bg-emerald-600 text-white' : reachable ? 'text-slate-700 hover:bg-slate-100' : 'text-slate-400'}`}
+                  >
+                    <span className={`w-5 h-5 rounded-full text-xs flex items-center justify-center ${step === n ? 'bg-white text-emerald-700' : 'border border-current'}`}>{n}</span>
+                    {label}
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+          <button
+            type="button"
+            disabled={!analysis}
+            onClick={() => setShowParams(true)}
+            className="flex items-center gap-1 px-2 py-1 rounded-lg text-sm text-slate-700 hover:bg-slate-100 disabled:opacity-40 shrink-0"
+            title="Additional Parameters"
+            aria-label="Additional Parameters"
+          >
+            <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+              <path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0" /><circle cx="16" cy="6" r="2" /><circle cx="10" cy="12" r="2" /><circle cx="18" cy="18" r="2" />
+            </svg>
+            <span className="hidden md:inline">Parameters</span>
+          </button>
+        </div>
+      </header>
+      <main className="max-w-6xl mx-auto px-3 sm:px-4 py-4 sm:py-6">
+        {step === 1 && stepFile}
+        {step === 2 && stepPlan}
+        {step === 3 && stepResults}
+      </main>
+      {showParams && paramsSheet}
+    </div>
+  );
+}
+
+// ---------- Layout building blocks (#28) ----------
+const INPUT = 'border border-slate-300 rounded-lg w-full py-2 px-3 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:bg-slate-100';
+const LABEL = 'block text-sm font-medium text-slate-700 mb-1';
+const HINT = 'text-xs text-slate-500 mt-1';
+const BTN_PRIMARY = 'px-5 py-2.5 rounded-xl bg-emerald-600 text-white font-semibold hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed';
+const BTN_SECONDARY = 'px-5 py-2.5 rounded-xl border border-slate-300 bg-white font-medium text-slate-700 hover:bg-slate-100';
+
+function Card({ title, className = '', children }) {
+  return (
+    <div className={`bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 mb-4 md:mb-0 ${className}`}>
+      {title && <h3 className="font-semibold text-slate-900 mb-3">{title}</h3>}
+      {children}
+    </div>
+  );
+}
+
+function Stat({ label, value, note }) {
+  return (
+    <div className="min-w-0">
+      <dt className="text-xs uppercase tracking-wide text-slate-500">{label}</dt>
+      <dd className="font-semibold text-slate-900 break-words">{value}</dd>
+      {note && <dd className="text-xs text-slate-500">{note}</dd>}
+    </div>
+  );
+}
+
+function ParamGroup({ title, children }) {
+  return (
+    <fieldset>
+      <legend className="font-semibold text-emerald-800 mb-2">{title}</legend>
+      <div className="grid gap-4 sm:grid-cols-2">{children}</div>
+    </fieldset>
+  );
+}
+
+function NumberField({ id, label, hint, value, onChange, min, max, step, disabled = false }) {
+  return (
+    <div>
+      <label className={LABEL} htmlFor={id}>{label}</label>
+      <input
+        type="number"
+        id={id}
+        inputMode="decimal"
+        min={min}
+        max={max}
+        step={step}
+        disabled={disabled}
+        className={INPUT}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      />
+      {hint && <p className={HINT}>{hint}</p>}
     </div>
   );
 }

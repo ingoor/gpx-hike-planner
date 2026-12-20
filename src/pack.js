@@ -10,6 +10,7 @@ export const BODY_WEIGHT_DEFAULT_KG = 88.8;
 export const BODY_WEIGHT_MIN = 30;
 export const BODY_WEIGHT_MAX = 200;
 export const PACK_WEIGHT_MAX = 50;
+export const PACK_WEIGHT_DEFAULT_KG = 13;
 // Extra break minutes per moving hour for each kg of pack, fitted on 113 Garmin hikes with a
 // recorded pack weight (May 2025 - Nov 2026). Heavy packs were mostly multi-day stages, so this
 // may partly reflect trip type rather than the pack itself.
@@ -23,6 +24,8 @@ export function packBreakHours(packKg, minPerKgHour, movingHours) {
 }
 // Pandolf terrain factor: 1.0 blacktop, 1.1 dirt road, 1.2 light brush, 1.5 heavy brush, 2.1 loose sand
 export const TERRAIN_FACTOR = 1.2;
+// A pack never slows moving speed below this fraction of the speed without a pack
+export const MIN_LOADED_FRACTION = 0.5;
 
 // Metabolic rate in watts. W body kg, L load kg, V m/s, G grade in percent (negative = downhill).
 export function pandolfWatts(W, L, V, G, eta = TERRAIN_FACTOR) {
@@ -44,12 +47,14 @@ export function loadedSpeed(W, L, v0, G, eta = TERRAIN_FACTOR) {
   const step = v0 / 50;
   let lo = hi - step;
   while (lo > step && cost(lo) > 0) { hi = lo; lo -= step; }
-  if (cost(lo) > 0) return lo; // no balance point: very heavy load, use the slowest speed tried
+  if (cost(lo) > 0) return Math.max(lo, v0 * MIN_LOADED_FRACTION); // no balance point: very heavy load
   for (let k = 0; k < 40; k++) {
     const mid = (lo + hi) / 2;
     if (cost(mid) > 0) hi = mid; else lo = mid;
   }
-  return (lo + hi) / 2;
+  // On very steep descents the downhill correction can push the balance to almost 0 m/s,
+  // which made the whole plan take millions of hours and froze the page; never go below this floor.
+  return Math.max((lo + hi) / 2, v0 * MIN_LOADED_FRACTION);
 }
 
 // Factor (>= 1) by which moving time grows with the pack, over a whole trail.
