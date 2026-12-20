@@ -1,1 +1,21 @@
 @import "tailwindcss";
+
+/* Plan report (#34) */
+.report-h2 { font-size: 14px; font-weight: 700; color: #0f172a; margin-bottom: 4px; padding-bottom: 2px; border-bottom: 1px solid #e2e8f0; }
+.report-table { width: 100%; border-collapse: collapse; }
+.report-table td, .report-table th { padding: 2px 6px; text-align: left; vertical-align: top; }
+.report-table tbody tr td:nth-child(odd) { color: #475569; }
+.report-grid tbody tr td:nth-child(odd) { color: inherit; }
+.report-grid th { color: #64748b; font-weight: 500; border-bottom: 1px solid #cbd5e1; }
+.report-grid td { border-bottom: 1px solid #f1f5f9; }
+.report-days td, .report-days th { padding: 2px 4px; font-size: 11px; }
+.report .leaflet-control-attribution { font-size: 8px; }
+
+@media print {
+  @page { size: A4; margin: 12mm; }
+  html, body { background: #fff; }
+  .no-print { display: none !important; }
+  .report { max-width: none; width: 100%; }
+  .report-section { break-inside: avoid; }
+  .report, .report * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}

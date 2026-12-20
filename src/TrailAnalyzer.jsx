@@ -985,6 +985,8 @@ export default function TrailAnalyzer() {
   const [step, setStep] = useState(1);
   const [tab, setTab] = useState('overview');
   const [showParams, setShowParams] = useState(false);
+  // Printable plan report (#34), shown instead of the app
+  const [showReport, setShowReport] = useState(null); // the time the report was opened, or null
 
   useEffect(() => {
     if (!maximized) return undefined;
@@ -1999,6 +2001,12 @@ export default function TrailAnalyzer() {
             {finishAt && ` · finish ${formatDateTime(finishAt)}`}
           </p>
         </div>
+        <button type="button" className={BTN_SECONDARY + ' !py-2 flex items-center gap-2'} onClick={() => { setShowReport(new Date()); window.scrollTo({ top: 0 }); }}>
+          <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" /><path d="M14 3v6h6M12 12v6M9 15l3 3 3-3" />
+          </svg>
+          Export PDF
+        </button>
       </div>
       <nav className="sticky top-[57px] z-[1400] -mx-3 sm:mx-0 px-3 sm:px-0 bg-slate-50/95 backdrop-blur border-b border-slate-200 mb-4" aria-label="Result tabs">
         <div className="flex gap-1 overflow-x-auto py-2" role="tablist">
@@ -2034,7 +2042,278 @@ export default function TrailAnalyzer() {
     </section>
   );
 
+  // ---------- Plan report for print / PDF (#34) ----------
+  const reportSections = [...keySections.climbs, ...keySections.descents].sort((a, b) => a.fromKm - b.fromKm);
+  const reportWeather = dayWeather.status === 'ok' ? dayWeather.days : [];
+  const planModeText = planMode === 'hours' ? `By max ${maxDayHours} hiking hours per day` : planMode === 'km' ? `By max ${maxDayKm} km per day` : 'By daylight';
+  const reportView = s && timing && (
+    <div className="bg-slate-100 print:bg-white min-h-screen">
+      <div className="no-print sticky top-0 z-[1500] bg-white border-b border-slate-200">
+        <div className="max-w-[210mm] mx-auto px-3 h-14 flex items-center justify-between gap-2">
+          <button type="button" className={BTN_SECONDARY} onClick={() => setShowReport(null)}>← Back</button>
+          <span className="hidden sm:block text-sm text-slate-600">Choose "Save as PDF" as the printer</span>
+          <button type="button" className={BTN_PRIMARY} onClick={() => window.print()}>Print / Save as PDF</button>
+        </div>
+      </div>
+      <article id="plan-report" className="report max-w-[210mm] mx-auto bg-white shadow print:shadow-none p-[10mm] print:p-0 my-4 print:my-0 text-[12px] leading-snug text-slate-800">
+        <header className="flex items-start justify-between gap-4 border-b-2 border-emerald-600 pb-3">
+          <div>
+            <p className="text-emerald-700 font-semibold text-sm">GPX Hike Planner · Hike plan</p>
+            <h1 className="text-2xl font-bold text-slate-900">{trailName}</h1>
+            <p className="text-slate-600">
+              {timing.start ? formatDateTime(timing.start) : ''}{finishAt && ` → ${formatDateTime(finishAt)}`}
+            </p>
+          </div>
+          <div className="text-right text-xs text-slate-500">
+            <div>Made {formatDateTime(showReport ?? timing.start)}</div>
+            <div>{fileName}</div>
+          </div>
+        </header>
+
+        <section className="report-section mt-4">
+          <div className="grid grid-cols-4 gap-2">
+            {[
+              ['Distance', `${s.totalDistance.toFixed(1)} km`],
+              ['Ascent / descent', `${Math.round(s.totalAscent)} / ${Math.round(s.totalDescent)} m`],
+              ['Days', `${effectiveDays} (${effectiveDays - 1} ${effectiveDays - 1 === 1 ? 'night' : 'nights'})`],
+              ['Total hiking time', formatDuration(timing.minutes)],
+              ['Difficulty', difficultyLevel],
+              ['Moving speed (with pack)', `${timing.packSpeed.toFixed(1)} km/h`],
+              ['Water per person', `${water.perPerson.toFixed(1)} L`],
+              [`Water for ${groupSize} ${groupSize === 1 ? 'person' : 'people'}`, `${water.group.toFixed(1)} L`],
+            ].map(([k, v]) => (
+              <div key={k} className="rounded-lg bg-slate-50 border border-slate-200 px-2 py-1.5">
+                <div className="text-[10px] uppercase tracking-wide text-slate-500">{k}</div>
+                <div className="font-semibold text-slate-900">{v}</div>
+              </div>
+            ))}
+          </div>
+          <p className="mt-2 text-slate-600">{difficultyLevel}{difficultyText && ` · ${difficultyText}`}.</p>
+        </section>
+
+        <section className="report-section mt-4">
+          <h2 className="report-h2">Trail</h2>
+          <table className="report-table">
+            <tbody>
+              <tr><td>Total distance</td><td>{s.totalDistance.toFixed(2)} km</td><td>Starting elevation</td><td>{Math.round(data[0].elevation)} m</td></tr>
+              <tr><td>Total ascent</td><td>{Math.round(s.totalAscent)} m</td><td>Max elevation</td><td>{Math.round(s.maxElevation)} m</td></tr>
+              <tr><td>Total descent</td><td>{Math.round(s.totalDescent)} m</td><td>Min elevation</td><td>{Math.round(s.minElevation)} m</td></tr>
+              <tr><td>Max ascent slope</td><td>{s.maxAscentSlope.toFixed(1)} %</td><td>Elevation range</td><td>{Math.round(s.elevationRange)} m</td></tr>
+              <tr><td>Max descent slope</td><td>{s.maxDescentSlope.toFixed(1)} %</td><td>Average slope</td><td>{s.averageSlope.toFixed(1)} %</td></tr>
+              <tr><td>Moving time</td><td>{formatDuration(timing.movingMinutes)}</td><td>Break time</td><td>{formatDuration(timing.breakMinutes)}</td></tr>
+            </tbody>
+          </table>
+        </section>
+
+        <section className="report-section mt-4">
+          <h2 className="report-h2">Elevation profile</h2>
+          <LineChart width={700} height={200} data={data} margin={{ top: 10, right: 10, left: 0, bottom: 5 }}>
+            <CartesianGrid strokeDasharray="3 3" />
+            <XAxis dataKey="distance" type="number" domain={[0, 'dataMax']} tickFormatter={(v) => v.toFixed(0)} tick={{ fontSize: 10 }} unit=" km" />
+            <YAxis tick={{ fontSize: 10 }} width={45} unit=" m" domain={[Math.floor(s.minElevation / 50) * 50, Math.ceil(s.maxElevation / 50) * 50]} />
+            {map && (
+              <defs>
+                <linearGradient id="reportSlopeGradient" x1="0" y1="0" x2="1" y2="0">
+                  {map.gradientStops.map((stop, i) => <stop key={i} offset={stop.offset} stopColor={stop.color} />)}
+                </linearGradient>
+              </defs>
+            )}
+            {multiDay && weatherDays.map((d) => (
+              <ReferenceArea key={`rday-${d.day}`} x1={d.fromKm} x2={d.toKm} fill={dayColor(d.day)} fillOpacity={0.08}
+                label={{ value: `Day ${d.day}`, position: 'insideBottomLeft', fontSize: 10, fill: dayColor(d.day) }} />
+            ))}
+            {reportSections.map((x) => (
+              <ReferenceArea key={`rsec-${x.id}`} x1={x.fromKm} x2={x.toKm} fill={SECTION_COLOR[x.kind]} fillOpacity={0.1} label={{ value: x.id, position: 'insideTop', fontSize: 10 }} />
+            ))}
+            <Line type="monotone" dataKey="elevation" stroke={map ? 'url(#reportSlopeGradient)' : '#475569'} strokeWidth={2} dot={false} isAnimationActive={false} />
+            {shownWaterPoints.map((wp) => data[wp.atIndex] && (
+              <ReferenceDot key={`rwp-${wp.id}`} x={wp.atKm} y={data[wp.atIndex].elevation} r={3.5} fill={WATER_POINT_COLOR[wp.drinkable]} stroke="#fff" />
+            ))}
+          </LineChart>
+        </section>
+
+        {map && (
+          <section className="report-section mt-4">
+            <h2 className="report-h2">Map</h2>
+            <div className="h-[95mm] w-full border border-slate-300 rounded overflow-hidden isolate">
+              <MapContainer bounds={map.bounds} className="h-full w-full" zoomControl={false} scrollWheelZoom={false}>
+                <TileLayer
+                  url="https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png"
+                  maxZoom={17}
+                  attribution='&copy; OpenStreetMap contributors, SRTM | &copy; OpenTopoMap (CC-BY-SA)'
+                />
+                {multiDay && weatherDays.map((d) => (
+                  <Polyline key={`rband-${d.day}`} positions={data.slice(d.fromIndex, d.toIndex + 1).map((p) => [p.lat, p.lon])} pathOptions={{ color: dayColor(d.day), weight: 10, opacity: 0.4 }} />
+                ))}
+                {map.lines.map((line, i) => <Polyline key={i} positions={line.positions} pathOptions={{ color: line.color, weight: 4, opacity: 0.9 }} />)}
+                {shownWaterPoints.map((wp) => (
+                  <CircleMarker key={`rmwp-${wp.id}`} center={[wp.lat, wp.lon]} radius={5} pathOptions={{ color: '#fff', weight: 2, fillColor: WATER_POINT_COLOR[wp.drinkable], fillOpacity: 1 }} />
+                ))}
+                {multiDay && weatherDays.map((d) => data[d.fromIndex] && (
+                  <Marker key={`rds-${d.day}`} position={[data[d.fromIndex].lat, data[d.fromIndex].lon]} icon={badgeIcon(d.day, dayColor(d.day))} />
+                ))}
+                {reportSections.map((x) => data[x.fromIndex] && (
+                  <Marker key={`rms-${x.id}`} position={[data[x.fromIndex].lat, data[x.fromIndex].lon]} icon={badgeIcon(x.id, SECTION_COLOR[x.kind], 24)} />
+                ))}
+                <ScaleControl position="bottomleft" metric imperial={false} />
+                <FitBounds bounds={map.bounds} />
+              </MapContainer>
+            </div>
+            <p className="text-[10px] text-slate-500 mt-1">Trail coloured by slope (green &lt; 5 %, yellow 5–15 %, orange 15–30 %, red &gt; 30 %). Numbered badges: start of each day. C/D: key climbs and descents. Dots: water points.</p>
+          </section>
+        )}
+
+        <section className="report-section mt-4">
+          <h2 className="report-h2">Day by day</h2>
+          <table className="report-table report-grid report-days">
+            <thead>
+              <tr><th>Day</th><th>km</th><th>Dist.</th><th>↑ / ↓ m</th><th>Time</th><th>Start–finish</th><th>Sun up / down</th><th>High / low</th><th>Rain</th><th>Climbs</th><th>Water pp</th></tr>
+            </thead>
+            <tbody>
+              {weatherDays.map((d, i) => {
+                const wx = reportWeather.find((x) => x.day === d.day);
+                const sm = wx && !wx.error ? wx.summary : null;
+                const dl = daylight[i];
+                const secs = reportSections.filter((x) => x.fromKm < d.toKm && x.toKm > d.fromKm).map((x) => x.id).join(' ');
+                const dark = darkness(dl).map((x) => x.short).join(', ');
+                return (
+                  <tr key={d.day}>
+                    <td><strong>{d.day}</strong><span className="block text-slate-500">{d.start.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}</span></td>
+                    <td>{d.fromKm.toFixed(1)}–{d.toKm.toFixed(1)}</td>
+                    <td>{d.distance.toFixed(1)}</td>
+                    <td>{Math.round(d.ascent)} / {Math.round(d.descent)}</td>
+                    <td>{shortDuration(hoursToMinutes(d.hours))}</td>
+                    <td>{clock(d.start)}–<span className="block">{clock(computeFinish(d.start, d.hours))}</span>{dark && <span className="block text-red-700">🌙 {dark}</span>}</td>
+                    <td>{dl?.sunrise ? clock(dl.sunrise) : '–'}<span className="block">{dl?.sunset ? clock(dl.sunset) : '–'}</span></td>
+                    <td>{sm ? `${fmt(sm.maxTemp)}° / ${fmt(sm.minTemp)}°` : '–'}</td>
+                    <td>{sm ? `${fmt(sm.rainChance)} % · ${fmt(sm.precip, 1)} mm` : '–'}</td>
+                    <td>{secs || '–'}</td>
+                    <td>{dayWater[i] ? `${dayWater[i].perPerson.toFixed(1)} L` : '–'}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          {dayPlan.startMoved && <p className="mt-1 text-amber-800">The start is too close to sunset, so hiking begins the next morning.</p>}
+        </section>
+
+        <section className="report-section mt-4">
+          <h2 className="report-h2">Weather</h2>
+          {reportWeather.length === 0 ? <p className="text-slate-500">Weather was not loaded.</p> : (
+            <table className="report-table report-grid">
+              <thead><tr><th>Day</th><th>Weather</th><th>Temperature</th><th>Rain</th><th>Wind / gusts</th><th>Warnings</th></tr></thead>
+              <tbody>
+                {reportWeather.map((d) => (
+                  <tr key={d.day}>
+                    <td><strong>{d.day}</strong> {d.start.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}</td>
+                    {d.error ? <td colSpan={5}>Not available</td> : (
+                      <>
+                        <td>{describeCode(d.summary.code).symbol} {describeCode(d.summary.code).label}{d.weather.source === 'history' && ' (typical)'}</td>
+                        <td>{fmt(d.summary.minTemp)} to {fmt(d.summary.maxTemp)} °C</td>
+                        <td>{fmt(d.summary.rainChance)} % · {fmt(d.summary.precip, 1)} mm</td>
+                        <td>{fmt(d.summary.wind)} / {fmt(d.summary.gust)} km/h</td>
+                        <td className="text-red-700 whitespace-normal">{d.summary.warnings.join(' ') || '–'}</td>
+                      </>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          <p className="text-[10px] text-slate-500 mt-1">For the hiking hours, from Open-Meteo. Warnings are worked out from the forecast, not official alerts.</p>
+        </section>
+
+        <section className="report-section mt-4">
+          <h2 className="report-h2">Water</h2>
+          <div className="grid grid-cols-2 gap-4">
+            <table className="report-table report-grid">
+              <thead><tr><th>Day</th><th>Per person</th><th>All {groupSize}</th></tr></thead>
+              <tbody>
+                {weatherDays.map((d, i) => dayWater[i] && (
+                  <tr key={d.day}>
+                    <td>{d.start.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'short' })}</td>
+                    <td>{dayWater[i].perPerson.toFixed(1)} L</td>
+                    <td>{(dayWater[i].perPerson * groupSize).toFixed(1)} L</td>
+                  </tr>
+                ))}
+                <tr className="font-semibold"><td>Total</td><td>{water.perPerson.toFixed(1)} L</td><td>{water.group.toFixed(1)} L</td></tr>
+              </tbody>
+            </table>
+            <div>
+              <p className="font-semibold">Water points along the trail</p>
+              {waterPoints.status !== 'ok' ? <p className="text-slate-500">Not loaded.</p> : shownWaterPoints.length === 0 ? <p className="text-slate-500">None within the filters.</p> : (
+                <ul>
+                  {shownWaterPoints.slice(0, 25).map((wp) => (
+                    <li key={wp.id}>km {wp.atKm.toFixed(1)}: {wp.type}{wp.name && ` (${wp.name})`}, {Math.round(wp.offTrailM)} m off trail{wp.drinkable === false && ', not drinkable'}</li>
+                  ))}
+                  {shownWaterPoints.length > 25 && <li>… and {shownWaterPoints.length - 25} more</li>}
+                </ul>
+              )}
+            </div>
+          </div>
+        </section>
+
+        {reportSections.length > 0 && (
+          <section className="report-section mt-4">
+            <h2 className="report-h2">Key climbs and descents</h2>
+            <table className="report-table report-grid">
+              <thead><tr><th></th><th>km</th><th>Length</th><th>Height</th><th>Average</th><th>Max</th></tr></thead>
+              <tbody>
+                {reportSections.map((x) => (
+                  <tr key={x.id}>
+                    <td><strong style={{ color: SECTION_COLOR[x.kind] }}>{x.id}</strong></td>
+                    <td>{x.fromKm.toFixed(1)}–{x.toKm.toFixed(1)}</td>
+                    <td>{x.lengthKm.toFixed(1)} km</td>
+                    <td>{x.kind === 'climb' ? '+' : '−'}{Math.round(Math.abs(x.heightM))} m</td>
+                    <td>{Math.abs(x.avgSlope).toFixed(0)} %</td>
+                    <td>{Math.abs(x.maxSlope).toFixed(0)} %</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
+        )}
+
+        {recorded && (
+          <section className="report-section mt-4">
+            <h2 className="report-h2">Planned vs actual (recorded file)</h2>
+            <table className="report-table report-grid">
+              <thead><tr><th></th><th>Planned</th><th>Actual</th></tr></thead>
+              <tbody>
+                <tr><td>Moving speed</td><td>{timing.packSpeed.toFixed(1)} km/h</td><td>{recorded.movingKmh ? `${recorded.movingKmh.toFixed(1)} km/h` : '–'}</td></tr>
+                <tr><td>Moving time</td><td>{formatDuration(timing.movingMinutes)}</td><td>{formatDuration(recorded.movingMinutes)}</td></tr>
+                <tr><td>Break time</td><td>{formatDuration(timing.breakMinutes)}</td><td>{formatDuration(recorded.breakMinutes)}</td></tr>
+                <tr><td>Total time</td><td>{formatDuration(timing.minutes)}</td><td>{formatDuration(recorded.minutes)}</td></tr>
+              </tbody>
+            </table>
+          </section>
+        )}
+
+        <section className="report-section mt-4">
+          <h2 className="report-h2">Settings used</h2>
+          <table className="report-table">
+            <tbody>
+              <tr><td>Planned start</td><td>{timing.start ? formatDateTime(timing.start) : '–'}</td><td>Plan mode</td><td>{planModeText}</td></tr>
+              <tr><td>Moving speed</td><td>{movingSpeed.toFixed(1)} km/h</td><td>Next days start at</td><td>{morningStart === 'sunrise' ? 'Sunrise' : morningStart}</td></tr>
+              <tr><td>Break minutes per km</td><td>{breakPerKm}</td><td>Stop before sunset</td><td>{stopBeforeSunset} min</td></tr>
+              <tr><td>Break minutes per 100 m ascent</td><td>{breakPer100m}</td><td>Max hours / km per day</td><td>{maxDayHours} h / {maxDayKm} km{planMode === 'daylight' && ' (not used)'}</td></tr>
+              <tr><td>Pack break min per moving hour per kg</td><td>{packBreakRate}</td><td>Number of people</td><td>{groupSize}</td></tr>
+              <tr><td>Pack weight</td><td>{packWeight} kg</td><td>Water per hour per person</td><td>{litresPerHour.toFixed(2)} L/h</td></tr>
+              <tr><td>Body weight</td><td>{bodyWeight} kg</td><td>Extra water per 100 m ascent</td><td>{ascentMl} ml</td></tr>
+              <tr><td>Hide springs</td><td>{hideSprings ? 'Yes' : 'No'}</td><td>Overnight water per person</td><td>{overnightLitres} L per night</td></tr>
+            </tbody>
+          </table>
+        </section>
+
+        <footer className="mt-6 pt-2 border-t text-[10px] text-slate-500">
+          Made with GPX Hike Planner. Times, water and weather are estimates; check conditions and water sources locally before you go.
+        </footer>
+      </article>
+    </div>
+  );
+
   const steps = [[1, 'File'], [2, 'Plan'], [3, 'Results']];
+  if (showReport && step === 3 && reportView) return reportView;
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800">
       <header className="sticky top-0 z-[1500] bg-white border-b border-slate-200">
