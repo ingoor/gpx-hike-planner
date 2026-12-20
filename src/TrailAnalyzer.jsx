@@ -5,10 +5,10 @@ import {
   LPH_FALLBACK, LPH_MIN, LPH_MAX, LPH_COOL_TEMP, LPH_HOT_TEMP,
   litresPerHourFromTemp, hikingWater, ascentWater, ASCENT_ML_DEFAULT, ASCENT_ML_MAX, fetchHikeTemperature, fetchWaterPoints,
 } from './water.js';
-import { isFitFile, parseFitRecords } from './fit.js';
+import { isFitFile, parseFitRecords, parseFitTotals } from './fit.js';
 import {
   MOVING_SPEED_DEFAULT, MOVING_SPEED_MIN, MOVING_SPEED_MAX, BREAK_MIN_PER_KM_DEFAULT, BREAK_MIN_PER_100M_DEFAULT,
-  BREAK_INPUT_MAX, RECORDED_MOVING_KMH, estimateTiming, recordedTiming,
+  BREAK_INPUT_MAX, RECORDED_MOVING_KMH, estimateTiming, recordedTiming, recordedSpeedByGrade,
 } from './timing.js';
 import {
   BODY_WEIGHT_DEFAULT_KG, BODY_WEIGHT_MIN, BODY_WEIGHT_MAX, PACK_WEIGHT_MAX, packTimeFactor,
@@ -182,7 +182,10 @@ export function analyzeFit(buffer) {
     if (r.elevation !== null) last = r.elevation;
     return { lat: r.lat, lon: r.lon, elevation: last, time: r.time };
   });
-  return analyzePointGroups([points]);
+  const result = analyzePointGroups([points]);
+  // Ascent and descent as the watch recorded them, for the actual vs. planned comparison (#22)
+  if (result) result.stats.watchTotals = parseFitTotals(buffer);
+  return result;
 }
 
 // Groups of { lat, lon, elevation } in file order -> analysis. A gap between groups adds nothing.
@@ -200,7 +203,7 @@ export function analyzePointGroups(inputGroups) {
   let minElevation = Infinity;
 
   groups.forEach((nodes, segment) => {
-    nodes.forEach(({ lat, lon, elevation }, k) => {
+    nodes.forEach(({ lat, lon, elevation, time }, k) => {
       maxElevation = Math.max(maxElevation, elevation);
       minElevation = Math.min(minElevation, elevation);
       // The gap between two segments adds no distance, ascent or descent
@@ -211,7 +214,7 @@ export function analyzePointGroups(inputGroups) {
         if (diff > 0) totalAscent += diff;
         else totalDescent -= diff;
       }
-      points.push({ index: points.length, segment, lat, lon, elevation, distance: totalDistance });
+      points.push({ index: points.length, segment, lat, lon, elevation, distance: totalDistance, time: time ?? null });
     });
   });
 
@@ -247,6 +250,7 @@ export function analyzePointGroups(inputGroups) {
     stats: {
       totalDistance, totalAscent, totalDescent, maxElevation, minElevation, elevationRange,
       maxAscentSlope, maxDescentSlope, averageSlope, difficulty, recorded,
+      gradeSpeeds: recorded ? recordedSpeedByGrade(points, slopes) : null,
     },
   };
 }
@@ -344,6 +348,98 @@ function MapHover({ points, onHover }) {
 }
 
 // ---------- Component ----------
+
+// ---------- Recorded file: actual vs. planned (#22) ----------
+function Delta({ planned, actual, unit, digits = 0, time = false }) {
+  if (planned === null || actual === null || planned === undefined || actual === undefined) return <td className="text-right">–</td>;
+  const diff = actual - planned;
+  const pct = planned !== 0 ? Math.round((diff / planned) * 100) : null;
+  const sign = diff > 0 ? '+' : diff < 0 ? '−' : '±';
+  const abs = Math.abs(diff);
+  const text = time ? formatDuration(Math.round(abs)) : `${abs.toFixed(digits)} ${unit}`;
+  return <td className="text-right">{sign}{text}{pct !== null && ` (${sign}${Math.abs(pct)} %)`}</td>;
+}
+
+function ActualVsPlanned({ s, timing, recorded, onUseSpeed }) {
+  const watch = s.watchTotals;
+  const actualAscent = watch?.ascent ?? s.totalAscent;
+  const actualDescent = watch?.descent ?? s.totalDescent;
+  const rows = [
+    ['Moving speed', `${timing.packSpeed.toFixed(1)} km/h`, recorded.movingKmh ? `${recorded.movingKmh.toFixed(1)} km/h` : '–',
+      <Delta key="d" planned={timing.packSpeed} actual={recorded.movingKmh} unit="km/h" digits={1} />],
+    ['Moving time', formatDuration(timing.movingMinutes), formatDuration(recorded.movingMinutes),
+      <Delta key="d" planned={timing.movingMinutes} actual={recorded.movingMinutes} time />],
+    ['Break time', formatDuration(timing.breakMinutes), formatDuration(recorded.breakMinutes),
+      <Delta key="d" planned={timing.breakMinutes} actual={recorded.breakMinutes} time />],
+    ['Total time', formatDuration(timing.minutes), formatDuration(recorded.minutes),
+      <Delta key="d" planned={timing.minutes} actual={recorded.minutes} time />],
+    ['Ascent', `${Math.round(s.totalAscent)} m`, `${Math.round(actualAscent)} m`,
+      <Delta key="d" planned={s.totalAscent} actual={actualAscent} unit="m" />],
+    ['Descent', `${Math.round(s.totalDescent)} m`, `${Math.round(actualDescent)} m`,
+      <Delta key="d" planned={s.totalDescent} actual={actualDescent} unit="m" />],
+  ];
+  return (
+    <div className="mt-3 pt-3 border-t">
+      <h3 className="font-semibold text-blue-800">Recorded in This File: Actual vs. Planned</h3>
+      <table className="w-full text-sm mt-1">
+        <thead>
+          <tr className="text-left">
+            <th className="font-semibold"></th>
+            <th className="font-semibold text-right">Planned</th>
+            <th className="font-semibold text-right">Actual</th>
+            <th className="font-semibold text-right">Difference</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(([label, planned, actual, delta]) => (
+            <tr key={label} className="border-t">
+              <td>{label}</td>
+              <td className="text-right">{planned}</td>
+              <td className="text-right">{actual}</td>
+              {delta}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {s.gradeSpeeds && (
+        <table className="w-full text-sm mt-3">
+          <thead>
+            <tr className="text-left">
+              <th className="font-semibold">Moving speed by grade</th>
+              <th className="font-semibold text-right">Distance</th>
+              <th className="font-semibold text-right">Actual</th>
+              <th className="font-semibold text-right">vs. planned</th>
+            </tr>
+          </thead>
+          <tbody>
+            {s.gradeSpeeds.map((g) => (
+              <tr key={g.label} className="border-t">
+                <td>{g.label}</td>
+                <td className="text-right">{g.km.toFixed(1)} km</td>
+                <td className="text-right">{g.kmh === null ? '–' : `${g.kmh.toFixed(1)} km/h`}</td>
+                {g.kmh === null ? <td className="text-right">–</td> : <Delta planned={timing.packSpeed} actual={g.kmh} unit="km/h" digits={1} />}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {recorded.movingKmh && Math.abs(recorded.movingKmh - timing.packSpeed) >= 0.05 && (
+        <button
+          type="button"
+          className="mt-2 px-3 py-1 rounded bg-blue-600 text-white text-sm"
+          onClick={() => onUseSpeed(recorded.movingKmh)}
+        >
+          Use {recorded.movingKmh.toFixed(1)} km/h as my moving speed
+        </button>
+      )}
+      <p className="text-xs text-gray-500 mt-1">
+        Planned = this app's estimate for the same track. Moving = walking at {RECORDED_MOVING_KMH} km/h or more; pauses over 10 minutes and nights are left out.
+        Actual ascent and descent: {watch ? 'as the watch recorded them (FIT session totals)' : 'from the recorded elevation (the file has no watch totals), so they match the plan'}.
+        Grades are measured over at least {SLOPE_WINDOW_M} m. The button sets the speed field; with a pack, the pack slowdown still applies on top.
+      </p>
+    </div>
+  );
+}
 
 // ---------- Key climbs and descents (#21) ----------
 function KeySections({ sections, selected, onSelect }) {
@@ -744,6 +840,7 @@ export default function TrailAnalyzer() {
     movingMinutes: hoursToMinutes(s.recorded.movingHours),
     breakMinutes: hoursToMinutes(s.recorded.totalHours) - hoursToMinutes(s.recorded.movingHours),
     minutes: hoursToMinutes(s.recorded.totalHours),
+    movingKmh: s.recorded.movingHours > 0 ? s.recorded.movingKm / s.recorded.movingHours : null,
   } : null;
 
   // Temperature over the hiking hours at the trail start. Waits briefly so dragging the speed slider
@@ -1533,17 +1630,12 @@ export default function TrailAnalyzer() {
                 <li><strong>Total Time:</strong> {formatDuration(timing.minutes)}</li>
               </ul>
               {recorded && (
-                <div className="mt-3 pt-3 border-t">
-                  <h3 className="font-semibold text-blue-800">Recorded in This File</h3>
-                  <ul className="list-disc pl-5 space-y-1">
-                    <li><strong>Moving Time:</strong> {formatDuration(recorded.movingMinutes)}</li>
-                    <li><strong>Break Time:</strong> {formatDuration(recorded.breakMinutes)}</li>
-                    <li><strong>Total Time:</strong> {formatDuration(recorded.minutes)}</li>
-                  </ul>
-                  <p className="text-xs text-gray-500 mt-1">
-                    Moving = walking at {RECORDED_MOVING_KMH} km/h or more. Pauses over 10 minutes and nights are left out.
-                  </p>
-                </div>
+                <ActualVsPlanned
+                  s={s}
+                  timing={timing}
+                  recorded={recorded}
+                  onUseSpeed={(kmh) => setMovingSpeed(Math.min(MOVING_SPEED_MAX, Math.max(MOVING_SPEED_MIN, Math.round(kmh * 10) / 10)))}
+                />
               )}
             </div>
 
