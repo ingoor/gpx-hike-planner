@@ -39,7 +39,7 @@ export function describeCode(code) {
 // Split the hike into `days` parts of equal hiking time. Each day starts at the same clock time as day 1.
 // points: [{ lat, lon, elevation, distance (km, cumulative) }]; totalHours: the app's total time.
 // timeAt(distanceKm, ascentM) gives the planned hours up to a point (same model as the total).
-// Returns [{ day, start, hours, fromKm, toKm, lat, lon, elevation, maxElevation }],
+// Returns [{ day, start, hours, fromKm, toKm, lat, lon, elevation, maxElevation, endLat, endLon }],
 // where lat/lon/elevation are at the middle (in time) of that day's stage.
 export function splitDays(points, totalHours, days, start, timeAt) {
   if (!points?.length || !start || !(totalHours >= 0) || !(days >= 1)) return [];
@@ -74,6 +74,8 @@ export function splitDays(points, totalHours, days, start, timeAt) {
       lon: mid.lon,
       elevation: mid.elevation,
       maxElevation,
+      endLat: points[b].lat,
+      endLon: points[b].lon,
     };
   });
 }

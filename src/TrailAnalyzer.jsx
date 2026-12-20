@@ -14,6 +14,7 @@ import {
   BODY_WEIGHT_DEFAULT_KG, BODY_WEIGHT_MIN, BODY_WEIGHT_MAX, PACK_WEIGHT_MAX, packTimeFactor,
   PACK_BREAK_MIN_PER_KG_HOUR_DEFAULT, PACK_BREAK_INPUT_MAX, packBreakHours,
 } from './pack.js';
+import { daylightCheck } from './daylight.js';
 import { splitDays, fetchDayWeather, summarizeDay, describeCode } from './weather.js';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceDot, ComposedChart, Bar, Legend } from 'recharts';
 
@@ -341,6 +342,52 @@ function MapHover({ points, onHover }) {
 
 // ---------- Component ----------
 
+// ---------- Daylight at the finish (#19) ----------
+const DAYLIGHT_STYLE = {
+  green: 'bg-green-100 text-green-800',
+  amber: 'bg-amber-100 text-amber-800',
+  red: 'bg-red-100 text-red-800',
+  none: 'bg-gray-100 text-gray-700',
+};
+const clock = (d) => d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+
+function DaylightLine({ d, multi }) {
+  const prefix = multi ? `Day ${d.day}: ` : '';
+  if (d.level === 'none') {
+    return <li className={`px-2 py-1 rounded ${DAYLIGHT_STYLE.none}`}>{prefix}No sunset on this day (polar day or night).</li>;
+  }
+  const marginMin = Math.round(d.marginH * 60);
+  const margin = marginMin >= 0
+    ? `${formatDuration(marginMin)} before sunset`
+    : `${formatDuration(-marginMin)} after sunset`;
+  return (
+    <li className={`px-2 py-1 rounded ${DAYLIGHT_STYLE[d.level]}`}>
+      {prefix}Finish {clock(d.finish)}, sunset {clock(d.sunset)}{d.dusk && `, dark ${clock(d.dusk)}`}: <strong>{margin}</strong>
+      {d.level === 'red' && ' (after dark, take a headlamp)'}
+      <br />
+      <span className="text-xs">
+        Latest start to finish by sunset: {clock(d.latestStart)}
+        {d.sunrise && `. Sunrise ${clock(d.sunrise)}`}
+        {d.startsInDark && ' (you start before sunrise)'}
+      </span>
+    </li>
+  );
+}
+
+function DaylightList({ items }) {
+  return (
+    <li className="mt-1">
+      <strong>Daylight:</strong>
+      <ul className="mt-1 space-y-1 text-sm">
+        {items.map((d) => <DaylightLine key={d.day} d={d} multi={items.length > 1} />)}
+      </ul>
+      <p className="text-xs text-gray-500 mt-1">
+        Green: 1 h or more before sunset. Amber: less than 1 h, or after sunset before dark (end of civil twilight). Red: after dark.
+      </p>
+    </li>
+  );
+}
+
 // ---------- Weather forecast per hiking day (#17) ----------
 const SOURCE_NOTE = {
   forecast: 'Forecast',
@@ -588,6 +635,11 @@ export default function TrailAnalyzer() {
     }).totalHours;
     return splitDays(analysis.points, timing.hours, days, timing.start, timeAt);
   }, [analysis, timing, days, breakPerKm, breakPer100m]);
+  // Daylight at each day's finish (#19), computed locally from the sun's position at the day's end point
+  const daylight = useMemo(() => weatherDays.map((d) => {
+    const finish = computeFinish(d.start, d.hours);
+    return { day: d.day, start: d.start, finish, ...daylightCheck(d.start, finish, d.hours, d.endLat, d.endLon) };
+  }), [weatherDays]);
   const [dayWeather, setDayWeather] = useState({ status: 'idle', days: [] });
   useEffect(() => {
     const controller = new AbortController();
@@ -879,6 +931,7 @@ export default function TrailAnalyzer() {
                   <li><strong>Total Time:</strong> {formatDuration(timing.minutes)}</li>
                   <li className="pt-2 border-t mt-2"><strong>Start:</strong> {timing.start ? formatDateTime(timing.start) : 'Not set'}</li>
                   <li><strong>Estimated Finish:</strong> {timing.finish ? formatDateTime(timing.finish) : 'Not set'}</li>
+                  {daylight.length > 0 && <DaylightList items={daylight} />}
                 </ul>
               </div>
 
