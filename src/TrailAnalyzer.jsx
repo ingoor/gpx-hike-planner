@@ -14,9 +14,12 @@ import {
   BODY_WEIGHT_DEFAULT_KG, BODY_WEIGHT_MIN, BODY_WEIGHT_MAX, PACK_WEIGHT_MAX, PACK_WEIGHT_DEFAULT_KG, packTimeFactor,
   PACK_BREAK_MIN_PER_KG_HOUR_DEFAULT, PACK_BREAK_INPUT_MAX, packBreakHours,
 } from './pack.js';
-import { daylightCheck, planDaylightDays, STOP_BEFORE_SUNSET_MIN_DEFAULT, MORNING_START_DEFAULT } from './daylight.js';
+import {
+  daylightCheck, planDaylightDays, STOP_BEFORE_SUNSET_MIN_DEFAULT, MORNING_START_DEFAULT,
+  MAX_DAY_HOURS_DEFAULT, MAX_DAY_HOURS_MIN, MAX_DAY_HOURS_MAX, MAX_DAY_KM_DEFAULT, MAX_DAY_KM_MIN, MAX_DAY_KM_MAX,
+} from './daylight.js';
 import { findKeySections } from './climbs.js';
-import { splitDays, fetchDayWeather, summarizeDay, describeCode } from './weather.js';
+import { fetchDayWeather, summarizeDay, describeCode } from './weather.js';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceDot, ReferenceArea, ComposedChart, Bar, Legend } from 'recharts';
 
 // ---------- Constants ----------
@@ -300,6 +303,7 @@ const WATER_POINT_MAX_M = 2000; // water points farther than this from the trail
 // Off-trail filter choices (m) and the default (#25)
 const WATER_POINT_FILTER_M = [100, 250, 500, 1000, 2000];
 const WATER_POINT_FILTER_DEFAULT_M = 500;
+const SPRING = 'Spring'; // water point type hidden by the "Hide springs" setting (#29)
 
 // For each water point: distance along the trail (km) of the nearest trail point and how far off the trail it is (m).
 // Points more than maxM from the trail are dropped. Sorted by distance along the trail.
@@ -319,8 +323,6 @@ const WATER_POINT_COLOR = { true: '#0284c7', false: '#9ca3af', null: '#38bdf8' }
 
 const GROUP_MIN = 1;
 const GROUP_MAX = 30;
-const DAYS_MIN = 1;
-const DAYS_MAX = 30;
 const NO_PLAN = { legs: [], startMoved: false, tooLong: false };
 const NO_DAY_ENDS = [];
 
@@ -560,7 +562,7 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
         </table>
       </div>
       <p className="text-xs text-gray-500 mt-2">
-        Type where a day ends (km) and press Enter; the days after it are planned again from there. Days you leave alone follow the plan (daylight, or equal hiking time). Water per person: hiking + ascent + the night after that day.
+        Type where a day ends (km) and press Enter; the days after it are planned again from there. Days you leave alone follow the plan (daylight, and the max hours or km per day). Water per person: hiking + ascent + the night after that day.
         Click a day to highlight it on the map and the elevation profile; dots on the map mark the end of each day.
       </p>
     </div>
@@ -688,7 +690,7 @@ function WeatherSection({ state }) {
       )}
       <p className="text-xs text-gray-500 mt-2">
         From Open-Meteo. Forecast up to 15 days ahead; later dates show the 5-year average for those dates.
-        Multi-day hikes use the same days as the daylight plan (or equal hiking time per day when you type the number of days).
+        Multi-day hikes use the same days as the day plan.
       </p>
     </div>
   );
@@ -721,12 +723,14 @@ export default function TrailAnalyzer() {
   // Litres per hour per person typed by the user; null = use the value from the temperature
   const [lphOverride, setLphOverride] = useState(null);
   const [groupSize, setGroupSize] = useState(1);
-  const [days, setDays] = useState(1);
-  // Plan days by daylight: hike until a buffer before sunset, go on next morning; days follow from it
-  // Plan mode (#28): 'daylight' (default) or 'days' (typed number of days, equal hiking time).
-  // Planning by max hours or max km per day follows in #29.
+  // Plan mode (#28, #29): 'daylight' (hike until a buffer before sunset, go on next morning; the default),
+  // 'hours' (also stop at a max hiking time per day) or 'km' (also stop at a max distance per day).
+  // Daylight always limits the day; the number of days follows from the plan.
   const [planMode, setPlanMode] = useState('daylight');
-  const planByDaylight = planMode === 'daylight';
+  const [maxDayHours, setMaxDayHours] = useState(MAX_DAY_HOURS_DEFAULT);
+  const [maxDayKm, setMaxDayKm] = useState(MAX_DAY_KM_DEFAULT);
+  // Springs are often dry or not drinkable; hidden from the water points by default (#29)
+  const [hideSprings, setHideSprings] = useState(true);
   const [morningStart, setMorningStart] = useState(MORNING_START_DEFAULT);
   const [stopBeforeSunset, setStopBeforeSunset] = useState(STOP_BEFORE_SUNSET_MIN_DEFAULT);
   // Multi-day legs (#20): where each day ends (km, null = equal hiking time) and the selected day
@@ -873,26 +877,30 @@ export default function TrailAnalyzer() {
   }, [firstPoint, startDateTime, weatherHours]);
 
   // Day ends the user typed (#20, km; null = automatic) and the selected day. Both are kept with the file
-  // and the day mode they belong to, so a new file or a new number of typed days starts again.
-  const splitKey = analysis ? `${planByDaylight ? 'daylight' : days}|${analysis.points.length}|${s?.totalDistance}` : null;
+  // and the plan mode they belong to, so a new file or a new plan mode or limit starts again.
+  const planLimit = planMode === 'hours' ? maxDayHours : planMode === 'km' ? maxDayKm : '';
+  const splitKey = analysis ? `${planMode}${planLimit}|${analysis.points.length}|${s?.totalDistance}` : null;
   const dayEnds = dayEndsState.for === splitKey ? dayEndsState.ends : NO_DAY_ENDS;
   const selectedDay = selectedDayState.for === splitKey ? selectedDayState.day : null;
   const setSelectedDay = (day) => setSelectedDayState({ for: splitKey, day });
-  // Hiking days (#17, #19, #20): by daylight (each day ends before sunset, next days start in the morning),
-  // or the typed number of days with equal hiking time. A typed end km overrides where that day ends.
+  // Hiking days (#17, #19, #20, #29): each day ends before sunset (and at the max hours or km per day in
+  // those modes), next days start in the morning. A typed end km overrides where that day ends.
   const dayPlan = useMemo(() => {
     if (!timing?.start) return NO_PLAN;
     const timeAt = (km, ascentM) => estimateTiming(km, ascentM, {
       movingSpeed: timing.packSpeed, breakMinPerKm: breakPerKm, breakMinPer100m: breakPer100m,
     }).totalHours;
-    if (planByDaylight) {
-      return planDaylightDays(analysis.points, timing.hours, timing.start, timeAt, { stopBeforeSunsetMin: stopBeforeSunset, morning: morningStart, endsKm: dayEnds });
-    }
-    return { legs: splitDays(analysis.points, timing.hours, days, timing.start, timeAt, dayEnds), startMoved: false, tooLong: false };
-  }, [analysis, timing, days, breakPerKm, breakPer100m, planByDaylight, stopBeforeSunset, morningStart, dayEnds]);
+    return planDaylightDays(analysis.points, timing.hours, timing.start, timeAt, {
+      stopBeforeSunsetMin: stopBeforeSunset,
+      morning: morningStart,
+      endsKm: dayEnds,
+      maxHours: planMode === 'hours' ? maxDayHours : null,
+      maxKm: planMode === 'km' ? maxDayKm : null,
+    });
+  }, [analysis, timing, breakPerKm, breakPer100m, planMode, maxDayHours, maxDayKm, stopBeforeSunset, morningStart, dayEnds]);
   const weatherDays = dayPlan.legs;
-  // Number of days in use: from the daylight plan, or as typed
-  const effectiveDays = planByDaylight ? Math.max(1, weatherDays.length) : days;
+  // Number of days in use, from the plan
+  const effectiveDays = Math.max(1, weatherDays.length);
   const selectedLeg = effectiveDays > 1 && selectedDay ? weatherDays.find((d) => d.day === selectedDay) : null;
 
   // Key climbs and descents (#21); clicking one highlights it on the profile and map
@@ -908,9 +916,9 @@ export default function TrailAnalyzer() {
   // Daylight at each day's finish (#19), computed locally from the sun's position at the day's end point
   const daylight = useMemo(() => weatherDays.map((d) => {
     const finish = computeFinish(d.start, d.hours);
-    const greenH = planByDaylight ? stopBeforeSunset / 60 : undefined;
+    const greenH = stopBeforeSunset / 60;
     return { day: d.day, start: d.start, finish, ...daylightCheck(d.start, finish, d.hours, d.endLat, d.endLon, greenH) };
-  }), [weatherDays, planByDaylight, stopBeforeSunset]);
+  }), [weatherDays, stopBeforeSunset]);
   // Multi-day hikes finish at the end of the last hiking day, not start + total time without nights
   const finishAt = weatherDays.length > 1 ? daylight[daylight.length - 1].finish : timing?.finish ?? null;
   const [dayWeather, setDayWeather] = useState({ status: 'idle', days: [] });
@@ -963,7 +971,9 @@ export default function TrailAnalyzer() {
     };
   }, [analysis]);
 
-  const shownWaterPoints = waterPoints.points.filter((wp) => wp.offTrailM <= wpMaxM && !wpHiddenTypes.includes(wp.type));
+  // Springs follow the "Hide springs" setting (#29); the other types their tick boxes (#25)
+  const isTypeShown = (type) => (type === SPRING ? !hideSprings : !wpHiddenTypes.includes(type));
+  const shownWaterPoints = waterPoints.points.filter((wp) => wp.offTrailM <= wpMaxM && isTypeShown(wp.type));
 
   // Water points are loaded once per trail
   useEffect(() => {
@@ -1037,10 +1047,17 @@ export default function TrailAnalyzer() {
   // ---------- Step 2: main planning parameters ----------
   const planModes = [
     ['daylight', 'By daylight', 'Each day ends before sunset; the next day starts in the morning.'],
-    ['hours', 'By max hiking hours per day', 'Coming next (#29).', true],
-    ['km', 'By max km per day', 'Coming next (#29).', true],
-    ['days', 'Fixed number of days', 'Equal hiking time per day.'],
+    ['hours', 'By max hiking hours per day', 'Each day ends at this hiking time (breaks included), or earlier before sunset.'],
+    ['km', 'By max km per day', 'Each day ends at this distance, or earlier before sunset.'],
   ];
+  const maxHoursInput = (props) => (
+    <NumberField id="maxHours" label="Max hiking hours per day" min={MAX_DAY_HOURS_MIN} max={MAX_DAY_HOURS_MAX} step={0.5}
+      value={maxDayHours} onChange={(v) => setMaxDayHours(clampNumber(v, MAX_DAY_HOURS_MIN, MAX_DAY_HOURS_MAX))} {...props} />
+  );
+  const maxKmInput = (props) => (
+    <NumberField id="maxKm" label="Max km per day" min={MAX_DAY_KM_MIN} max={MAX_DAY_KM_MAX} step={0.5}
+      value={maxDayKm} onChange={(v) => setMaxDayKm(clampNumber(v, MAX_DAY_KM_MIN, MAX_DAY_KM_MAX))} {...props} />
+  );
   const stepPlan = s && (
     <section className="max-w-xl mx-auto">
       <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 sm:p-6">
@@ -1064,32 +1081,18 @@ export default function TrailAnalyzer() {
         <fieldset className="mt-6">
           <legend className="font-semibold mb-2">Multi-day hiking plan</legend>
           <div className="grid gap-2">
-            {planModes.map(([id, label, hint, disabled]) => (
-              <label
-                key={id}
-                className={`flex items-start gap-3 rounded-xl border p-3 ${disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'} ${planMode === id ? 'border-emerald-500 bg-emerald-50' : 'border-slate-200'}`}
-              >
-                <input type="radio" name="planMode" className="mt-1 accent-emerald-600" checked={planMode === id} disabled={disabled} onChange={() => setPlanMode(id)} />
-                <span>
-                  <span className="font-medium">{label}</span>
-                  <span className="block text-sm text-slate-500">{hint}</span>
-                  {id === 'days' && planMode === 'days' && (
-                    <span className="flex items-center gap-2 mt-2 text-sm">
-                      <input
-                        type="number"
-                        aria-label="Number of days"
-                        min={DAYS_MIN}
-                        max={DAYS_MAX}
-                        step="1"
-                        className={INPUT + ' w-24'}
-                        value={days}
-                        onChange={(e) => setDays(clampInt(e.target.value, DAYS_MIN, DAYS_MAX))}
-                      />
-                      days
-                    </span>
-                  )}
-                </span>
-              </label>
+            {planModes.map(([id, label, hint]) => (
+              <div key={id} className={`rounded-xl border p-3 ${planMode === id ? 'border-emerald-500 bg-emerald-50' : 'border-slate-200'}`}>
+                <label className="flex items-start gap-3 cursor-pointer">
+                  <input type="radio" name="planMode" className="mt-1 accent-emerald-600" checked={planMode === id} onChange={() => setPlanMode(id)} />
+                  <span>
+                    <span className="font-medium">{label}</span>
+                    <span className="block text-sm text-slate-500">{hint}</span>
+                  </span>
+                </label>
+                {id === planMode && id === 'hours' && <div className="mt-2 ml-7 max-w-48">{maxHoursInput({ id: 'maxHoursPlan' })}</div>}
+                {id === planMode && id === 'km' && <div className="mt-2 ml-7 max-w-48">{maxKmInput({ id: 'maxKmPlan' })}</div>}
+              </div>
             ))}
           </div>
         </fieldset>
@@ -1166,12 +1169,12 @@ export default function TrailAnalyzer() {
               {morningStart !== 'sunrise' && (
                 <input type="time" id="morningStart" className={INPUT} value={morningStart} onChange={(e) => setMorningStart(e.target.value || MORNING_START_DEFAULT)} />
               )}
-              <p className={HINT}>Default {MORNING_START_DEFAULT}, or Sunrise. Day 1 starts at the planned start. Used when planning by daylight.</p>
+              <p className={HINT}>Default {MORNING_START_DEFAULT}, or Sunrise. Day 1 starts at the planned start.</p>
             </div>
-            <NumberField id="stopBeforeSunset" label="Stop hiking before sunset (minutes)" hint={`Default ${STOP_BEFORE_SUNSET_MIN_DEFAULT}. Used when planning by daylight.`} min={0} max={180} step={5}
+            <NumberField id="stopBeforeSunset" label="Stop hiking before sunset (minutes)" hint={`Default ${STOP_BEFORE_SUNSET_MIN_DEFAULT}. Every day ends at least this long before sunset.`} min={0} max={180} step={5}
               value={stopBeforeSunset} onChange={(v) => setStopBeforeSunset(clampInt(v, 0, 180))} />
-            <NumberField id="maxHours" label="Max hiking hours per day" hint="Coming next (#29)" disabled value="" onChange={() => {}} />
-            <NumberField id="maxKm" label="Max km per day" hint="Coming next (#29)" disabled value="" onChange={() => {}} />
+            {maxHoursInput({ hint: `Default ${MAX_DAY_HOURS_DEFAULT}. Used when planning by max hours; daylight still ends the day if it comes first.` })}
+            {maxKmInput({ hint: `Default ${MAX_DAY_KM_DEFAULT}. Used when planning by max km; daylight still ends the day if it comes first.` })}
           </ParamGroup>
 
           <ParamGroup title="Weight">
@@ -1200,8 +1203,9 @@ export default function TrailAnalyzer() {
             </div>
             <NumberField id="ascentMl" label="Extra water per 100 m ascent (ml)" hint="Per person. Descent adds none. 0 switches it off." min={0} max={ASCENT_ML_MAX} step={10}
               value={ascentMl} onChange={(v) => { const n = parseFloat(v); setAscentMl(Number.isFinite(n) ? Math.min(ASCENT_ML_MAX, Math.max(0, n)) : 0); }} />
-            <label className="flex items-center gap-2 text-sm opacity-50 sm:col-span-2">
-              <input type="checkbox" disabled defaultChecked /> Hide springs from water points along the trail (coming next, #29)
+            <label className="flex items-center gap-2 text-sm sm:col-span-2">
+              <input type="checkbox" className="accent-emerald-600" checked={hideSprings} onChange={(e) => setHideSprings(e.target.checked)} />
+              Hide springs from the water points along the trail (default on)
             </label>
           </ParamGroup>
         </div>
@@ -1253,7 +1257,7 @@ export default function TrailAnalyzer() {
       {daylight.length > 0 && (
         <Card title="Daylight" className="md:col-span-2">
           <ul className="list-none">
-            <DaylightList items={daylight} greenMin={planByDaylight ? stopBeforeSunset : 60} />
+            <DaylightList items={daylight} greenMin={stopBeforeSunset} />
           </ul>
         </Card>
       )}
@@ -1531,8 +1535,11 @@ export default function TrailAnalyzer() {
                     <label key={label} className="flex items-center gap-1">
                       <input
                         type="checkbox"
-                        checked={!wpHiddenTypes.includes(label)}
-                        onChange={(e) => setWpHiddenTypes((cur) => (e.target.checked ? cur.filter((t) => t !== label) : [...cur, label]))}
+                        checked={isTypeShown(label)}
+                        onChange={(e) => {
+                          if (label === SPRING) setHideSprings(!e.target.checked);
+                          else setWpHiddenTypes((cur) => (e.target.checked ? cur.filter((t) => t !== label) : [...cur, label]));
+                        }}
                       />
                       {label} ({waterPoints.points.filter((wp) => wp.type === label).length})
                     </label>

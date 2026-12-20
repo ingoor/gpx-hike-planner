@@ -79,14 +79,23 @@ export function daylightCheck(start, finish, hours, lat, lon, greenH = MARGIN_GR
 export const STOP_BEFORE_SUNSET_MIN_DEFAULT = 30;
 export const MORNING_START_DEFAULT = '08:00'; // or 'sunrise'
 export const MAX_PLAN_DAYS = 30;
+// Plan by max hiking hours or max km per day (#29): defaults and input ranges
+export const MAX_DAY_HOURS_DEFAULT = 8;
+export const MAX_DAY_HOURS_MIN = 1;
+export const MAX_DAY_HOURS_MAX = 16;
+export const MAX_DAY_KM_DEFAULT = 20;
+export const MAX_DAY_KM_MIN = 1;
+export const MAX_DAY_KM_MAX = 100;
 const MIN_DAY_HOURS = 0.25;
 const FINISH_SLACK_H = 1 / 6; // up to 10 minutes past the stop time to finish the trail // a first day shorter than this is skipped: hiking starts the next morning
 
 // Plan hiking days by daylight: hike from the start until `stopBeforeSunsetMin` before sunset, then go on
 // each next morning at `morning` ('sunrise' at that day's start point, or a fixed "HH:MM"), until the trail is done.
 // endsKm (optional): typed end km per day (null = by daylight).
+// maxHours / maxKm (optional, #29): also stop once the day reaches this much hiking time (breaks included) or distance.
+// Daylight always wins: a day never goes past the stop time before sunset.
 // Returns { legs (same shape as splitDays), startMoved (day 1 had no time left), tooLong (more than MAX_PLAN_DAYS) }.
-export function planDaylightDays(points, totalHours, start, timeAt, { stopBeforeSunsetMin = STOP_BEFORE_SUNSET_MIN_DEFAULT, morning = MORNING_START_DEFAULT, endsKm = [] } = {}) {
+export function planDaylightDays(points, totalHours, start, timeAt, { stopBeforeSunsetMin = STOP_BEFORE_SUNSET_MIN_DEFAULT, morning = MORNING_START_DEFAULT, endsKm = [], maxHours = null, maxKm = null } = {}) {
   if (!points?.length || !start || !(totalHours >= 0)) return { legs: [], startMoved: false, tooLong: false };
   const profile = trailProfile(points, totalHours, timeAt);
   const last = points.length - 1;
@@ -125,8 +134,21 @@ export function planDaylightDays(points, totalHours, start, timeAt, { stopBefore
       if (starts.length === 0) startMoved = true;
       continue;
     }
+    // Today's limit: daylight, and the max hours or max km per day when planning by those
+    let limit = done + available;
+    if (maxHours > 0) limit = Math.min(limit, done + maxHours);
+    if (maxKm > 0) {
+      const fromKm = points[bounds[bounds.length - 1]].distance;
+      const i = points.findIndex((q) => q.distance > fromKm + maxKm + 1e-9);
+      // The last point within maxKm (at least one point further, so every day moves on)
+      const kmEnd = i < 0 ? last : Math.max(bounds[bounds.length - 1] + 1, i - 1);
+      limit = Math.min(limit, profile.t[kmEnd]);
+    }
     // Less than FINISH_SLACK_H left after today: walk on and finish today instead of a tiny extra day
-    const target = totalHours - (done + available) < FINISH_SLACK_H ? totalHours : done + available;
+    // (with a max per day only while daylight still allows it)
+    const finishToday = totalHours - limit < FINISH_SLACK_H
+      && (!(maxHours > 0 || maxKm > 0) || totalHours <= done + available + 1e-9);
+    const target = finishToday ? totalHours : limit;
     const end = target >= totalHours - 1e-6 ? last : Math.max(bounds[bounds.length - 1], profile.indexAtHours(target));
     starts.push(dayStart);
     bounds.push(end);
