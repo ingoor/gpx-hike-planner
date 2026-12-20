@@ -9,6 +9,7 @@ import {
 import { isFitFile, parseFitRecords, parseFitTotals } from './fit.js';
 import { listPlans, savePlan, deletePlan, planId } from './savedPlans.js';
 import { fetchCountries } from './countries.js';
+import { fetchResupply, RESUPPLY_GROUPS, RESUPPLY_COLOR, RESUPPLY_MAX_M, PLACE_MAX_M } from './resupply.js';
 import { buildPlanGpx, downloadText } from './gpxExport.js';
 import { buildPlanFile, readPlanFile, buildPlanLink, readPlanLink, safeFileName, LINK_PREFIX } from './planShare.js';
 import {
@@ -404,6 +405,20 @@ function arrowIcon(angle) {
   return arrowIcons.get(a);
 }
 
+// Diamond marker for resupply points (#57), one cached icon per colour
+const diamondIcons = new Map();
+function diamondIcon(color) {
+  if (!diamondIcons.has(color)) {
+    diamondIcons.set(color, L.divIcon({
+      className: '',
+      html: `<div style="width:11px;height:11px;background:${color};border:2px solid #fff;transform:rotate(45deg);box-shadow:0 0 2px rgba(0,0,0,.5)"></div>`,
+      iconSize: [15, 15],
+      iconAnchor: [7.5, 7.5],
+    }));
+  }
+  return diamondIcons.get(color);
+}
+
 // Zooms the map to what is selected on Elevation & Map (#51): a key climb or descent, else a hiking day.
 // Clearing the selection zooms back out to the whole trail. focus: { key, fromIndex, toIndex } | null
 function FitFocus({ focus, points, bounds }) {
@@ -426,10 +441,11 @@ function FitFocus({ focus, points, bounds }) {
 
 // Tooltip of the elevation profile: distance and elevation, plus any water point within 150 m along the trail (#59)
 const WATER_TOOLTIP_KM = 0.15;
-function ProfileTooltip({ active, payload, waterPoints = [] }) {
+function ProfileTooltip({ active, payload, waterPoints = [], resupply = [] }) {
   const p = active && payload?.[0]?.payload;
   if (!p) return null;
   const near = waterPoints.filter((wp) => Math.abs(wp.atKm - p.distance) <= WATER_TOOLTIP_KM);
+  const shops = resupply.filter((r) => Math.abs(r.atKm - p.distance) <= WATER_TOOLTIP_KM);
   return (
     <div className="bg-white border border-slate-300 rounded shadow-sm px-3 py-2 text-xs max-w-[16rem]">
       <div className="font-medium">Distance: {p.distance.toFixed(2)} km</div>
@@ -442,6 +458,16 @@ function ProfileTooltip({ active, payload, waterPoints = [] }) {
           </div>
           <div>{wp.drinkable === true ? 'Drinking water' : wp.drinkable === false ? 'Not drinking water' : 'Drinkable: unknown'}</div>
           <div>At {wp.atKm.toFixed(1)} km, {Math.round(wp.offTrailM)} m off the trail</div>
+        </div>
+      ))}
+      {shops.map((r) => (
+        <div key={r.id} className="mt-1.5 pt-1.5 border-t">
+          <div className="flex items-center gap-1 font-medium">
+            <span className="inline-block w-2.5 h-2.5 rotate-45" style={{ background: r.color }} />
+            {r.type}{r.name && ` · ${r.name}`}
+          </div>
+          {r.hours && <div>Open: {r.hours}</div>}
+          <div>At {r.atKm.toFixed(1)} km, {Math.round(r.offTrailM)} m off the trail</div>
         </div>
       ))}
     </div>
@@ -728,7 +754,7 @@ function DifficultyBadge({ level }) {
   return <span className={`inline-block px-2 py-0.5 rounded-full text-xs font-medium ${DIFFICULTY_STYLE[level] ?? 'bg-slate-100'}`}>{level === 'Easy to Moderate' ? 'Easy–moderate' : level}</span>;
 }
 
-function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm, onReset, daylight, difficulty = [], heat = [], weatherDays, sections, onOpenSection }) {
+function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm, onReset, daylight, difficulty = [], heat = [], resupply = [], weatherDays, sections, onOpenSection }) {
   const fmtTime = (d) => d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
   const litres = (v) => `${v.toFixed(1)} L`;
   const rows = legs.map((leg, i) => {
@@ -738,7 +764,7 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
     const daySections = sections
       .filter((x) => x.fromKm < leg.toKm && x.toKm > leg.fromKm)
       .sort((a, b) => a.fromKm - b.fromKm);
-    return { leg, i, dl, wx, daySections, water: water[i] };
+    return { leg, i, dl, wx, daySections, water: water[i], shops: resupply[i] ?? null };
   });
   const dateLabel = (d) => d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
   const endKm = (leg, i) => (i < legs.length - 1
@@ -746,6 +772,10 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
     : leg.toKm.toFixed(1));
   const temps = (wx) => (wx ? <>{fmt(wx.maxTemp)}° <span className="text-slate-400">/ {fmt(wx.minTemp)}°</span></> : '–');
   const heatOf = (leg) => heat.find((h) => h.day === leg.day);
+  // Resupply points that day (#57): the count, with their names on hover
+  const resupplyText = (pts) => (pts === null ? '–' : (
+    <span title={pts.map((r) => `${r.atKm.toFixed(1)} km ${r.type}${r.name ? ` · ${r.name}` : ''}`).join('\n')}>{pts.length}</span>
+  ));
   const heatBadge = (leg) => {
     const h = heatOf(leg);
     return h?.level ? <span className="block mt-0.5"><HeatBadge level={h.level} title={`Up to ${Math.round(h.peak)} °C in the sun. See the Weather tab.`} /></span> : null;
@@ -788,10 +818,11 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
               <th className="font-medium">Climbs</th>
               <th className="font-medium">Darkness</th>
               <th className="font-medium text-right">Water</th>
+              <th className="font-medium text-right">Resupply</th>
             </tr>
           </thead>
           <tbody>
-            {rows.map(({ leg, i, dl, wx, daySections, water: wtr }) => (
+            {rows.map(({ leg, i, dl, wx, daySections, water: wtr, shops }) => (
               <tr
                 key={leg.day}
                 className={`border-t cursor-pointer ${selected === leg.day ? 'bg-emerald-50' : 'hover:bg-slate-50'}`}
@@ -808,6 +839,7 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
                 <td><SectionChips items={daySections} onOpen={onOpenSection} /></td>
                 <td><DarknessBadges dl={dl} short /></td>
                 <td className="text-right">{waterText(wtr)}</td>
+                <td className="text-right">{resupplyText(shops)}</td>
               </tr>
             ))}
           </tbody>
@@ -816,7 +848,7 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
 
       {/* Phones: a card per day */}
       <div className="lg:hidden grid sm:grid-cols-2 gap-3">
-        {rows.map(({ leg, i, dl, wx, daySections, water: wtr }) => (
+        {rows.map(({ leg, i, dl, wx, daySections, water: wtr, shops }) => (
           <div
             key={leg.day}
             className={`rounded-xl border p-3 ${selected === leg.day ? 'border-emerald-500 bg-emerald-50' : 'border-slate-200'}`}
@@ -832,6 +864,7 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
               <div><dt className="text-xs text-slate-500">Ascent / descent</dt><dd>{Math.round(leg.ascent)} / {Math.round(leg.descent)} m</dd></div>
               <div><dt className="text-xs text-slate-500">Difficulty</dt><dd><DifficultyBadge level={difficulty[i]} /></dd></div>
               <div><dt className="text-xs text-slate-500">Water per person</dt><dd>{waterText(wtr)}</dd></div>
+              <div><dt className="text-xs text-slate-500">Resupply</dt><dd>{resupplyText(shops)}</dd></div>
               <div><dt className="text-xs text-slate-500">High / low</dt><dd>{temps(wx)}{heatBadge(leg)}</dd></div>
               <div><dt className="text-xs text-slate-500">Rain</dt><dd>{rain(wx)}</dd></div>
               <div><dt className="text-xs text-slate-500">Key climbs</dt><dd><SectionChips items={daySections} onOpen={onOpenSection} /></dd></div>
@@ -1084,6 +1117,11 @@ export default function TrailAnalyzer() {
     setLegendOpen(open);
     try { localStorage.setItem('mapLegendOpen', open ? '1' : '0'); } catch { /* no storage */ }
   };
+  // Resupply points near the trail (#57): like the water points, and kept with the saved plan
+  const [resupply, setResupply] = useState({ status: 'idle', points: [] });
+  const [resupplyTry, setResupplyTry] = useState(0);
+  const [resupplyCache, setResupplyCache] = useState(null);
+  const [rsHiddenGroups, setRsHiddenGroups] = useState([]);
   // Water points as loaded from OpenStreetMap, kept with the saved plan (#59): { fetchedAt, points } | null
   const [waterCache, setWaterCache] = useState(null);
   // Countries the trail passes through (#49): { status: 'idle' | 'loading' | 'ok' | 'error', list: [{ code, name }] }
@@ -1162,13 +1200,15 @@ export default function TrailAnalyzer() {
       // A plan file shared from this app (#58) carries its settings: open it like a saved plan
       if (!restore && !fit) {
         const shared = readPlanFile(text);
-        if (shared) restore = { settings: shared.settings, dayEnds: shared.dayEnds ?? [], water: shared.water ?? null };
+        if (shared) restore = { settings: shared.settings, dayEnds: shared.dayEnds ?? [], water: shared.water ?? null, resupply: shared.resupply ?? null };
       }
       if (!result) setError(fit ? 'No positions found in this FIT file.' : 'No route or track points found in this GPX file.');
       setReversed(Boolean(restore?.settings?.reversed));
       // A saved plan brings its water points, unless they are older than WATER_CACHE_DAYS (#59)
       const cached = restore?.water;
-      setWaterCache(cached?.points && Date.now() - cached.fetchedAt < WATER_CACHE_DAYS * 86400000 ? cached : null);
+      setWaterCache(cached?.points && Date.now() - cached.fetchedAt < WATER_CACHE_DAYS * 86400000 ? { ...cached, restored: true } : null);
+      const rsCached = restore?.resupply;
+      setResupplyCache(rsCached?.points && Date.now() - rsCached.fetchedAt < WATER_CACHE_DAYS * 86400000 ? { ...rsCached, restored: true } : null);
       setReverseDraft(null);
       setAnalysis(result);
       if (result && restore) {
@@ -1188,7 +1228,7 @@ export default function TrailAnalyzer() {
   const planSettings = {
     trailName, startDateTime, planMode, maxDayHours, maxDayKm, movingSpeed, breakPerKm, breakPer100m,
     packWeight, packBreakRate, bodyWeightText, lphOverride, groupSize, hideSprings, morningStart,
-    stopBeforeSunset, overnightLitres, ascentMl, wpHiddenTypes, wpMaxM, reversed,
+    stopBeforeSunset, overnightLitres, ascentMl, wpHiddenTypes, wpMaxM, reversed, rsHiddenGroups,
   };
   const applySettings = (st = {}, ends = [], result = null) => {
     const set = (v, fn) => { if (v !== undefined) fn(v); };
@@ -1198,7 +1238,7 @@ export default function TrailAnalyzer() {
     set(st.packBreakRate, setPackBreakRate); set(st.bodyWeightText, setBodyWeightText); set(st.lphOverride, setLphOverride);
     set(st.groupSize, setGroupSize); set(st.hideSprings, setHideSprings); set(st.morningStart, setMorningStart);
     set(st.stopBeforeSunset, setStopBeforeSunset); set(st.overnightLitres, setOvernightLitres); set(st.ascentMl, setAscentMl);
-    set(st.wpHiddenTypes, setWpHiddenTypes); set(st.wpMaxM, setWpMaxM);
+    set(st.wpHiddenTypes, setWpHiddenTypes); set(st.wpMaxM, setWpMaxM); set(st.rsHiddenGroups, setRsHiddenGroups);
     if (result && ends?.length) {
       const mode = st.planMode ?? 'daylight';
       const limit = mode === 'hours' ? st.maxDayHours : mode === 'km' ? st.maxDayKm : '';
@@ -1351,7 +1391,7 @@ export default function TrailAnalyzer() {
     const index = Number(state?.activeTooltipIndex);
     const km = Number.isInteger(index) && data[index] ? data[index].distance : null;
     if (km === null) return;
-    const near = shownWaterPoints
+    const near = [...shownWaterPoints, ...shownResupply]
       .map((wp) => ({ wp, d: Math.abs(wp.atKm - km) }))
       .filter((x) => x.d <= 0.25)
       .sort((a, b) => a.d - b.d)[0];
@@ -1442,12 +1482,20 @@ export default function TrailAnalyzer() {
   // Springs follow the "Hide springs" setting (#29); the other types their tick boxes (#25)
   const isTypeShown = (type) => (type === SPRING ? !hideSprings : !wpHiddenTypes.includes(type));
   const shownWaterPoints = waterPoints.points.filter((wp) => wp.offTrailM <= wpMaxM && isTypeShown(wp.type));
-  const selectedWater = selectedWaterState.for === analysis ? shownWaterPoints.find((wp) => wp.id === selectedWaterState.id) ?? null : null;
+  // Resupply points shown (#57): same shape as water points (type = kind), with their group colour
+  const shownResupply = resupply.points
+    .filter((r) => !rsHiddenGroups.includes(r.group) && r.offTrailM <= (r.group === 'Village / town' ? PLACE_MAX_M : RESUPPLY_MAX_M))
+    .map((r) => ({ ...r, id: `r:${r.id}`, type: r.kind, color: RESUPPLY_COLOR[r.group] }));
+  // The point picked in a table, on the map or the graph: a water point or a resupply point
+  const selectedWater = selectedWaterState.for === analysis
+    ? [...shownWaterPoints, ...shownResupply].find((wp) => wp.id === selectedWaterState.id) ?? null : null;
   // A water point picked in the table, on the map or on the profile is shown in all three (#46, #51)
   const pickWater = (id, scroll = true) => {
     setSelectedWaterState({ for: analysis, id: selectedWater?.id === id ? null : id });
     if (scroll && selectedWater?.id !== id) elevationTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
+  // Resupply points on each hiking day (#57)
+  const resupplyOnDay = (d, i) => shownResupply.filter((wp) => wp.atKm >= d.fromKm && (i === weatherDays.length - 1 ? wp.atKm <= d.toKm + 1e-9 : wp.atKm < d.toKm));
   // Water points on each hiking day (#46): by the km where they meet the trail
   const waterPointsOnDay = (d, i) => shownWaterPoints.filter((wp) => wp.atKm >= d.fromKm && (i === weatherDays.length - 1 ? wp.atKm <= d.toKm + 1e-9 : wp.atKm < d.toKm));
 
@@ -1457,7 +1505,7 @@ export default function TrailAnalyzer() {
     const controller = new AbortController();
     const timer = setTimeout(() => {
       if (waterCache) {
-        setWaterPoints({ status: 'ok', points: waterPointsAlongTrail(waterCache.points, analysis.points), cachedAt: waterCache.fetchedAt });
+        setWaterPoints({ status: 'ok', points: waterPointsAlongTrail(waterCache.points, analysis.points), cachedAt: waterCache.restored ? waterCache.fetchedAt : null });
         return;
       }
       setWaterPoints({ status: 'loading', points: [] });
@@ -1467,6 +1515,23 @@ export default function TrailAnalyzer() {
     }, 0);
     return () => { clearTimeout(timer); controller.abort(); };
   }, [map, analysis, waterPointsTry, waterCache]);
+
+  // Resupply points (#57): loaded once per trail along the trail line, or taken from the saved plan
+  useEffect(() => {
+    if (!fileAnalysis) return undefined;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      if (resupplyCache) {
+        setResupply({ status: 'ok', points: waterPointsAlongTrail(resupplyCache.points, analysis.points, PLACE_MAX_M), cachedAt: resupplyCache.restored ? resupplyCache.fetchedAt : null });
+        return;
+      }
+      setResupply({ status: 'loading', points: [] });
+      fetchResupply(fileAnalysis.points, controller.signal)
+        .then((pts) => setResupplyCache({ fetchedAt: Date.now(), points: pts }))
+        .catch((e) => { if (e.name !== 'AbortError') setResupply({ status: 'error', points: [] }); });
+    }, 0);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [fileAnalysis, analysis, resupplyTry, resupplyCache]);
 
   // Countries along the trail (#49), in walking order
   useEffect(() => {
@@ -1522,12 +1587,12 @@ export default function TrailAnalyzer() {
     const timer = setTimeout(async () => {
       const ok = await savePlan({
         id: planId(file.name, file.size), fileName: file.name, trailName: settings.trailName, savedAt: Date.now(),
-        distanceKm: analysis.stats.totalDistance, days: effectiveDays, settings, dayEnds: ends, file, water: waterCache,
+        distanceKm: analysis.stats.totalDistance, days: effectiveDays, settings, dayEnds: ends, file, water: waterCache, resupply: resupplyCache,
       });
       if (ok) setSavedPlans(await listPlans());
     }, 500);
     return () => clearTimeout(timer);
-  }, [planKey, analysis, effectiveDays, loadedFile, waterCache]);
+  }, [planKey, analysis, effectiveDays, loadedFile, waterCache, resupplyCache]);
 
   const stepFile = (
     <section className="max-w-xl mx-auto">
@@ -1868,7 +1933,7 @@ export default function TrailAnalyzer() {
                     label={{ value: 'Elevation (m)', angle: -90, position: 'insideLeft' }}
                     domain={[Math.floor(s.minElevation / 50) * 50, Math.ceil(s.maxElevation / 50) * 50]}
                   />
-                  <Tooltip content={<ProfileTooltip waterPoints={shownWaterPoints} />} />
+                  <Tooltip content={<ProfileTooltip waterPoints={shownWaterPoints} resupply={shownResupply} />} />
                   {map && (
                     <defs>
                       <linearGradient id="slopeGradient" x1="0" y1="0" x2="1" y2="0">
@@ -1924,6 +1989,16 @@ export default function TrailAnalyzer() {
                       strokeWidth={1.5}
                     />
                   ))}
+                  {/* Resupply points (#57): small diamonds in their group colour */}
+                  {shownResupply.map((r) => data[r.atIndex] && (
+                    <ReferenceDot
+                      key={`rs-${r.id}`}
+                      x={r.atKm}
+                      y={data[r.atIndex].elevation}
+                      r={4}
+                      shape={(props) => <rect x={props.cx - 4} y={props.cy - 4} width={8} height={8} fill={r.color} stroke="#fff" strokeWidth={1.2} transform={`rotate(45 ${props.cx} ${props.cy})`} />}
+                    />
+                  ))}
                   {/* Water point picked in the table (#46) */}
                   {selectedWater && data[selectedWater.atIndex] && <ReferenceLine x={selectedWater.atKm} stroke="#0f172a" strokeDasharray="4 2" />}
                   {selectedWater && data[selectedWater.atIndex] && (
@@ -1931,7 +2006,7 @@ export default function TrailAnalyzer() {
                       x={selectedWater.atKm}
                       y={data[selectedWater.atIndex].elevation}
                       r={9}
-                      fill={WATER_POINT_COLOR[selectedWater.drinkable]}
+                      fill={selectedWater.color ?? WATER_POINT_COLOR[selectedWater.drinkable]}
                       stroke="#0f172a"
                       strokeWidth={3}
                       label={{ value: `${selectedWater.type} · ${selectedWater.atKm.toFixed(1)} km`, position: data[selectedWater.atIndex].elevation > (s.minElevation + s.maxElevation) / 2 ? 'bottom' : 'top', offset: 14, fontSize: 12, fontWeight: 600 }}
@@ -1973,6 +2048,9 @@ export default function TrailAnalyzer() {
               </span>
               <span className="flex items-center gap-1">
                 <span className="inline-block w-3 h-3 rounded-full" style={{ background: WATER_POINT_COLOR.true }} />Water points
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="inline-block w-2.5 h-2.5 rotate-45" style={{ background: RESUPPLY_COLOR.Shop }} />Resupply
               </span>
             </div>
           </div>
@@ -2017,6 +2095,19 @@ export default function TrailAnalyzer() {
                               At {wp.atKm.toFixed(1)} km, {Math.round(wp.offTrailM)} m off the trail
                             </MapTooltip>
                           </CircleMarker>
+                        ))}
+                      </LayerGroup>
+                    </LayersControl.Overlay>
+                    <LayersControl.Overlay checked name="Resupply">
+                      <LayerGroup>
+                        {shownResupply.map((r) => (
+                          <Marker key={r.id} position={[r.lat, r.lon]} icon={diamondIcon(r.color)} eventHandlers={{ click: () => pickWater(r.id, false) }}>
+                            <MapTooltip direction="top" offset={[0, -6]}>
+                              <strong>{r.type}</strong>{r.name && ` · ${r.name}`}<br />
+                              {r.hours && <>Open: {r.hours}<br /></>}
+                              At {r.atKm.toFixed(1)} km, {Math.round(r.offTrailM)} m off the trail
+                            </MapTooltip>
+                          </Marker>
                         ))}
                       </LayerGroup>
                     </LayersControl.Overlay>
@@ -2077,7 +2168,7 @@ export default function TrailAnalyzer() {
                       key={`sel-${selectedWater.id}`}
                       center={[selectedWater.lat, selectedWater.lon]}
                       radius={11}
-                      pathOptions={{ color: '#0f172a', weight: 3, fillColor: WATER_POINT_COLOR[selectedWater.drinkable], fillOpacity: 1 }}
+                      pathOptions={{ color: '#0f172a', weight: 3, fillColor: selectedWater.color ?? WATER_POINT_COLOR[selectedWater.drinkable], fillOpacity: 1 }}
                       eventHandlers={{ click: () => pickWater(selectedWater.id, false) }}
                     >
                       <MapTooltip permanent direction="top" offset={[0, -10]}>
@@ -2175,6 +2266,13 @@ export default function TrailAnalyzer() {
                       {label}
                     </div>
                   ))}
+                  <div className="font-bold mt-2 mb-1">Resupply</div>
+                  {RESUPPLY_GROUPS.map(([g, c]) => (
+                    <div key={g} className="flex items-center gap-2">
+                      <span className="inline-block w-2.5 h-2.5 ml-0.5 mr-0.5 rotate-45 border border-white" style={{ background: c }} />
+                      {g}
+                    </div>
+                  ))}
                 </div>
                 )}
               </div>
@@ -2266,6 +2364,78 @@ export default function TrailAnalyzer() {
                 Springs, taps and drinking water up to {WATER_POINT_MAX_M / 1000} km off the trail, from OpenStreetMap. The filters also apply to the map and the graph. Click a row to show the point on the map and the elevation graph; click again to clear. Check locally that they flow.
               </p>
             </div>
+      {/* Resupply points (#57) */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 mt-4">
+        <h3 className="font-semibold text-slate-900 mb-3">Resupply Along the Trail</h3>
+        {resupply.status === 'loading' && <p>Loading shops, cafés and villages…</p>}
+        {resupply.status === 'error' && (
+          <p>
+            Resupply points could not be loaded: all OpenStreetMap servers are busy.{' '}
+            <button type="button" className="text-sky-700 underline" onClick={() => { setResupplyCache(null); setResupplyTry((n) => n + 1); }}>Try again</button>
+          </p>
+        )}
+        {resupply.status === 'ok' && resupply.points.length > 0 && (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 mb-3 text-sm">
+            {RESUPPLY_GROUPS.map(([g, c]) => (
+              <label key={g} className="flex items-center gap-1">
+                <input
+                  type="checkbox"
+                  checked={!rsHiddenGroups.includes(g)}
+                  onChange={(e) => setRsHiddenGroups((cur) => (e.target.checked ? cur.filter((x) => x !== g) : [...cur, g]))}
+                />
+                <span className="inline-block w-2.5 h-2.5 rotate-45" style={{ background: c }} />
+                {g} ({resupply.points.filter((r) => r.group === g).length})
+              </label>
+            ))}
+            <span className="text-gray-600">{shownResupply.length} shown</span>
+          </div>
+        )}
+        {resupply.status === 'ok' && resupply.cachedAt && (
+          <p className="text-xs text-slate-500 mb-2">
+            Saved with this plan on {new Date(resupply.cachedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}.{' '}
+            <button type="button" className="text-sky-700 underline" onClick={() => { setResupplyCache(null); setResupplyTry((n) => n + 1); }}>Load again</button>
+          </p>
+        )}
+        {resupply.status === 'ok' && shownResupply.length === 0 && (
+          <p>{resupply.points.length === 0 ? 'No shops, cafés, fuel stations or villages found near the trail.' : 'None match the filters.'}</p>
+        )}
+        {resupply.status === 'ok' && shownResupply.length > 0 && (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm whitespace-nowrap [&_td]:pr-3 [&_th]:pr-3">
+              <thead>
+                <tr className="text-left">
+                  <th className="font-semibold">At km</th>
+                  {multiDay && <th className="font-semibold">Day</th>}
+                  <th className="font-semibold">Type</th>
+                  <th className="font-semibold">Name</th>
+                  <th className="font-semibold">Opening hours</th>
+                  <th className="font-semibold text-right">Off trail</th>
+                </tr>
+              </thead>
+              <tbody>
+                {shownResupply.map((r) => (
+                  <tr
+                    key={r.id}
+                    className={`border-t cursor-pointer hover:bg-orange-50 ${selectedWater?.id === r.id ? 'bg-orange-100 font-medium' : ''}`}
+                    onClick={() => pickWater(r.id)}
+                    aria-selected={selectedWater?.id === r.id}
+                  >
+                    <td>{r.atKm.toFixed(1)}</td>
+                    {multiDay && <td>{weatherDays.find((d, i) => r.atKm >= d.fromKm && (i === weatherDays.length - 1 || r.atKm < d.toKm))?.day ?? '–'}</td>}
+                    <td><span className="inline-block w-2 h-2 mr-1.5 rotate-45" style={{ background: r.color }} />{r.type}</td>
+                    <td>{r.name || '–'}</td>
+                    <td className="whitespace-normal min-w-[10rem] text-slate-600">{r.hours || '–'}</td>
+                    <td className="text-right">{Math.round(r.offTrailM)} m</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <p className="text-xs text-gray-500 mt-2">
+          Shops, cafés, restaurants and fuel stations up to {RESUPPLY_MAX_M / 1000} km off the trail, and villages and towns up to {PLACE_MAX_M / 1000} km, from OpenStreetMap. Opening hours are as mapped; check them before relying on a shop. Click a row to show it on the map and the elevation graph.
+        </p>
+      </div>
     </div>
   );
 
@@ -2449,6 +2619,7 @@ export default function TrailAnalyzer() {
       daylight={daylight}
       difficulty={dayDifficulty}
       heat={heatDays.map((h) => ({ day: h.day, level: h.heat.level, peak: h.heat.peak }))}
+      resupply={resupply.status === 'ok' ? weatherDays.map((d, i) => resupplyOnDay(d, i)) : []}
       weatherDays={dayWeather.status === 'ok' ? dayWeather.days : []}
       sections={[...keySections.climbs, ...keySections.descents]}
       onOpenSection={(id) => {
@@ -2474,7 +2645,7 @@ export default function TrailAnalyzer() {
   };
   // Share the plan (#58): a GPX file with the settings inside, or a link
   const sharePlan = () => ({ settings: planSettings, dayEnds });
-  const shareFileText = () => buildPlanFile({ name: trailName, points: fileAnalysis.points, plan: { ...sharePlan(), water: waterCache } });
+  const shareFileText = () => buildPlanFile({ name: trailName, points: fileAnalysis.points, plan: { ...sharePlan(), water: waterCache, resupply: resupplyCache } });
   const openShare = async () => {
     setShare({ status: 'building' });
     const base = window.location.origin + window.location.pathname;
