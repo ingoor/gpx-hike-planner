@@ -14,7 +14,7 @@ import {
   BODY_WEIGHT_DEFAULT_KG, BODY_WEIGHT_MIN, BODY_WEIGHT_MAX, PACK_WEIGHT_MAX, packTimeFactor,
   PACK_BREAK_MIN_PER_KG_HOUR_DEFAULT, PACK_BREAK_INPUT_MAX, packBreakHours,
 } from './pack.js';
-import { daylightCheck } from './daylight.js';
+import { daylightCheck, planDaylightDays, STOP_BEFORE_SUNSET_MIN_DEFAULT, MORNING_START_DEFAULT } from './daylight.js';
 import { splitDays, fetchDayWeather, summarizeDay, describeCode } from './weather.js';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceDot, ComposedChart, Bar, Legend } from 'recharts';
 
@@ -313,6 +313,7 @@ const GROUP_MIN = 1;
 const GROUP_MAX = 30;
 const DAYS_MIN = 1;
 const DAYS_MAX = 30;
+const NO_PLAN = { legs: [], startMoved: false, tooLong: false };
 
 // Whole number from an input value, kept within min..max (min when empty or not a number)
 function clampInt(value, min, max) {
@@ -376,7 +377,7 @@ function DaylightLine({ d, multi }) {
   );
 }
 
-function DaylightList({ items }) {
+function DaylightList({ items, greenMin = 60 }) {
   return (
     <li className="mt-1">
       <strong>Daylight:</strong>
@@ -384,7 +385,7 @@ function DaylightList({ items }) {
         {items.map((d) => <DaylightLine key={d.day} d={d} multi={items.length > 1} />)}
       </ul>
       <p className="text-xs text-gray-500 mt-1">
-        Green: 1 h or more before sunset. Amber: less than 1 h, or after sunset before dark (end of civil twilight). Red: after dark.
+        Green: {formatDuration(greenMin)} or more before sunset. Amber: less, or after sunset before dark (end of civil twilight). Red: after dark.
       </p>
     </li>
   );
@@ -465,7 +466,7 @@ function WeatherSection({ state }) {
       )}
       <p className="text-xs text-gray-500 mt-2">
         From Open-Meteo. Forecast up to 15 days ahead; later dates show the 5-year average for those dates.
-        Multi-day hikes are split into days of equal hiking time, each starting at the same clock time as day 1.
+        Multi-day hikes use the same days as the daylight plan (or equal hiking time per day when you type the number of days).
       </p>
     </div>
   );
@@ -499,12 +500,17 @@ export default function TrailAnalyzer() {
   const [lphOverride, setLphOverride] = useState(null);
   const [groupSize, setGroupSize] = useState(1);
   const [days, setDays] = useState(1);
+  // Plan days by daylight: hike until a buffer before sunset, go on next morning; days follow from it
+  const [planByDaylight, setPlanByDaylight] = useState(true);
+  const [morningStart, setMorningStart] = useState(MORNING_START_DEFAULT);
+  const [stopBeforeSunset, setStopBeforeSunset] = useState(STOP_BEFORE_SUNSET_MIN_DEFAULT);
   // Litres per person per night: dinner, drinking during the night and breakfast
   const [overnightLitres, setOvernightLitres] = useState(1);
   // Extra millilitres per person per 100 m of ascent (0 switches it off)
   const [ascentMl, setAscentMl] = useState(ASCENT_ML_DEFAULT);
   // Water points near the trail: { status: 'idle' | 'loading' | 'ok' | 'error', points }
   const [waterPoints, setWaterPoints] = useState({ status: 'idle', points: [] });
+  const [waterPointsTry, setWaterPointsTry] = useState(0);
 
   useEffect(() => {
     if (!maximized) return undefined;
@@ -630,18 +636,25 @@ export default function TrailAnalyzer() {
 
   // Weather forecast per hiking day (#17): equal hiking time per day, each day starting at the
   // same clock time as day 1, weather at the middle of each day's stage
-  const weatherDays = useMemo(() => {
-    if (!timing?.start) return [];
+  const dayPlan = useMemo(() => {
+    if (!timing?.start) return NO_PLAN;
     const timeAt = (km, ascentM) => estimateTiming(km, ascentM, {
       movingSpeed: timing.packSpeed, breakMinPerKm: breakPerKm, breakMinPer100m: breakPer100m,
     }).totalHours;
-    return splitDays(analysis.points, timing.hours, days, timing.start, timeAt);
-  }, [analysis, timing, days, breakPerKm, breakPer100m]);
+    if (planByDaylight) {
+      return planDaylightDays(analysis.points, timing.hours, timing.start, timeAt, { stopBeforeSunsetMin: stopBeforeSunset, morning: morningStart });
+    }
+    return { legs: splitDays(analysis.points, timing.hours, days, timing.start, timeAt), startMoved: false, tooLong: false };
+  }, [analysis, timing, days, breakPerKm, breakPer100m, planByDaylight, stopBeforeSunset, morningStart]);
+  const weatherDays = dayPlan.legs;
+  // Number of days in use: from the daylight plan, or as typed
+  const effectiveDays = planByDaylight ? Math.max(1, weatherDays.length) : days;
   // Daylight at each day's finish (#19), computed locally from the sun's position at the day's end point
   const daylight = useMemo(() => weatherDays.map((d) => {
     const finish = computeFinish(d.start, d.hours);
-    return { day: d.day, start: d.start, finish, ...daylightCheck(d.start, finish, d.hours, d.endLat, d.endLon) };
-  }), [weatherDays]);
+    const greenH = planByDaylight ? stopBeforeSunset / 60 : undefined;
+    return { day: d.day, start: d.start, finish, ...daylightCheck(d.start, finish, d.hours, d.endLat, d.endLon, greenH) };
+  }), [weatherDays, planByDaylight, stopBeforeSunset]);
   // Multi-day hikes finish at the end of the last hiking day, not start + total time without nights
   const finishAt = weatherDays.length > 1 ? daylight[daylight.length - 1].finish : timing?.finish ?? null;
   const [dayWeather, setDayWeather] = useState({ status: 'idle', days: [] });
@@ -663,7 +676,7 @@ export default function TrailAnalyzer() {
   const litresPerHour = lphOverride ?? lphFromTemp;
   const water = timing ? (() => {
     const hiking = hikingWater(litresPerHour, timing.hours);
-    const nights = days - 1;
+    const nights = effectiveDays - 1;
     const ascent = ascentWater(s.totalAscent, ascentMl);
     const overnight = nights * overnightLitres;
     const perPerson = hiking + ascent + overnight;
@@ -694,7 +707,7 @@ export default function TrailAnalyzer() {
         .catch((e) => { if (e.name !== 'AbortError') setWaterPoints({ status: 'error', points: [] }); });
     }, 0);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [map, analysis]);
+  }, [map, analysis, waterPointsTry]);
 
   return (
     <div className="p-4 max-w-6xl mx-auto">
@@ -878,12 +891,48 @@ export default function TrailAnalyzer() {
                 max={DAYS_MAX}
                 step="1"
                 className="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none"
-                value={days}
+                value={effectiveDays}
+                disabled={planByDaylight}
                 onChange={(e) => setDays(clampInt(e.target.value, DAYS_MIN, DAYS_MAX))}
               />
-              <p className="text-sm text-gray-500 mt-1">{days - 1} {days - 1 === 1 ? 'night' : 'nights'} on the trail</p>
+              <p className="text-sm text-gray-500 mt-1">
+                {effectiveDays - 1} {effectiveDays - 1 === 1 ? 'night' : 'nights'} on the trail{planByDaylight && ', from daylight'}
+              </p>
+              <label className="flex items-center gap-2 mt-1 text-sm">
+                <input type="checkbox" checked={planByDaylight} onChange={(e) => setPlanByDaylight(e.target.checked)} />
+                Plan days by daylight
+              </label>
             </div>
-            {days > 1 && (
+            {planByDaylight && (
+              <>
+                <div>
+                  <label className="block text-gray-700 text-sm font-bold mb-2" htmlFor="morningStart">Next Days Start At:</label>
+                  <input
+                    type="time"
+                    id="morningStart"
+                    className="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none"
+                    value={morningStart}
+                    onChange={(e) => setMorningStart(e.target.value || MORNING_START_DEFAULT)}
+                  />
+                  <p className="text-sm text-gray-500 mt-1">Default {MORNING_START_DEFAULT}. Day 1 starts at the planned start.</p>
+                </div>
+                <div>
+                  <label className="block text-gray-700 text-sm font-bold mb-2" htmlFor="stopBeforeSunset">Stop Hiking Before Sunset (minutes):</label>
+                  <input
+                    type="number"
+                    id="stopBeforeSunset"
+                    min="0"
+                    max="180"
+                    step="5"
+                    className="shadow appearance-none border rounded w-full py-2 px-3 text-gray-700 leading-tight focus:outline-none"
+                    value={stopBeforeSunset}
+                    onChange={(e) => setStopBeforeSunset(clampInt(e.target.value, 0, 180))}
+                  />
+                  <p className="text-sm text-gray-500 mt-1">Default {STOP_BEFORE_SUNSET_MIN_DEFAULT}. Each day ends this long before sunset.</p>
+                </div>
+              </>
+            )}
+            {effectiveDays > 1 && (
               <div className="sm:col-span-2">
                 <label className="block text-gray-700 text-sm font-bold mb-2" htmlFor="overnightLitres">
                   Overnight Water per Person per Night (litres):
@@ -934,8 +983,10 @@ export default function TrailAnalyzer() {
                   <li><strong>Break Time:</strong> {formatDuration(timing.breakMinutes)}</li>
                   <li><strong>Total Time:</strong> {formatDuration(timing.minutes)}</li>
                   <li className="pt-2 border-t mt-2"><strong>Start:</strong> {timing.start ? formatDateTime(timing.start) : 'Not set'}</li>
-                  <li><strong>Estimated Finish:</strong> {finishAt ? formatDateTime(finishAt) : 'Not set'}{days > 1 && finishAt && ` (end of day ${days})`}</li>
-                  {daylight.length > 0 && <DaylightList items={daylight} />}
+                  <li><strong>Estimated Finish:</strong> {finishAt ? formatDateTime(finishAt) : 'Not set'}{effectiveDays > 1 && finishAt && ` (end of day ${effectiveDays})`}</li>
+                  {daylight.length > 0 && <DaylightList items={daylight} greenMin={planByDaylight ? stopBeforeSunset : 60} />}
+                  {dayPlan.startMoved && <li className="text-sm text-amber-800">The start is too close to sunset, so hiking begins the next morning.</li>}
+                  {dayPlan.tooLong && <li className="text-sm text-red-700">The trail needs more than 30 days at this pace; the last day is shown as the rest.</li>}
                 </ul>
               </div>
 
@@ -1290,7 +1341,12 @@ export default function TrailAnalyzer() {
             <div className="p-4 bg-sky-50 rounded-lg md:col-span-2">
               <h2 className="text-xl font-semibold mb-2 text-sky-800">Water Points Along the Trail</h2>
               {waterPoints.status === 'loading' && <p>Loading water points…</p>}
-              {waterPoints.status === 'error' && <p>Water points could not be loaded. Try again later.</p>}
+              {waterPoints.status === 'error' && (
+                <p>
+                  Water points could not be loaded: all OpenStreetMap servers are busy.{' '}
+                  <button type="button" className="text-sky-700 underline" onClick={() => setWaterPointsTry((n) => n + 1)}>Try again</button>
+                </p>
+              )}
               {waterPoints.status === 'ok' && waterPoints.points.length === 0 && (
                 <p>No water points found within {WATER_POINT_MAX_M / 1000} km of the trail.</p>
               )}

@@ -36,40 +36,53 @@ export function describeCode(code) {
   return hit ? { symbol: hit[1], label: hit[2] } : { symbol: '–', label: 'Unknown' };
 }
 
-// Split the hike into `days` parts of equal hiking time. Each day starts at the same clock time as day 1.
-// points: [{ lat, lon, elevation, distance (km, cumulative) }]; totalHours: the app's total time.
-// timeAt(distanceKm, ascentM) gives the planned hours up to a point (same model as the total).
-// Returns [{ day, start, hours, fromKm, toKm, lat, lon, elevation, maxElevation, endLat, endLon }],
-// where lat/lon/elevation are at the middle (in time) of that day's stage.
-export function splitDays(points, totalHours, days, start, timeAt) {
-  if (!points?.length || !start || !(totalHours >= 0) || !(days >= 1)) return [];
-  // Planned hours from the start to each point, scaled so the last point is exactly totalHours
-  let ascent = 0;
+// Planned hours, ascent and descent from the start to each point. Hours are scaled so the last point
+// is exactly totalHours. timeAt(distanceKm, ascentM) gives the planned hours up to a point.
+export function trailProfile(points, totalHours, timeAt) {
+  let up = 0;
+  let down = 0;
+  const ascent = [];
+  const descent = [];
   const raw = points.map((p, i) => {
-    if (i > 0 && p.segment === points[i - 1].segment) ascent += Math.max(0, p.elevation - points[i - 1].elevation);
-    return timeAt(p.distance, ascent);
+    if (i > 0 && p.segment === points[i - 1].segment) {
+      const diff = p.elevation - points[i - 1].elevation;
+      if (diff > 0) up += diff; else down -= diff;
+    }
+    ascent.push(up);
+    descent.push(down);
+    return timeAt(p.distance, up);
   });
   const scale = raw[raw.length - 1] > 0 ? totalHours / raw[raw.length - 1] : 0;
   const t = raw.map((v) => v * scale);
-  const per = totalHours / days;
-  const indexAt = (hours) => {
-    const i = t.findIndex((v) => v >= hours);
+  const indexAtHours = (hours) => {
+    const i = t.findIndex((v) => v >= hours - 1e-9);
     return i < 0 ? points.length - 1 : i;
   };
-  return Array.from({ length: days }, (_, d) => {
-    const a = indexAt(d * per);
-    const b = indexAt((d + 1) * per);
-    const mid = points[indexAt((d + 0.5) * per)];
+  return { t, ascent, descent, indexAtHours };
+}
+
+// Legs from boundary point indexes (bounds[0] = 0 ... bounds[n] = last) and each day's start time.
+// Returns [{ day, start, hours, fromKm, toKm, distance, ascent, descent, fromIndex, toIndex,
+//   lat, lon, elevation, maxElevation, endLat, endLon }]; lat/lon/elevation at the middle (in time) of the leg.
+export function buildLegs(points, profile, bounds, starts) {
+  const { t, ascent, descent, indexAtHours } = profile;
+  return starts.map((start, d) => {
+    const a = bounds[d];
+    const b = bounds[d + 1];
+    const mid = points[indexAtHours((t[a] + t[b]) / 2)];
     let maxElevation = -Infinity;
     for (let i = a; i <= b; i++) maxElevation = Math.max(maxElevation, points[i].elevation);
-    const dayStart = new Date(start);
-    dayStart.setDate(dayStart.getDate() + d);
     return {
       day: d + 1,
-      start: dayStart,
-      hours: per,
+      start,
+      hours: t[b] - t[a],
       fromKm: points[a].distance,
       toKm: points[b].distance,
+      distance: points[b].distance - points[a].distance,
+      ascent: ascent[b] - ascent[a],
+      descent: descent[b] - descent[a],
+      fromIndex: a,
+      toIndex: b,
       lat: mid.lat,
       lon: mid.lon,
       elevation: mid.elevation,
@@ -78,6 +91,22 @@ export function splitDays(points, totalHours, days, start, timeAt) {
       endLon: points[b].lon,
     };
   });
+}
+
+// Split the hike into `days` legs of equal hiking time. Each day starts at the same clock time as day 1.
+// points: [{ lat, lon, elevation, distance (km, cumulative), segment }]; totalHours: the app's total time.
+export function splitDays(points, totalHours, days, start, timeAt) {
+  if (!points?.length || !start || !(totalHours >= 0) || !(days >= 1)) return [];
+  const profile = trailProfile(points, totalHours, timeAt);
+  const bounds = [0];
+  for (let d = 1; d < days; d++) bounds.push(Math.max(bounds[d - 1], profile.indexAtHours((d * totalHours) / days)));
+  bounds.push(points.length - 1);
+  const starts = Array.from({ length: days }, (_, d) => {
+    const dayStart = new Date(start);
+    dayStart.setDate(dayStart.getDate() + d);
+    return dayStart;
+  });
+  return buildLegs(points, profile, bounds, starts);
 }
 
 const HOURLY = ['temperature_2m', 'precipitation', 'precipitation_probability', 'wind_speed_10m', 'wind_gusts_10m', 'weather_code'];

@@ -1,6 +1,8 @@
 // Daylight check for the estimated finish (issue #19). Sun times are computed in the browser
 // (NOAA solar position formulas, accurate to about a minute), so no network is needed.
 
+import { trailProfile, buildLegs } from './weather.js';
+
 const RAD = Math.PI / 180;
 export const SUNSET_ALT = -0.833; // sun's centre at sunset/sunrise (refraction + sun radius)
 export const CIVIL_ALT = -6; // end of civil twilight: too dark to walk without a light
@@ -58,18 +60,62 @@ export function sunTimes(localDate, lat, lon) {
 
 // Daylight check for one hiking day.
 // start, finish: Dates; hours: hiking hours that day; lat/lon: where the day ends.
-// level: 'green' (finish >= 1 h before sunset), 'amber' (less than 1 h, or after sunset but before
+// level: 'green' (finish >= greenH before sunset, default 1 h), 'amber' (less than 1 h, or after sunset but before
 // the end of civil twilight), 'red' (after civil twilight), 'none' (no sunset: polar day or night).
 // latestStart: latest start that still finishes by sunset (same day).
-export function daylightCheck(start, finish, hours, lat, lon) {
+export function daylightCheck(start, finish, hours, lat, lon, greenH = MARGIN_GREEN_H) {
   const { sunrise, sunset, dusk } = sunTimes(start, lat, lon);
   if (!sunset) return { level: 'none', sunrise, sunset, dusk };
   const marginH = (sunset.getTime() - finish.getTime()) / 3600000;
   let level;
-  if (marginH >= MARGIN_GREEN_H) level = 'green';
+  if (marginH >= greenH - 1 / 120) level = 'green';
   else if (dusk ? finish.getTime() <= dusk.getTime() : marginH >= 0) level = 'amber';
   else level = 'red';
   const latestStart = new Date(sunset.getTime() - hours * 3600000);
   const startsInDark = sunrise ? start.getTime() < sunrise.getTime() : false;
   return { level, sunrise, sunset, dusk, marginH, latestStart, startsInDark };
+}
+
+export const STOP_BEFORE_SUNSET_MIN_DEFAULT = 30;
+export const MORNING_START_DEFAULT = '07:00';
+export const MAX_PLAN_DAYS = 30;
+const MIN_DAY_HOURS = 0.25;
+const FINISH_SLACK_H = 1 / 6; // up to 10 minutes past the stop time to finish the trail // a first day shorter than this is skipped: hiking starts the next morning
+
+// Plan hiking days by daylight: hike from the start until `stopBeforeSunsetMin` before sunset, then go on
+// each next morning at `morning` ("HH:MM"), until the trail is done.
+// Returns { legs (same shape as splitDays), startMoved (day 1 had no time left), tooLong (more than MAX_PLAN_DAYS) }.
+export function planDaylightDays(points, totalHours, start, timeAt, { stopBeforeSunsetMin = STOP_BEFORE_SUNSET_MIN_DEFAULT, morning = MORNING_START_DEFAULT } = {}) {
+  if (!points?.length || !start || !(totalHours >= 0)) return { legs: [], startMoved: false, tooLong: false };
+  const profile = trailProfile(points, totalHours, timeAt);
+  const last = points.length - 1;
+  const [mh, mm] = (morning || MORNING_START_DEFAULT).split(':').map(Number);
+  const bounds = [0];
+  const starts = [];
+  let done = 0; // planned hours already walked
+  let startMoved = false;
+  for (let k = 0; k <= MAX_PLAN_DAYS * 2 && done < totalHours - 1e-6 && starts.length < MAX_PLAN_DAYS; k++) {
+    const dayStart = k === 0 ? new Date(start) : new Date(start.getFullYear(), start.getMonth(), start.getDate() + k, mh || 0, mm || 0);
+    // Stop time: sunset at the end of today's leg minus the buffer (two passes: guess the end point, then refine)
+    let available = 12;
+    let p = points[profile.indexAtHours(done)];
+    for (let pass = 0; pass < 2; pass++) {
+      const { sunset } = sunTimes(dayStart, p.lat, p.lon);
+      available = sunset ? (sunset.getTime() - stopBeforeSunsetMin * 60000 - dayStart.getTime()) / 3600000 : 12;
+      p = points[profile.indexAtHours(Math.min(totalHours, done + Math.max(0, available)))];
+    }
+    if (available < MIN_DAY_HOURS) {
+      if (starts.length === 0) startMoved = true;
+      continue;
+    }
+    // Less than FINISH_SLACK_H left after today: walk on and finish today instead of a tiny extra day
+    const target = totalHours - (done + available) < FINISH_SLACK_H ? totalHours : done + available;
+    const end = target >= totalHours - 1e-6 ? last : Math.max(bounds[bounds.length - 1], profile.indexAtHours(target));
+    starts.push(dayStart);
+    bounds.push(end);
+    done = profile.t[end];
+  }
+  const tooLong = done < totalHours - 1e-6;
+  if (tooLong && bounds[bounds.length - 1] !== last) bounds[bounds.length - 1] = last;
+  return { legs: buildLegs(points, profile, bounds, starts), startMoved, tooLong };
 }
