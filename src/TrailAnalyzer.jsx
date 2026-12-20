@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
-import { MapContainer, TileLayer, LayersControl, LayerGroup, Polyline, ScaleControl, CircleMarker, Tooltip as MapTooltip, useMap, useMapEvents } from 'react-leaflet';
+import { MapContainer, TileLayer, LayersControl, LayerGroup, Polyline, ScaleControl, CircleMarker, Marker, Tooltip as MapTooltip, useMap, useMapEvents } from 'react-leaflet';
+import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import {
   LPH_FALLBACK, LPH_MIN, LPH_MAX, LPH_COOL_TEMP, LPH_HOT_TEMP,
@@ -310,16 +311,31 @@ const SPRING = 'Spring'; // water point type hidden by the "Hide springs" settin
 export function waterPointsAlongTrail(waterPoints, trailPoints, maxM = WATER_POINT_MAX_M) {
   return waterPoints.map((wp) => {
     let best = Infinity;
-    let at = 0;
-    trailPoints.forEach((p) => {
+    let atIndex = 0;
+    trailPoints.forEach((p, i) => {
       const d = calculateDistance(wp.lat, wp.lon, p.lat, p.lon);
-      if (d < best) { best = d; at = p.distance; }
+      if (d < best) { best = d; atIndex = i; }
     });
-    return { ...wp, offTrailM: best * 1000, atKm: at };
+    return { ...wp, offTrailM: best * 1000, atIndex, atKm: trailPoints[atIndex]?.distance ?? 0 };
   }).filter((wp) => wp.offTrailM <= maxM).sort((a, b) => a.atKm - b.atKm);
 }
 
 const WATER_POINT_COLOR = { true: '#0284c7', false: '#9ca3af', null: '#38bdf8' };
+// Hiking days alternate between these two colours on the profile and the map (#30)
+const DAY_COLORS = ['#6366f1', '#64748b'];
+const dayColor = (day) => DAY_COLORS[(day - 1) % DAY_COLORS.length];
+const SECTION_COLOR = { climb: '#dc2626', descent: '#2563eb' };
+
+// Small round map label (day number, climb id) as a Leaflet div icon
+function badgeIcon(text, color, size = 22) {
+  return L.divIcon({
+    className: '',
+    iconSize: [size, size],
+    iconAnchor: [size / 2, size / 2],
+    html: `<div style="width:${size}px;height:${size}px;border-radius:9999px;background:${color};color:#fff;border:2px solid #fff;`
+      + `box-shadow:0 1px 3px rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center;font:600 11px system-ui,sans-serif">${text}</div>`,
+  });
+}
 
 const GROUP_MIN = 1;
 const GROUP_MAX = 30;
@@ -448,7 +464,8 @@ function ActualVsPlanned({ s, timing, recorded, onUseSpeed }) {
 
 // ---------- Key climbs and descents (#21) ----------
 function KeySections({ sections, selected, onSelect }) {
-  const rows = [...sections.climbs, ...sections.descents];
+  // In order of appearance along the trail (#30)
+  const rows = [...sections.climbs, ...sections.descents].sort((a, b) => a.fromKm - b.fromKm);
   if (rows.length === 0) {
     return <p className="text-sm">No long steep sections (10 % or more over at least 20 m of height).</p>;
   }
@@ -471,7 +488,7 @@ function KeySections({ sections, selected, onSelect }) {
         ))}
       </ul>
       <p className="text-xs text-gray-500 mt-1">
-        Longest continuous sections of 10 % or more (flatter pieces under 100 m do not break a section), ranked by height. Click one to show it on the profile and map.
+        The 3 biggest climbs (C) and descents (D) of 10 % or more by height (flatter pieces under 100 m do not break a section), listed in trail order. Click one to show it on the profile and map.
       </p>
     </div>
   );
@@ -909,10 +926,15 @@ export default function TrailAnalyzer() {
   const selectedSectionId = selectedSectionState.for === analysis ? selectedSectionState.id : null;
   const selectSection = (id) => setSelectedSectionState({ for: analysis, id: selectedSectionId === id ? null : id });
   const selectedSection = [...keySections.climbs, ...keySections.descents].find((x) => x.id === selectedSectionId) ?? null;
-  // One highlighted range at a time: a key section, else the selected day
-  const highlight = selectedSection
-    ? { ...selectedSection, label: selectedSection.id, color: selectedSection.kind === 'climb' ? '#dc2626' : '#2563eb' }
-    : selectedLeg ? { ...selectedLeg, label: `Day ${selectedLeg.day}`, color: '#6366f1' } : null;
+  // The selected key section is highlighted on the profile and map; days have their own bands (#30)
+  const highlight = selectedSection ? { ...selectedSection, label: selectedSection.id, color: SECTION_COLOR[selectedSection.kind] } : null;
+  const multiDay = effectiveDays > 1 && weatherDays.length > 1;
+  // Trail ends within 200 m of where it starts
+  const isLoop = data.length > 1 && calculateDistance(data[0].lat, data[0].lon, data[data.length - 1].lat, data[data.length - 1].lon) < 0.2;
+  const pickDay = (day) => {
+    setSelectedDay(selectedDay === day ? null : day);
+    setSelectedSectionState({ for: analysis, id: null });
+  };
   // Daylight at each day's finish (#19), computed locally from the sun's position at the day's end point
   const daylight = useMemo(() => weatherDays.map((d) => {
     const finish = computeFinish(d.start, d.hours);
@@ -1224,16 +1246,17 @@ export default function TrailAnalyzer() {
       </Card>
       <Card title="Trail">
         <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
+          {/* Same order as the plan document (#30) */}
           <Stat label="Total distance" value={`${s.totalDistance.toFixed(2)} km`} />
-          <Stat label="Average slope" value={`${s.averageSlope.toFixed(1)} %`} />
           <Stat label="Total ascent" value={`${Math.round(s.totalAscent)} m`} />
           <Stat label="Total descent" value={`${Math.round(s.totalDescent)} m`} />
           <Stat label="Max ascent slope" value={`${s.maxAscentSlope.toFixed(1)} %`} />
           <Stat label="Max descent slope" value={`${s.maxDescentSlope.toFixed(1)} %`} />
+          <Stat label="Average slope" value={`${s.averageSlope.toFixed(1)} %`} />
           <Stat label="Starting elevation" value={`${Math.round(data[0].elevation)} m`} />
-          <Stat label="Elevation range" value={`${Math.round(s.elevationRange)} m`} />
           <Stat label="Max elevation" value={`${Math.round(s.maxElevation)} m`} />
           <Stat label="Min elevation" value={`${Math.round(s.minElevation)} m`} />
+          <Stat label="Elevation range" value={`${Math.round(s.elevationRange)} m`} />
         </dl>
         <p className={HINT + ' mt-3'}>Max slopes are measured over at least {SLOPE_WINDOW_M} m.</p>
       </Card>
@@ -1241,11 +1264,11 @@ export default function TrailAnalyzer() {
         <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
           <Stat label="Moving speed" value={`${timing.packSpeed.toFixed(1)} km/h`}
             note={packWeight > 0 ? `${movingSpeed.toFixed(1)} km/h slowed ${Math.round((timing.packFactor - 1) * 100)} % by a ${packWeight} kg pack` : null} />
-          <Stat label="Number of days" value={String(effectiveDays)} note={`${effectiveDays - 1} ${effectiveDays - 1 === 1 ? 'night' : 'nights'} on the trail`} />
           <Stat label="Moving time" value={formatDuration(timing.movingMinutes)} />
           <Stat label="Break time" value={formatDuration(timing.breakMinutes)}
             note={`Distance ${formatDuration(timing.distanceBreakMinutes)}, climbing ${formatDuration(timing.climbBreakMinutes)}${packWeight > 0 ? `, pack ${formatDuration(timing.packBreakMinutes)}` : ''}`} />
           <Stat label="Total time" value={formatDuration(timing.minutes)} />
+          <Stat label="Number of days" value={String(effectiveDays)} note={`${effectiveDays - 1} ${effectiveDays - 1 === 1 ? 'night' : 'nights'} on the trail`} />
         </dl>
         <dl className="grid gap-3 mt-4 pt-4 border-t">
           <Stat label="Start" value={timing.start ? formatDateTime(timing.start) : 'Not set'} />
@@ -1271,6 +1294,24 @@ export default function TrailAnalyzer() {
           {/* Elevation profile */}
           <div className={maximized ? 'order-2 flex-[1] min-h-[140px] flex flex-col' : 'mb-6'}>
             {!maximized && <h3 className="font-semibold text-slate-900 mb-2">Elevation Profile</h3>}
+            {multiDay && (
+              <div className="flex gap-1 overflow-x-auto pb-2 text-sm" role="group" aria-label="Show a hiking day">
+                {weatherDays.map((d) => (
+                  <button
+                    key={d.day}
+                    type="button"
+                    onClick={() => pickDay(d.day)}
+                    aria-pressed={selectedLeg?.day === d.day}
+                    className="shrink-0 px-3 py-1 rounded-full border whitespace-nowrap"
+                    style={selectedLeg?.day === d.day
+                      ? { background: dayColor(d.day), borderColor: dayColor(d.day), color: '#fff' }
+                      : { borderColor: dayColor(d.day), color: dayColor(d.day) }}
+                  >
+                    Day {d.day}: km {d.fromKm.toFixed(1)}–{d.toKm.toFixed(1)}
+                  </button>
+                ))}
+              </div>
+            )}
             <div className={maximized ? 'flex-1 min-h-0 w-full' : 'h-64 w-full'}>
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart
@@ -1314,20 +1355,44 @@ export default function TrailAnalyzer() {
                     name="Elevation"
                     isAnimationActive={false}
                   />
+                  {/* Hiking days: alternating bands, labelled at the bottom; the selected day is stronger (#30) */}
+                  {multiDay && weatherDays.map((d) => (
+                    <ReferenceArea
+                      key={`day-${d.day}`}
+                      x1={d.fromKm}
+                      x2={d.toKm}
+                      fill={dayColor(d.day)}
+                      fillOpacity={selectedLeg?.day === d.day ? 0.2 : 0.07}
+                      label={{ value: `Day ${d.day}`, position: 'insideBottomLeft', fontSize: 11, fill: dayColor(d.day) }}
+                      onClick={() => pickDay(d.day)}
+                    />
+                  ))}
+                  {multiDay && weatherDays.slice(1).map((d) => (
+                    <ReferenceLine key={`dayline-${d.day}`} x={d.fromKm} stroke={DAY_COLORS[0]} strokeDasharray="5 3" />
+                  ))}
                   {[...keySections.climbs, ...keySections.descents].map((x) => (
                     <ReferenceArea
                       key={x.id}
                       x1={x.fromKm}
                       x2={x.toKm}
-                      fill={x.kind === 'climb' ? '#dc2626' : '#2563eb'}
+                      fill={SECTION_COLOR[x.kind]}
                       fillOpacity={x.id === selectedSectionId ? 0.18 : 0.06}
                       label={{ value: x.id, position: 'insideTop', fontSize: 11 }}
                       onClick={() => selectSection(x.id)}
                     />
                   ))}
-                  {highlight && !selectedSection && (
-                    <ReferenceArea x1={highlight.fromKm} x2={highlight.toKm} fill={highlight.color} fillOpacity={0.12} label={{ value: highlight.label, position: 'insideTop', fontSize: 12 }} />
-                  )}
+                  {/* Water points along the trail, at the elevation of the nearest trail point (#30) */}
+                  {shownWaterPoints.map((wp) => data[wp.atIndex] && (
+                    <ReferenceDot
+                      key={`wp-${wp.id}`}
+                      x={wp.atKm}
+                      y={data[wp.atIndex].elevation}
+                      r={5}
+                      fill={WATER_POINT_COLOR[wp.drinkable]}
+                      stroke="#fff"
+                      strokeWidth={1.5}
+                    />
+                  ))}
                   {/* Point hovered on the map, shown on the graph */}
                   {hover?.source === 'map' && hoverPoint && (
                     <ReferenceLine x={hoverPoint.distance} stroke="#2563eb" strokeDasharray="4 2" />
@@ -1345,13 +1410,26 @@ export default function TrailAnalyzer() {
                 </LineChart>
               </ResponsiveContainer>
             </div>
-            <div className="flex flex-wrap justify-center gap-4 mt-1 text-xs">
+            <div className="flex flex-wrap justify-center gap-x-4 gap-y-1 mt-1 text-xs">
               {SLOPE_LEGEND.map(([color, label]) => (
                 <span key={color} className="flex items-center gap-1">
                   <span className="inline-block w-6 h-1 rounded" style={{ background: color }} />
                   {label}
                 </span>
               ))}
+              {multiDay && (
+                <span className="flex items-center gap-1">
+                  {DAY_COLORS.map((c) => <span key={c} className="inline-block w-3 h-3" style={{ background: c, opacity: 0.35 }} />)}
+                  Hiking days
+                </span>
+              )}
+              <span className="flex items-center gap-1">
+                <span className="inline-block w-3 h-3 rounded" style={{ background: SECTION_COLOR.climb, opacity: 0.3 }} />C climbs,
+                <span className="inline-block w-3 h-3 rounded" style={{ background: SECTION_COLOR.descent, opacity: 0.3 }} />D descents
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="inline-block w-3 h-3 rounded-full" style={{ background: WATER_POINT_COLOR.true }} />Water points
+              </span>
             </div>
           </div>
 
@@ -1398,6 +1476,15 @@ export default function TrailAnalyzer() {
                       </LayerGroup>
                     </LayersControl.Overlay>
                   </LayersControl>
+                  {/* Hiking days: a wide band under the trail in alternating colours (#30) */}
+                  {multiDay && weatherDays.map((d) => (
+                    <Polyline
+                      key={`dayband-${d.day}`}
+                      positions={data.slice(d.fromIndex, d.toIndex + 1).map((p) => [p.lat, p.lon])}
+                      pathOptions={{ color: dayColor(d.day), weight: selectedLeg?.day === d.day ? 16 : 12, opacity: selectedLeg?.day === d.day ? 0.6 : 0.4 }}
+                      eventHandlers={{ click: () => pickDay(d.day) }}
+                    />
+                  ))}
                   {highlight && (
                     <Polyline
                       positions={data.slice(highlight.fromIndex, highlight.toIndex + 1).map((p) => [p.lat, p.lon])}
@@ -1407,10 +1494,37 @@ export default function TrailAnalyzer() {
                   {map.lines.map((line, i) => (
                     <Polyline key={i} positions={line.positions} pathOptions={{ color: line.color, weight: 4, opacity: 0.9 }} />
                   ))}
-                  {effectiveDays > 1 && weatherDays.slice(0, -1).map((d) => (
-                    <CircleMarker key={`night-${d.day}`} center={[d.endLat, d.endLon]} radius={6} pathOptions={{ color: '#fff', weight: 2, fillColor: '#6366f1', fillOpacity: 1 }}>
-                      <MapTooltip>End of day {d.day}, km {d.toKm.toFixed(1)}</MapTooltip>
-                    </CircleMarker>
+                  {/* Where each day starts (numbered) and the finish (#30) */}
+                  {multiDay && weatherDays.map((d) => data[d.fromIndex] && (
+                    <Marker
+                      key={`daystart-${d.day}`}
+                      position={[data[d.fromIndex].lat, data[d.fromIndex].lon]}
+                      icon={badgeIcon(d.day, dayColor(d.day))}
+                      eventHandlers={{ click: () => pickDay(d.day) }}
+                    >
+                      <MapTooltip direction="top" offset={[0, -10]}>
+                        Day {d.day} starts at km {d.fromKm.toFixed(1)}, {d.distance.toFixed(1)} km that day{d.day === 1 && isLoop && ' (also the finish)'}
+                      </MapTooltip>
+                    </Marker>
+                  ))}
+                  {/* A loop finishes where day 1 starts: then the day 1 badge says so instead */}
+                  {multiDay && !isLoop && (
+                    <Marker position={[data[data.length - 1].lat, data[data.length - 1].lon]} icon={badgeIcon('🏁', '#0f172a')}>
+                      <MapTooltip direction="top" offset={[0, -10]}>Finish, km {s.totalDistance.toFixed(1)}</MapTooltip>
+                    </Marker>
+                  )}
+                  {/* Key climbs and descents, labelled where they start (#30) */}
+                  {[...keySections.climbs, ...keySections.descents].map((x) => data[x.fromIndex] && (
+                    <Marker
+                      key={`section-${x.id}`}
+                      position={[data[x.fromIndex].lat, data[x.fromIndex].lon]}
+                      icon={badgeIcon(x.id, SECTION_COLOR[x.kind], 24)}
+                      eventHandlers={{ click: () => selectSection(x.id) }}
+                    >
+                      <MapTooltip direction="top" offset={[0, -10]}>
+                        {x.kind === 'climb' ? 'Climb' : 'Descent'} {x.id}: km {x.fromKm.toFixed(1)}–{x.toKm.toFixed(1)}, {x.kind === 'climb' ? '+' : '−'}{Math.round(Math.abs(x.heightM))} m, average {Math.abs(x.avgSlope).toFixed(0)} %
+                      </MapTooltip>
+                    </Marker>
                   ))}
                   {/* Point hovered on the graph or the map, shown on the map */}
                   {hoverPoint && (
@@ -1455,6 +1569,19 @@ export default function TrailAnalyzer() {
                       {label}
                     </div>
                   ))}
+                  {multiDay && (
+                    <>
+                      <div className="font-bold mt-2 mb-1">Hiking Days</div>
+                      <div className="flex items-center gap-2">
+                        {DAY_COLORS.map((c) => <span key={c} className="inline-block w-3 h-2 rounded" style={{ background: c, opacity: 0.5 }} />)}
+                        Band per day, ① day start
+                      </div>
+                    </>
+                  )}
+                  <div className="flex items-center gap-2 mt-2">
+                    <span className="inline-block w-3 h-3 rounded-full" style={{ background: SECTION_COLOR.climb }} />C climb
+                    <span className="inline-block w-3 h-3 rounded-full" style={{ background: SECTION_COLOR.descent }} />D descent
+                  </div>
                   <div className="font-bold mt-2 mb-1">Water Points</div>
                   {[['true', 'Drinking water'], ['null', 'Drinkable: unknown'], ['false', 'Not drinking water']].map(([k, label]) => (
                     <div key={k} className="flex items-center gap-2">
