@@ -400,14 +400,23 @@ function arrowIcon(angle) {
   return arrowIcons.get(a);
 }
 
-// Zooms the map to the selected key climb or descent (#49)
-function FitSection({ section, points }) {
+// Zooms the map to what is selected on Elevation & Map (#51): a key climb or descent, else a hiking day.
+// Clearing the selection zooms back out to the whole trail. focus: { key, fromIndex, toIndex } | null
+function FitFocus({ focus, points, bounds }) {
   const map = useMap();
+  const lastKey = useRef(null);
+  const key = focus?.key ?? null;
   useEffect(() => {
-    if (!section) return;
-    const pts = points.slice(section.fromIndex, section.toIndex + 1).map((p) => [p.lat, p.lon]);
-    if (pts.length > 1) map.fitBounds(pts, { padding: [40, 40], maxZoom: 16, animate: false });
-  }, [map, section, points]);
+    if (key === lastKey.current) return;
+    const hadFocus = lastKey.current !== null;
+    lastKey.current = key;
+    if (focus) {
+      const pts = points.slice(focus.fromIndex, focus.toIndex + 1).map((p) => [p.lat, p.lon]);
+      if (pts.length > 1) map.fitBounds(pts, { padding: [40, 40], maxZoom: 16, animate: false });
+    } else if (hadFocus) {
+      map.fitBounds(bounds, { padding: [20, 20], animate: false });
+    }
+  }, [map, key, focus, points, bounds]);
   return null;
 }
 
@@ -1232,7 +1241,15 @@ export default function TrailAnalyzer() {
   const elevationTopRef = useRef(null);
   const mapBoxRef = useRef(null);
   const selectedSectionId = selectedSectionState.for === analysis ? selectedSectionState.id : null;
-  const selectSection = (id) => setSelectedSectionState({ for: analysis, id: selectedSectionId === id ? null : id });
+  // Selecting a key climb or descent also selects its hiking day and clears a picked water point (#51)
+  const selectSection = (id) => {
+    const next = selectedSectionId === id ? null : id;
+    setSelectedSectionState({ for: analysis, id: next });
+    setSelectedWaterState({ for: analysis, id: null });
+    const sec = [...keySections.climbs, ...keySections.descents].find((x) => x.id === next);
+    const day = sec && weatherDays.length > 1 ? weatherDays.find((d) => sec.fromKm >= d.fromKm && sec.fromKm < d.toKm) : null;
+    if (day) setSelectedDay(day.day);
+  };
   const selectedSection = [...keySections.climbs, ...keySections.descents].find((x) => x.id === selectedSectionId) ?? null;
   // From the Key Climbs and Descents list: select it, then bring the map (zoomed to it) into view (#49)
   const openSectionOnMap = (id) => {
@@ -1245,10 +1262,33 @@ export default function TrailAnalyzer() {
   const multiDay = effectiveDays > 1 && weatherDays.length > 1;
   // Trail ends within 200 m of where it starts
   const isLoop = data.length > 1 && calculateDistance(data[0].lat, data[0].lon, data[data.length - 1].lat, data[data.length - 1].lon) < 0.2;
-  const pickDay = (day) => {
-    setSelectedDay(selectedDay === day ? null : day);
-    setSelectedSectionState({ for: analysis, id: null });
+  // A click on the elevation profile (#51): a water point within 250 m of it, else the key climb or
+  // descent under it, else the hiking day under it. Selected everywhere on the screen.
+  const handleChartClick = (state) => {
+    const index = Number(state?.activeTooltipIndex);
+    const km = Number.isInteger(index) && data[index] ? data[index].distance : null;
+    if (km === null) return;
+    const near = shownWaterPoints
+      .map((wp) => ({ wp, d: Math.abs(wp.atKm - km) }))
+      .filter((x) => x.d <= 0.25)
+      .sort((a, b) => a.d - b.d)[0];
+    if (near) { pickWater(near.wp.id, false); return; }
+    const sec = [...keySections.climbs, ...keySections.descents].find((x) => km >= x.fromKm && km <= x.toKm);
+    if (sec) { selectSection(sec.id); return; }
+    const day = weatherDays.length > 1 ? weatherDays.find((d) => km >= d.fromKm && km <= d.toKm) : null;
+    if (day) pickDay(day.day, false);
   };
+  // Picking a day selects it on the profile, the map and the day chips, and zooms the map to it (#51)
+  // The day chips toggle; clicking a day on the profile or the map only selects it
+  const pickDay = (day, toggle = true) => {
+    setSelectedDay(toggle && selectedDay === day ? null : day);
+    setSelectedSectionState({ for: analysis, id: null });
+    setSelectedWaterState({ for: analysis, id: null });
+  };
+  // What the map zooms to: the selected climb or descent, else the selected day (#51)
+  const mapFocus = selectedSection
+    ? { key: `s-${selectedSection.id}`, fromIndex: selectedSection.fromIndex, toIndex: selectedSection.toIndex }
+    : selectedLeg ? { key: `d-${selectedLeg.day}-${selectedLeg.fromIndex}-${selectedLeg.toIndex}`, fromIndex: selectedLeg.fromIndex, toIndex: selectedLeg.toIndex } : null;
   // Daylight at each day's finish (#19), computed locally from the sun's position at the day's end point
   const daylight = useMemo(() => weatherDays.map((d) => {
     const finish = computeFinish(d.start, d.hours);
@@ -1311,9 +1351,10 @@ export default function TrailAnalyzer() {
   const isTypeShown = (type) => (type === SPRING ? !hideSprings : !wpHiddenTypes.includes(type));
   const shownWaterPoints = waterPoints.points.filter((wp) => wp.offTrailM <= wpMaxM && isTypeShown(wp.type));
   const selectedWater = selectedWaterState.for === analysis ? shownWaterPoints.find((wp) => wp.id === selectedWaterState.id) ?? null : null;
-  const pickWater = (id) => {
+  // A water point picked in the table, on the map or on the profile is shown in all three (#46, #51)
+  const pickWater = (id, scroll = true) => {
     setSelectedWaterState({ for: analysis, id: selectedWater?.id === id ? null : id });
-    if (selectedWater?.id !== id) elevationTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (scroll && selectedWater?.id !== id) elevationTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
   // Water points on each hiking day (#46): by the km where they meet the trail
   const waterPointsOnDay = (d, i) => shownWaterPoints.filter((wp) => wp.atKm >= d.fromKm && (i === weatherDays.length - 1 ? wp.atKm <= d.toKm + 1e-9 : wp.atKm < d.toKm));
@@ -1716,6 +1757,8 @@ export default function TrailAnalyzer() {
                   margin={{ top: 5, right: 20, left: 10, bottom: 5 }}
                   onMouseMove={handleChartHover}
                   onMouseLeave={() => setHover((prev) => (prev?.source === 'chart' ? null : prev))}
+                  onClick={handleChartClick}
+                  style={{ cursor: 'pointer' }}
                 >
                   <CartesianGrid strokeDasharray="3 3" />
                   <XAxis
@@ -1761,7 +1804,6 @@ export default function TrailAnalyzer() {
                       fill={dayColor(d.day)}
                       fillOpacity={selectedLeg?.day === d.day ? 0.2 : 0.07}
                       label={{ value: `Day ${d.day}`, position: 'insideBottomLeft', fontSize: 11, fill: dayColor(d.day) }}
-                      onClick={() => pickDay(d.day)}
                     />
                   ))}
                   {multiDay && weatherDays.slice(1).map((d) => (
@@ -1775,7 +1817,6 @@ export default function TrailAnalyzer() {
                       fill={SECTION_COLOR[x.kind]}
                       fillOpacity={x.id === selectedSectionId ? 0.18 : 0.06}
                       label={{ value: x.id, position: 'insideTop', fontSize: 11 }}
-                      onClick={() => selectSection(x.id)}
                     />
                   ))}
                   {/* Water points along the trail, at the elevation of the nearest trail point (#30) */}
@@ -1872,6 +1913,7 @@ export default function TrailAnalyzer() {
                             center={[wp.lat, wp.lon]}
                             radius={6}
                             pathOptions={{ color: '#fff', weight: 2, fillColor: WATER_POINT_COLOR[wp.drinkable], fillOpacity: 1 }}
+                            eventHandlers={{ click: () => pickWater(wp.id, false) }}
                           >
                             <MapTooltip direction="top" offset={[0, -6]}>
                               <strong>{wp.type}</strong>{wp.name && ` · ${wp.name}`}<br />
@@ -1892,7 +1934,7 @@ export default function TrailAnalyzer() {
                       key={`dayband-${d.day}`}
                       positions={data.slice(d.fromIndex, d.toIndex + 1).map((p) => [p.lat, p.lon])}
                       pathOptions={{ color: dayColor(d.day), weight: selectedLeg?.day === d.day ? 16 : 12, opacity: selectedLeg?.day === d.day ? 0.6 : 0.4 }}
-                      eventHandlers={{ click: () => pickDay(d.day) }}
+                      eventHandlers={{ click: () => pickDay(d.day, false) }}
                     />
                   ))}
                   {highlight && (
@@ -1910,7 +1952,7 @@ export default function TrailAnalyzer() {
                       key={`daystart-${d.day}`}
                       position={[data[d.fromIndex].lat, data[d.fromIndex].lon]}
                       icon={badgeIcon(d.day, dayColor(d.day))}
-                      eventHandlers={{ click: () => pickDay(d.day) }}
+                      eventHandlers={{ click: () => pickDay(d.day, false) }}
                     >
                       <MapTooltip direction="top" offset={[0, -10]}>
                         Day {d.day} starts at km {d.fromKm.toFixed(1)}, {d.distance.toFixed(1)} km that day{d.day === 1 && isLoop && ' (also the finish)'}
@@ -1943,7 +1985,7 @@ export default function TrailAnalyzer() {
                       center={[selectedWater.lat, selectedWater.lon]}
                       radius={11}
                       pathOptions={{ color: '#0f172a', weight: 3, fillColor: WATER_POINT_COLOR[selectedWater.drinkable], fillOpacity: 1 }}
-                      eventHandlers={{ click: () => pickWater(selectedWater.id) }}
+                      eventHandlers={{ click: () => pickWater(selectedWater.id, false) }}
                     >
                       <MapTooltip permanent direction="top" offset={[0, -10]}>
                         <strong>{selectedWater.type}</strong>{selectedWater.name && ` · ${selectedWater.name}`} · {selectedWater.atKm.toFixed(1)} km
@@ -1967,7 +2009,7 @@ export default function TrailAnalyzer() {
                   <MapHover points={data} onHover={handleMapHover} />
                   <ScaleControl position="bottomleft" metric imperial={false} />
                   <FitBounds bounds={map.bounds} />
-                  <FitSection section={selectedSection} points={data} />
+                  <FitFocus focus={mapFocus} points={data} bounds={map.bounds} />
                   {/* Walking direction (#49) */}
                   {arrows.map((a, k) => (
                     <Marker key={`arrow-${k}`} position={[a.lat, a.lon]} icon={arrowIcon(a.angle)} interactive={false} keyboard={false} zIndexOffset={-500} />
