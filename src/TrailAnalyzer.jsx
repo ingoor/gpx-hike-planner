@@ -8,6 +8,7 @@ import {
 } from './water.js';
 import { isFitFile, parseFitRecords, parseFitTotals } from './fit.js';
 import { listPlans, savePlan, deletePlan, planId } from './savedPlans.js';
+import { fetchCountries } from './countries.js';
 import {
   MOVING_SPEED_DEFAULT, MOVING_SPEED_MIN, MOVING_SPEED_MAX, BREAK_MIN_PER_KM_DEFAULT, BREAK_MIN_PER_100M_DEFAULT,
   BREAK_INPUT_MAX, RECORDED_MOVING_KMH, estimateTiming, recordedTiming, recordedSpeedByGrade,
@@ -194,6 +195,50 @@ export function analyzeFit(buffer) {
 }
 
 // Groups of { lat, lon, elevation } in file order -> analysis. A gap between groups adds nothing.
+// Trail difficulty from the elevation range and total ascent (m); also used per hiking day (#49)
+export function difficultyRating(elevationRange, totalAscent) {
+  if (elevationRange > 500 || totalAscent > 800) return 'Hard - Significant elevation gain and challenging terrain';
+  if (elevationRange > 300 || totalAscent > 500) return 'Moderate - Notable elevation changes with some challenging sections';
+  return 'Easy to Moderate - Manageable elevation changes suitable for most hikers';
+}
+
+// The same trail walked the other way (#49): points in reverse order, segments too.
+// Time stamps are dropped, so a reversed recording is treated as a planned route.
+export function reverseAnalysis(analysis) {
+  const groups = [];
+  analysis.points.forEach((p) => {
+    (groups[p.segment] ??= []).push({ lat: p.lat, lon: p.lon, elevation: p.elevation, time: null });
+  });
+  return analyzePointGroups(groups.filter(Boolean).reverse().map((g) => g.reverse()));
+}
+
+// Compass bearing (degrees, 0 = north, clockwise) from a to b
+export function bearing(a, b) {
+  const toRad = (d) => (d * Math.PI) / 180;
+  const y = Math.sin(toRad(b.lon - a.lon)) * Math.cos(toRad(b.lat));
+  const x = Math.cos(toRad(a.lat)) * Math.sin(toRad(b.lat)) - Math.sin(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.cos(toRad(b.lon - a.lon));
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+}
+
+// Arrows along the trail showing the walking direction (#49): about `count` arrows, evenly spaced,
+// each pointing along the next ~100 m. Returns [{ lat, lon, angle }]
+export function directionArrows(points, count = 14) {
+  if (points.length < 2) return [];
+  const total = points[points.length - 1].distance;
+  const step = total / (count + 1);
+  const out = [];
+  let i = 0;
+  for (let k = 1; k <= count; k++) {
+    const target = step * k;
+    while (i < points.length - 1 && points[i].distance < target) i++;
+    let j = i;
+    while (j < points.length - 1 && points[j].distance - points[i].distance < 0.1 && points[j + 1].segment === points[i].segment) j++;
+    if (j === i) continue;
+    out.push({ lat: points[i].lat, lon: points[i].lon, angle: bearing(points[i], points[j]) });
+  }
+  return out;
+}
+
 export function analyzePointGroups(inputGroups) {
   const groups = inputGroups.filter((g) => g.length > 0);
   if (groups.length === 0) return null;
@@ -240,14 +285,7 @@ export function analyzePointGroups(inputGroups) {
   const elevationRange = maxElevation - minElevation;
   const averageSlope = totalDistance > 0 ? ((totalAscent + totalDescent) / (totalDistance * 1000)) * 100 : 0;
 
-  let difficulty;
-  if (elevationRange > 500 || totalAscent > 800) {
-    difficulty = 'Hard - Significant elevation gain and challenging terrain';
-  } else if (elevationRange > 300 || totalAscent > 500) {
-    difficulty = 'Moderate - Notable elevation changes with some challenging sections';
-  } else {
-    difficulty = 'Easy to Moderate - Manageable elevation changes suitable for most hikers';
-  }
+  const difficulty = difficultyRating(elevationRange, totalAscent);
 
   return {
     points,
@@ -345,6 +383,32 @@ function badgeIcon(text, color, size = 22) {
     html: `<div style="width:${size}px;height:${size}px;border-radius:9999px;background:${color};color:#fff;border:2px solid #fff;`
       + `box-shadow:0 1px 3px rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center;font:600 11px system-ui,sans-serif">${text}</div>`,
   });
+}
+
+// Walking-direction arrow on the map (#49), rotated to the compass bearing
+const arrowIcons = new Map();
+function arrowIcon(angle) {
+  const a = Math.round(angle / 5) * 5;
+  if (!arrowIcons.has(a)) {
+    arrowIcons.set(a, L.divIcon({
+      className: '',
+      iconSize: [18, 18],
+      iconAnchor: [9, 9],
+      html: `<svg width="18" height="18" viewBox="0 0 18 18" style="transform:rotate(${a}deg)"><path d="M9 2 L15 15 L9 11.5 L3 15 Z" fill="#0f172a" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg>`,
+    }));
+  }
+  return arrowIcons.get(a);
+}
+
+// Zooms the map to the selected key climb or descent (#49)
+function FitSection({ section, points }) {
+  const map = useMap();
+  useEffect(() => {
+    if (!section) return;
+    const pts = points.slice(section.fromIndex, section.toIndex + 1).map((p) => [p.lat, p.lon]);
+    if (pts.length > 1) map.fitBounds(pts, { padding: [40, 40], maxZoom: 16, animate: false });
+  }, [map, section, points]);
+  return null;
 }
 
 const GROUP_MIN = 1;
@@ -614,7 +678,13 @@ function SectionChips({ items, onOpen }) {
 }
 
 // Day by Day plan (#20, #32): a table on wide screens, a card per day on phones
-function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm, onReset, daylight, weatherDays, sections, onOpenSection }) {
+const DIFFICULTY_STYLE = { Hard: 'bg-red-100 text-red-800', Moderate: 'bg-amber-100 text-amber-800', 'Easy to Moderate': 'bg-emerald-100 text-emerald-800' };
+function DifficultyBadge({ level }) {
+  if (!level) return '–';
+  return <span className={`inline-block px-2 py-0.5 rounded-full text-xs font-medium ${DIFFICULTY_STYLE[level] ?? 'bg-slate-100'}`}>{level === 'Easy to Moderate' ? 'Easy–moderate' : level}</span>;
+}
+
+function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm, onReset, daylight, difficulty = [], weatherDays, sections, onOpenSection }) {
   const fmtTime = (d) => d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
   const litres = (v) => `${v.toFixed(1)} L`;
   const rows = legs.map((leg, i) => {
@@ -660,6 +730,7 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
             <tr className="text-left text-slate-500">
               <th className="font-medium">Day</th>
               <th className="font-medium">km (distance)</th>
+              <th className="font-medium">Difficulty</th>
               <th className="font-medium text-right">↑ / ↓</th>
               <th className="font-medium text-right">Time</th>
               <th className="font-medium">Start–finish</th>
@@ -679,6 +750,7 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
               >
                 <td><strong>{leg.day}</strong><span className="block text-xs text-slate-500">{dateLabel(leg.start)}</span></td>
                 <td>{leg.fromKm.toFixed(1)}–{endKm(leg, i)} <span className="text-slate-500">({leg.distance.toFixed(1)} km)</span></td>
+                <td><DifficultyBadge level={difficulty[i]} /></td>
                 <td className="text-right">{Math.round(leg.ascent)} / {Math.round(leg.descent)} m</td>
                 <td className="text-right">{shortDuration(hoursToMinutes(leg.hours))}</td>
                 <td>{fmtTime(leg.start)}–{fmtTime(computeFinish(leg.start, leg.hours))}</td>
@@ -709,6 +781,7 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
               <div><dt className="text-xs text-slate-500">km</dt><dd>{leg.fromKm.toFixed(1)}–{endKm(leg, i)} ({leg.distance.toFixed(1)} km)</dd></div>
               <div><dt className="text-xs text-slate-500">Hiking time</dt><dd>{formatDuration(hoursToMinutes(leg.hours))}</dd></div>
               <div><dt className="text-xs text-slate-500">Ascent / descent</dt><dd>{Math.round(leg.ascent)} / {Math.round(leg.descent)} m</dd></div>
+              <div><dt className="text-xs text-slate-500">Difficulty</dt><dd><DifficultyBadge level={difficulty[i]} /></dd></div>
               <div><dt className="text-xs text-slate-500">Water per person</dt><dd>{waterText(wtr)}</dd></div>
               <div><dt className="text-xs text-slate-500">High / low</dt><dd>{temps(wx)}</dd></div>
               <div><dt className="text-xs text-slate-500">Rain</dt><dd>{rain(wx)}</dd></div>
@@ -898,7 +971,11 @@ function WeatherSection({ state }) {
 export default function TrailAnalyzer() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [analysis, setAnalysis] = useState(null);
+  const [fileAnalysis, setAnalysis] = useState(null);
+  // Walk the trail the other way (#49): set in Additional Parameters, applied when the sheet closes
+  const [reversed, setReversed] = useState(false);
+  const [reverseDraft, setReverseDraft] = useState(null);
+  const analysis = useMemo(() => (fileAnalysis && reversed ? reverseAnalysis(fileAnalysis) : fileAnalysis), [fileAnalysis, reversed]);
   const [fileName, setFileName] = useState('');
   const [trailName, setTrailName] = useState('');
   const [movingSpeed, setMovingSpeed] = useState(MOVING_SPEED_DEFAULT);
@@ -943,6 +1020,8 @@ export default function TrailAnalyzer() {
   // Water points near the trail: { status: 'idle' | 'loading' | 'ok' | 'error', points }
   const [waterPoints, setWaterPoints] = useState({ status: 'idle', points: [] });
   const [waterPointsTry, setWaterPointsTry] = useState(0);
+  // Countries the trail passes through (#49): { status: 'idle' | 'loading' | 'ok' | 'error', list: [{ code, name }] }
+  const [countries, setCountries] = useState({ status: 'idle', list: [] });
   // Water point filters (#25): types shown and maximum distance off the trail
   const [wpHiddenTypes, setWpHiddenTypes] = useState([]);
   const [wpMaxM, setWpMaxM] = useState(WATER_POINT_FILTER_DEFAULT_M);
@@ -1003,6 +1082,8 @@ export default function TrailAnalyzer() {
       const fit = isFitFile(buffer) || /\.fit$/i.test(file.name);
       const result = fit ? analyzeFit(buffer) : analyzeGpx(new TextDecoder().decode(buffer));
       if (!result) setError(fit ? 'No positions found in this FIT file.' : 'No route or track points found in this GPX file.');
+      setReversed(Boolean(restore?.settings?.reversed));
+      setReverseDraft(null);
       setAnalysis(result);
       if (result && restore) {
         applySettings(restore.settings, restore.dayEnds, result);
@@ -1021,7 +1102,7 @@ export default function TrailAnalyzer() {
   const planSettings = {
     trailName, startDateTime, planMode, maxDayHours, maxDayKm, movingSpeed, breakPerKm, breakPer100m,
     packWeight, packBreakRate, bodyWeightText, lphOverride, groupSize, hideSprings, morningStart,
-    stopBeforeSunset, overnightLitres, ascentMl, wpHiddenTypes, wpMaxM,
+    stopBeforeSunset, overnightLitres, ascentMl, wpHiddenTypes, wpMaxM, reversed,
   };
   const applySettings = (st = {}, ends = [], result = null) => {
     const set = (v, fn) => { if (v !== undefined) fn(v); };
@@ -1035,7 +1116,7 @@ export default function TrailAnalyzer() {
     if (result && ends?.length) {
       const mode = st.planMode ?? 'daylight';
       const limit = mode === 'hours' ? st.maxDayHours : mode === 'km' ? st.maxDayKm : '';
-      setDayEndsState({ for: `${mode}${limit}|${result.points.length}|${result.stats.totalDistance}`, ends });
+      setDayEndsState({ for: `${mode}${limit}|${st.reversed ? 'R' : ''}|${result.points.length}|${result.stats.totalDistance}`, ends });
     }
   };
   const openSavedPlan = (plan) => loadFile(new File([plan.file], plan.fileName), plan);
@@ -1119,7 +1200,7 @@ export default function TrailAnalyzer() {
   // Day ends the user typed (#20, km; null = automatic) and the selected day. Both are kept with the file
   // and the plan mode they belong to, so a new file or a new plan mode or limit starts again.
   const planLimit = planMode === 'hours' ? maxDayHours : planMode === 'km' ? maxDayKm : '';
-  const splitKey = analysis ? `${planMode}${planLimit}|${analysis.points.length}|${s?.totalDistance}` : null;
+  const splitKey = analysis ? `${planMode}${planLimit}|${reversed ? 'R' : ''}|${analysis.points.length}|${s?.totalDistance}` : null;
   const dayEnds = dayEndsState.for === splitKey ? dayEndsState.ends : NO_DAY_ENDS;
   const selectedDay = selectedDayState.for === splitKey ? selectedDayState.day : null;
   const setSelectedDay = (day) => setSelectedDayState({ for: splitKey, day });
@@ -1149,9 +1230,16 @@ export default function TrailAnalyzer() {
   // Water point picked in the table on Elevation & Map (#46); cleared when another trail loads
   const [selectedWaterState, setSelectedWaterState] = useState({ for: null, id: null });
   const elevationTopRef = useRef(null);
+  const mapBoxRef = useRef(null);
   const selectedSectionId = selectedSectionState.for === analysis ? selectedSectionState.id : null;
   const selectSection = (id) => setSelectedSectionState({ for: analysis, id: selectedSectionId === id ? null : id });
   const selectedSection = [...keySections.climbs, ...keySections.descents].find((x) => x.id === selectedSectionId) ?? null;
+  // From the Key Climbs and Descents list: select it, then bring the map (zoomed to it) into view (#49)
+  const openSectionOnMap = (id) => {
+    selectSection(id);
+    if (selectedSectionId !== id) setTimeout(() => mapBoxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 0);
+  };
+  const arrows = useMemo(() => directionArrows(analysis?.points ?? []), [analysis]);
   // The selected key section is highlighted on the profile and map; days have their own bands (#30)
   const highlight = selectedSection ? { ...selectedSection, label: selectedSection.id, color: SECTION_COLOR[selectedSection.kind] } : null;
   const multiDay = effectiveDays > 1 && weatherDays.length > 1;
@@ -1243,10 +1331,31 @@ export default function TrailAnalyzer() {
     return () => { clearTimeout(timer); controller.abort(); };
   }, [map, analysis, waterPointsTry]);
 
+  // Countries along the trail (#49), in walking order
+  useEffect(() => {
+    if (!analysis) return undefined;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      setCountries({ status: 'loading', list: [] });
+      fetchCountries(analysis.points, controller.signal)
+        .then((list) => setCountries({ status: 'ok', list }))
+        .catch((e) => { if (e.name !== 'AbortError') setCountries({ status: 'error', list: [] }); });
+    }, 0);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [analysis]);
+
+  // Closing the Additional Parameters sheet applies a changed hiking direction (#49)
+  const closeParams = () => {
+    if (reverseDraft !== null && reverseDraft !== reversed) setReversed(reverseDraft);
+    setReverseDraft(null);
+    setShowParams(false);
+  };
   // Escape closes the Additional Parameters sheet
+  const closeParamsRef = useRef(closeParams);
+  useEffect(() => { closeParamsRef.current = closeParams; });
   useEffect(() => {
     if (!showParams) return undefined;
-    const onKey = (e) => { if (e.key === 'Escape') setShowParams(false); };
+    const onKey = (e) => { if (e.key === 'Escape') closeParamsRef.current(); };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [showParams]);
@@ -1408,7 +1517,7 @@ export default function TrailAnalyzer() {
 
   // ---------- Additional Parameters (sheet on top of any step) ----------
   const paramsSheet = (
-    <div className="fixed inset-0 z-[3000] bg-black/40 flex items-end sm:items-center justify-center" onClick={() => setShowParams(false)}>
+    <div className="fixed inset-0 z-[3000] bg-black/40 flex items-end sm:items-center justify-center" onClick={closeParams}>
       <div
         role="dialog"
         aria-modal="true"
@@ -1418,7 +1527,7 @@ export default function TrailAnalyzer() {
       >
         <div className="flex items-center justify-between px-4 sm:px-6 py-3 border-b">
           <h2 id="paramsTitle" className="text-lg font-semibold">Additional Parameters</h2>
-          <button type="button" className="text-2xl leading-none px-2 text-slate-500" aria-label="Close" onClick={() => setShowParams(false)}>×</button>
+          <button type="button" className="text-2xl leading-none px-2 text-slate-500" aria-label="Close" onClick={closeParams}>×</button>
         </div>
         <div className="overflow-y-auto px-4 sm:px-6 py-4 space-y-6">
           <ParamGroup title="Speed & Time">
@@ -1447,6 +1556,22 @@ export default function TrailAnalyzer() {
           <ParamGroup title="Plan Hiking Days">
             <div className="sm:col-span-2 text-sm text-slate-600">
               Plan mode: <strong>{planModes.find(([id]) => id === planMode)?.[1]}</strong> (change it on the Plan screen).
+            </div>
+            <div className="sm:col-span-2">
+              <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
+                <input
+                  type="checkbox"
+                  className="accent-emerald-600"
+                  checked={reverseDraft ?? reversed}
+                  onChange={(e) => setReverseDraft(e.target.checked)}
+                  disabled={!fileAnalysis}
+                />
+                Switch hiking direction
+              </label>
+              <p className={HINT}>
+                Walk the trail from its end to its start{isLoop ? ' (the loop the other way round)' : ''}. Everything is recalculated when you close this screen.
+                {fileAnalysis?.stats.recorded && ' Planned vs Actual is not shown for a reversed recording.'}
+              </p>
             </div>
             <div>
               <label className={LABEL} htmlFor="morningStart">Next days start at</label>
@@ -1503,7 +1628,7 @@ export default function TrailAnalyzer() {
           </ParamGroup>
         </div>
         <div className="px-4 sm:px-6 py-3 border-t flex justify-end">
-          <button type="button" className={BTN_PRIMARY} onClick={() => setShowParams(false)}>Done</button>
+          <button type="button" className={BTN_PRIMARY} onClick={closeParams}>Done</button>
         </div>
       </div>
     </div>
@@ -1517,6 +1642,14 @@ export default function TrailAnalyzer() {
       </Card>
       <Card title="Trail">
         <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
+          <div className="col-span-2">
+            <Stat
+              label={countries.list.length > 1 ? 'Countries' : 'Country'}
+              value={countries.status === 'ok' ? countries.list.map((c) => c.name).join(' → ') || 'Unknown'
+                : countries.status === 'loading' ? 'Looking up…' : 'Could not be looked up'}
+              note={countries.status === 'ok' && countries.list.length > 1 ? 'In the order you walk through them' : null}
+            />
+          </div>
           {/* Same order as the plan document (#30) */}
           <Stat label="Total distance" value={`${s.totalDistance.toFixed(2)} km`} />
           <Stat label="Total ascent" value={`${Math.round(s.totalAscent)} m`} />
@@ -1714,7 +1847,7 @@ export default function TrailAnalyzer() {
           {map && (
             <div className={maximized ? 'order-1 flex-[3] min-h-0 flex flex-col' : 'mb-6'}>
               {!maximized && <h3 className="font-semibold text-slate-900 mb-2">Trail Map with Slope Difficulty</h3>}
-              <div className={`relative isolate border rounded-2xl overflow-hidden ${maximized ? 'flex-1 min-h-0' : 'h-[60vh] sm:h-[32rem]'}`}>
+              <div ref={mapBoxRef} className={`relative isolate border rounded-2xl overflow-hidden ${maximized ? 'flex-1 min-h-0' : 'h-[60vh] sm:h-[32rem]'}`}>
                 <MapContainer bounds={map.bounds} className="h-full w-full" scrollWheelZoom>
                   <LayersControl position="topright">
                     <LayersControl.BaseLayer checked name="OpenTopoMap (topographic)">
@@ -1834,6 +1967,11 @@ export default function TrailAnalyzer() {
                   <MapHover points={data} onHover={handleMapHover} />
                   <ScaleControl position="bottomleft" metric imperial={false} />
                   <FitBounds bounds={map.bounds} />
+                  <FitSection section={selectedSection} points={data} />
+                  {/* Walking direction (#49) */}
+                  {arrows.map((a, k) => (
+                    <Marker key={`arrow-${k}`} position={[a.lat, a.lon]} icon={arrowIcon(a.angle)} interactive={false} keyboard={false} zIndexOffset={-500} />
+                  ))}
                   <MapResize bounds={map.bounds} fitKey={maximized} />
                 </MapContainer>
 
@@ -1887,7 +2025,7 @@ export default function TrailAnalyzer() {
           )}
           </div>
       <Card>
-        <KeySections sections={keySections} selected={selectedSectionId} onSelect={selectSection} />
+        <KeySections sections={keySections} selected={selectedSectionId} onSelect={openSectionOnMap} />
       </Card>
       {/* Water points table, moved from the Water tab (#46) */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 mt-4">
@@ -2053,6 +2191,12 @@ export default function TrailAnalyzer() {
     </div>
   );
 
+  // Difficulty of each hiking day (#49), with the same rule as the whole trail
+  const dayDifficulty = weatherDays.map((d) => {
+    const pts = data.slice(d.fromIndex, d.toIndex + 1);
+    const elev = pts.map((p) => p.elevation);
+    return difficultyRating(pts.length ? Math.max(...elev) - Math.min(...elev) : 0, d.ascent).split(' - ')[0];
+  });
   const daysTab = weatherDays.length > 0 && s && (
     <DaySplit
       legs={weatherDays}
@@ -2068,6 +2212,7 @@ export default function TrailAnalyzer() {
       }}
       onReset={() => setDayEndsState({ for: splitKey, ends: [] })}
       daylight={daylight}
+      difficulty={dayDifficulty}
       weatherDays={dayWeather.status === 'ok' ? dayWeather.days : []}
       sections={[...keySections.climbs, ...keySections.descents]}
       onOpenSection={(id) => {
