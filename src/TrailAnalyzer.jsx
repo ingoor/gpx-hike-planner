@@ -2407,10 +2407,15 @@ export default function TrailAnalyzer() {
   );
 
   // ---------- Step 3: results ----------
+  // Overview (#81): difficulty, the trip at a glance, duration, then the climb data
+  const DIFFICULTY_TEXT = { Hard: 'text-red-700', Moderate: 'text-amber-700', 'Easy to Moderate': 'text-emerald-700' };
   const overviewTab = s && timing && (
     <div className="grid gap-4 md:grid-cols-2">
       <Card title="Trail Difficulty" className="md:col-span-2">
-        <p className="text-lg"><strong>{difficultyLevel}</strong>{difficultyText && <span className="text-slate-600"> · {difficultyText}</span>}</p>
+        <p className="text-lg">
+          <strong className={DIFFICULTY_TEXT[difficultyLevel] ?? ''}>{difficultyLevel}</strong>
+          {difficultyText && <span className="text-slate-600"> · {difficultyText}</span>}
+        </p>
       </Card>
       <Card title="Trail">
         <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
@@ -2422,9 +2427,29 @@ export default function TrailAnalyzer() {
               note={countries.status === 'ok' && countries.list.length > 1 ? 'In the order you walk through them' : null}
             />
           </div>
-          {/* Same order as the plan document (#30) */}
           <Stat label="Total distance" value={`${s.totalDistance.toFixed(2)} km`} />
           <Stat label="Total ascent" value={`${Math.round(s.totalAscent)} m`} />
+          <div className="col-span-2">
+            <Stat label="Number of days" value={String(effectiveDays)} note={`${effectiveDays - 1} ${effectiveDays - 1 === 1 ? 'night' : 'nights'} on the trail`} />
+          </div>
+          <Stat label="Start" value={timing.start ? formatDateTime(timing.start) : 'Not set'} />
+          <Stat label="Estimated finish" value={finishAt ? formatDateTime(finishAt) : 'Not set'} note={effectiveDays > 1 && finishAt ? `End of day ${effectiveDays}` : null} />
+        </dl>
+        {dayPlan.startMoved && <p className="mt-2 text-sm text-amber-800">The start is too close to sunset, so hiking begins the next morning.</p>}
+        {dayPlan.tooLong && <p className="mt-2 text-sm text-red-700">The trail needs more than 30 days at this pace; the last day is shown as the rest.</p>}
+      </Card>
+      <Card title="Duration">
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
+          <Stat label="Moving speed" value={`${timing.packSpeed.toFixed(1)} km/h`}
+            note={packWeight > 0 ? `${movingSpeed.toFixed(1)} km/h slowed ${Math.round((timing.packFactor - 1) * 100)} % by a ${packWeight} kg pack` : null} />
+          <Stat label="Moving time" value={formatDuration(timing.movingMinutes)} />
+          <Stat label="Break time" value={formatDuration(timing.breakMinutes)}
+            note={`Distance ${formatDuration(timing.distanceBreakMinutes)}, climbing ${formatDuration(timing.climbBreakMinutes)}${packWeight > 0 ? `, pack ${formatDuration(timing.packBreakMinutes)}` : ''}`} />
+          <Stat label="Total time" value={formatDuration(timing.minutes)} />
+        </dl>
+      </Card>
+      <Card title="Climb Data" className="md:col-span-2">
+        <dl className="grid grid-cols-2 md:grid-cols-4 gap-x-4 gap-y-3">
           <Stat label="Total descent" value={`${Math.round(s.totalDescent)} m`} />
           <Stat label="Max ascent slope" value={`${s.maxAscentSlope.toFixed(1)} %`} />
           <Stat label="Max descent slope" value={`${s.maxDescentSlope.toFixed(1)} %`} />
@@ -2435,23 +2460,6 @@ export default function TrailAnalyzer() {
           <Stat label="Elevation range" value={`${Math.round(s.elevationRange)} m`} />
         </dl>
         <p className={HINT + ' mt-3'}>Max slopes are measured over at least {SLOPE_WINDOW_M} m.</p>
-      </Card>
-      <Card title="Duration">
-        <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
-          <Stat label="Moving speed" value={`${timing.packSpeed.toFixed(1)} km/h`}
-            note={packWeight > 0 ? `${movingSpeed.toFixed(1)} km/h slowed ${Math.round((timing.packFactor - 1) * 100)} % by a ${packWeight} kg pack` : null} />
-          <Stat label="Moving time" value={formatDuration(timing.movingMinutes)} />
-          <Stat label="Break time" value={formatDuration(timing.breakMinutes)}
-            note={`Distance ${formatDuration(timing.distanceBreakMinutes)}, climbing ${formatDuration(timing.climbBreakMinutes)}${packWeight > 0 ? `, pack ${formatDuration(timing.packBreakMinutes)}` : ''}`} />
-          <Stat label="Total time" value={formatDuration(timing.minutes)} />
-          <Stat label="Number of days" value={String(effectiveDays)} note={`${effectiveDays - 1} ${effectiveDays - 1 === 1 ? 'night' : 'nights'} on the trail`} />
-        </dl>
-        <dl className="grid gap-3 mt-4 pt-4 border-t">
-          <Stat label="Start" value={timing.start ? formatDateTime(timing.start) : 'Not set'} />
-          <Stat label="Estimated finish" value={finishAt ? formatDateTime(finishAt) : 'Not set'} note={effectiveDays > 1 && finishAt ? `End of day ${effectiveDays}` : null} />
-        </dl>
-        {dayPlan.startMoved && <p className="mt-2 text-sm text-amber-800">The start is too close to sunset, so hiking begins the next morning.</p>}
-        {dayPlan.tooLong && <p className="mt-2 text-sm text-red-700">The trail needs more than 30 days at this pace; the last day is shown as the rest.</p>}
       </Card>
     </div>
   );
