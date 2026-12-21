@@ -14,7 +14,7 @@ import { buildPlanGpx, downloadText } from './gpxExport.js';
 import { DEFAULT_SET, loadParamSets, storeParamSets, setNames } from './paramSets.js';
 import { trackOnTrail, compareWithPlan, tilesAlongTrail, downloadTiles } from './onTrail.js';
 import { hikeFromAnalysis, hikeFigures, calibrate, loadHikes, storeHikes } from './calibrate.js';
-import { buildPlanFile, readPlanFile, buildPlanLink, readPlanLink, safeFileName, LINK_PREFIX } from './planShare.js';
+import { buildPlanFile, readPlanFile, buildPlanLink, readPlanLink, safeFileName, LINK_PREFIX, browserId } from './planShare.js';
 import {
   MOVING_SPEED_DEFAULT, MOVING_SPEED_MIN, MOVING_SPEED_MAX, BREAK_MIN_PER_KM_DEFAULT, BREAK_MIN_PER_100M_DEFAULT,
   BREAK_INPUT_MAX, RECORDED_MOVING_KMH, estimateTiming, recordedTiming, recordedSpeedByGrade,
@@ -1344,6 +1344,21 @@ export default function TrailAnalyzer() {
         if (shared) restore = { settings: shared.settings, dayEnds: shared.dayEnds ?? [], water: shared.water ?? null, resupply: shared.resupply ?? null };
       }
       if (!result) setError(fit ? 'No positions found in this FIT file.' : 'No route or track points found in this GPX file.');
+      // A link to a plan you shared yourself (#77) opens your own plan, editable: the one it was shared from,
+      // or one with the same name and length; else the link's plan, editable. Only others get it read-only.
+      if (fromLink && result) {
+        const st = restore?.settings ?? {};
+        const mine = st.sharedBy && st.sharedBy === browserId();
+        const plans = await listPlans();
+        const own = plans.filter((p) => !p.readOnly);
+        const sameTrail = (p) => (p.trailName || '') === (st.trailName || '') && Math.abs(p.distanceKm - result.stats.totalDistance) < 0.3;
+        const match = (mine && own.find((p) => p.id === st.sharedFrom)) || own.find(sameTrail);
+        if (match) {
+          await loadFile(new File([match.file], match.fileName), match);
+          return;
+        }
+        if (mine) setReadOnly(false);
+      }
       setReversed(Boolean(restore?.settings?.reversed));
       // Weather and other online data saved with the plan (#63), so it opens without internet
       netCacheRef.current = restore?.net ? { ...restore.net } : { weather: {}, temp: {}, countries: {} };
@@ -1906,6 +1921,7 @@ export default function TrailAnalyzer() {
                     {p.distanceKm.toFixed(1)} km · {p.days} {p.days === 1 ? 'day' : 'days'}
                     {p.settings?.startDateTime && ` · start ${formatDateTime(new Date(p.settings.startDateTime))}`}
                   </span>
+                  {p.readOnly && <span className="mt-1 inline-block text-xs rounded-full bg-sky-100 text-sky-900 px-2 py-0.5">Shared with you · read only</span>}
                 </button>
                 <button type="button" className="px-4 py-3 text-slate-400 hover:text-red-600" onClick={() => removeSavedPlan(p.id)} aria-label={`Delete ${p.trailName || p.fileName}`} title="Delete">
                   <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" /></svg>
@@ -3294,7 +3310,11 @@ export default function TrailAnalyzer() {
     </div>
   );
   // Share the plan (#58): a GPX file with the settings inside, or a link
-  const sharePlan = () => ({ settings: planSettings, dayEnds });
+  // The shared settings say which browser shared them and from which saved plan (#77)
+  const sharePlan = () => ({
+    settings: { ...planSettings, sharedBy: browserId(), sharedFrom: loadedFile ? planId(loadedFile.name, loadedFile.size) : null },
+    dayEnds,
+  });
   const shareFileText = () => buildPlanFile({ name: trailName, points: fileAnalysis.points, plan: { ...sharePlan(), water: waterCache, resupply: resupplyCache } });
   const openShare = async () => {
     setShare({ status: 'building' });
