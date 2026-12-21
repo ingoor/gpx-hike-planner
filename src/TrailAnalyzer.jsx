@@ -3619,10 +3619,18 @@ export default function TrailAnalyzer() {
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-sm">
           <div>
             <div className="text-xs uppercase tracking-wide text-slate-500">Position</div>
-            <div className="font-semibold text-base">km {gps.km.toFixed(1)} of {s.totalDistance.toFixed(1)}</div>
-            <div className={gps.offM > 100 ? 'text-amber-700' : 'text-slate-600'}>
-              {gps.offM > 100 ? `${fmtKm(gps.offM / 1000)} off the trail` : 'On the trail'} · ±{fmtKm(gps.acc / 1000)}
-            </div>
+            {gps.offM > 100 ? (
+              <>
+                <div className="font-semibold text-base text-amber-700">You are {fmtKm(gps.offM / 1000)} away from the trail</div>
+                <div className="text-slate-600">Nearest trail point: {gps.km.toFixed(1)} of {s.totalDistance.toFixed(1)} km along the trail</div>
+              </>
+            ) : (
+              <>
+                <div className="font-semibold text-base">You are on the trail</div>
+                <div className="text-slate-600">{gps.km.toFixed(1)} of {s.totalDistance.toFixed(1)} km along the trail</div>
+              </>
+            )}
+            <div className="text-slate-500">Location accuracy ±{fmtKm(gps.acc / 1000)}</div>
           </div>
           {gps.acc > ROUGH_ACC_M ? (
             <p className="sm:col-span-1 lg:col-span-3 text-amber-700">
