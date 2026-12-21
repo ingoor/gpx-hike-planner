@@ -4,6 +4,13 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>GPX Hike Planner</title>
+    <script>
+      // Dark mode before the first paint, so the page does not flash light (see src/theme.js)
+      try {
+        var d = localStorage.getItem('darkMode');
+        if (d === 'on' || (d !== 'off' && matchMedia('(prefers-color-scheme: dark)').matches)) document.documentElement.classList.add('dark');
+      } catch (e) { /* storage may be blocked */ }
+    </script>
   </head>
   <body>
     <div id="root"></div>
