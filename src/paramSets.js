@@ -1,4 +1,4 @@
-// Parameter sets (#63): named sets of the Additional Parameters, kept in this browser.
+// Parameter sets (#63): named sets of the Hike Plan Parameters, kept in this browser.
 // "Default" always exists; it starts as the app's original values and can be changed, not deleted.
 export const DEFAULT_SET = 'Default';
 const KEY = 'paramSets';
