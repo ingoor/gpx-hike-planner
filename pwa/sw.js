@@ -3,7 +3,7 @@
 /* global VERSION, ASSETS */
 const APP_CACHE = `app-${VERSION}`;
 const TILE_CACHE = 'tiles-v1';
-const TILE_MAX = 6000;
+const TILE_MAX = 20000;
 const BASE = new URL('./', self.location).pathname;
 const TILE_HOSTS = /(^|\.)tile\.openstreetmap\.org$|(^|\.)tile\.opentopomap\.org$/;
 
