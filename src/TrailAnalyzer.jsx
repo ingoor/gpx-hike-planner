@@ -34,6 +34,7 @@ import { findKeySections } from './climbs.js';
 import { fetchDayWeather, summarizeDay, describeCode, trailProfile } from './weather.js';
 import { dayHeat, heatSuggestion } from './heat.js';
 import { loadDark, applyDark, enterLandscape, leaveLandscape } from './theme.js';
+import { clampRange, zoomAround, panRange, elevationDomain, zoomTicks } from './profileZoom.js';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceDot, ReferenceArea, ComposedChart, Bar, BarChart, Cell, Legend } from 'recharts';
 
 // ---------- Constants ----------
@@ -512,6 +513,31 @@ function FitFocus({ focus, points, bounds }) {
       map.fitBounds(bounds, { padding: [20, 20], animate: false });
     }
   }, [map, key, focus, points, bounds]);
+  return null;
+}
+
+// Zooms the map to the section shown on a zoomed elevation profile (#104). Zooming the profile back out
+// returns the map to the selected day or climb, else the whole trail. The map never zooms the profile.
+function FitRange({ range, points, bounds, focus }) {
+  const map = useMap();
+  const shown = useRef(null);
+  const key = range ? `${range[0]}-${range[1]}` : null;
+  useEffect(() => {
+    if (key === shown.current) return undefined;
+    const timer = setTimeout(() => {
+      const had = shown.current !== null;
+      shown.current = key;
+      if (range) {
+        const pts = points.filter((p) => p.distance >= range[0] && p.distance <= range[1]).map((p) => [p.lat, p.lon]);
+        if (pts.length > 1) map.fitBounds(pts, { padding: [30, 30], maxZoom: 16 });
+      } else if (had) {
+        const pts = focus ? points.slice(focus.fromIndex, focus.toIndex + 1).map((p) => [p.lat, p.lon]) : [];
+        if (pts.length > 1) map.fitBounds(pts, { padding: [40, 40], maxZoom: 16 });
+        else map.fitBounds(bounds, { padding: [20, 20] });
+      }
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [map, key, range, points, bounds, focus]);
   return null;
 }
 
@@ -1540,6 +1566,122 @@ export default function TrailAnalyzer() {
     if (hover?.index !== index || hover.source !== 'chart') setHover({ index, source: 'chart' });
   };
 
+  // Zoom of the elevation profile (#104): [fromKm, toKm], or null for the whole trail; reset by a new trail.
+  // Mouse: drag across the graph to zoom to that part, Ctrl + scroll (or a touchpad pinch) zooms, Shift + scroll
+  // moves along. Phone: pinch with two fingers, and move them to go along. The map follows the profile.
+  const [profZoomState, setProfZoomState] = useState({ for: null, range: null });
+  const profZoom = profZoomState.for === analysis ? profZoomState.range : null;
+  const zoomRef = useRef(null);
+  useEffect(() => { zoomRef.current = { range: profZoom, total: s?.totalDistance ?? 0, analysis }; });
+  const setProfZoom = useCallback((range) => setProfZoomState({ for: zoomRef.current.analysis, range }), []);
+  const [profileEl, setProfileEl] = useState(null);
+  const [dragSel, setDragSel] = useState(null);
+  const suppressClickRef = useRef(false);
+  useEffect(() => {
+    const el = profileEl;
+    if (!el) return undefined;
+    // The km under a screen point. The app can be turned a quarter turn (iPhone landscape), then the graph runs down the screen.
+    const at = (clientX, clientY) => {
+      const r = (el.querySelector('.recharts-cartesian-grid') ?? el).getBoundingClientRect();
+      const turned = !!el.closest('.force-landscape');
+      const width = turned ? r.height : r.width;
+      const frac = width > 0 ? (turned ? clientY - r.top : clientX - r.left) / width : 0;
+      const { range, total } = zoomRef.current;
+      const [a, b] = range ?? [0, total];
+      const f = Math.min(1, Math.max(0, frac));
+      return { frac, f, km: a + f * (b - a), rawKm: a + frac * (b - a), width };
+    };
+    let raf = 0;
+    let pending;
+    const schedule = (range) => {
+      pending = range;
+      if (!raf) raf = requestAnimationFrame(() => { raf = 0; setProfZoom(pending); });
+    };
+    const onWheel = (e) => {
+      const { range, total } = zoomRef.current;
+      const scale = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1;
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        const { f, km } = at(e.clientX, e.clientY);
+        const step = Math.max(-1, Math.min(1, e.deltaY * scale * 0.005));
+        schedule(zoomAround(pending !== undefined && raf ? pending : range, total, km, f, Math.exp(step)));
+        return;
+      }
+      const dx = (e.shiftKey ? e.deltaY || e.deltaX : e.deltaX) * scale;
+      if (range && (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY))) {
+        e.preventDefault();
+        const cur = raf ? pending : range;
+        schedule(panRange(cur, total, (dx / at(e.clientX, e.clientY).width) * (cur[1] - cur[0])));
+      }
+    };
+    // Pinch: the km under each finger stays under that finger
+    let pinch = null;
+    const two = (e) => [at(e.touches[0].clientX, e.touches[0].clientY), at(e.touches[1].clientX, e.touches[1].clientY)];
+    const onTouchStart = (e) => {
+      if (e.touches.length !== 2) { pinch = null; return; }
+      e.preventDefault();
+      const [p1, p2] = two(e);
+      pinch = Math.abs(p2.rawKm - p1.rawKm) > 1e-6 ? { km1: p1.rawKm, km2: p2.rawKm } : null;
+    };
+    const onTouchMove = (e) => {
+      if (!pinch || e.touches.length !== 2) return;
+      e.preventDefault();
+      const [p1, p2] = two(e);
+      if (Math.abs(p2.frac - p1.frac) < 0.02) return;
+      const span = (pinch.km2 - pinch.km1) / (p2.frac - p1.frac);
+      if (!(span > 0)) return;
+      const from = pinch.km1 - p1.frac * span;
+      schedule(clampRange(from, from + span, zoomRef.current.total));
+    };
+    const onTouchEnd = (e) => { if (e.touches.length < 2) pinch = null; };
+    // Mouse drag: zoom to the part dragged across
+    let drag = null;
+    const onMouseDown = (e) => {
+      suppressClickRef.current = false;
+      if (e.button !== 0) return;
+      drag = { x: e.clientX, y: e.clientY, km: at(e.clientX, e.clientY).km, moved: false };
+    };
+    const onMouseMove = (e) => {
+      if (!drag) return;
+      const turned = !!el.closest('.force-landscape');
+      if (Math.abs(turned ? e.clientY - drag.y : e.clientX - drag.x) > 6) drag.moved = true;
+      if (drag.moved) setDragSel([drag.km, at(e.clientX, e.clientY).km]);
+    };
+    const onMouseUp = (e) => {
+      if (!drag) return;
+      const d = drag;
+      drag = null;
+      if (!d.moved) return;
+      setDragSel(null);
+      suppressClickRef.current = true;
+      const km = at(e.clientX, e.clientY).km;
+      if (Math.abs(km - d.km) > 0) setProfZoom(clampRange(d.km, km, zoomRef.current.total));
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    el.addEventListener('touchstart', onTouchStart, { passive: false });
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    el.addEventListener('touchend', onTouchEnd);
+    el.addEventListener('touchcancel', onTouchEnd);
+    el.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+    return () => {
+      cancelAnimationFrame(raf);
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEnd);
+      el.removeEventListener('touchcancel', onTouchEnd);
+      el.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+  }, [profileEl, setProfZoom]);
+  const profYDomain = useMemo(() => (profZoom ? elevationDomain(analysis?.points ?? [], profZoom[0], profZoom[1]) : null), [analysis, profZoom]);
+  // Day bands and climb areas are cut to the zoomed part, so their labels stay in view
+  const inZoom = (x1, x2) => (profZoom ? [Math.max(x1, profZoom[0]), Math.min(x2, profZoom[1])] : [x1, x2]);
+  const coarsePointer = typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches;
+
   // Everything that depends on speed, breaks or start time is derived, so it updates on any trail.
   // Total time = moving time + breaks; the finish and the water estimate use the total.
   const timing = useMemo(() => {
@@ -1675,6 +1817,7 @@ export default function TrailAnalyzer() {
     if (!show && selectedSection?.kind === key) setSelectedSectionState({ for: analysis, id: null });
   };
   const handleChartClick = (state) => {
+    if (suppressClickRef.current) { suppressClickRef.current = false; return; }
     const index = Number(state?.activeTooltipIndex);
     const km = Number.isInteger(index) && data[index] ? data[index].distance : null;
     if (km === null) return;
@@ -2729,7 +2872,34 @@ export default function TrailAnalyzer() {
             )}
             {/* The selected day's details, as in the Day by Day plan (#63) */}
             {!maximized && dayWidget}
-            <div className={maximized ? 'flex-1 min-h-0 w-full' : 'h-64 w-full'}>
+            {/* Zoom of the profile (#104) */}
+            <div className="flex flex-wrap items-center justify-end gap-2 mb-1 text-xs">
+              <span className="mr-auto text-slate-500">
+                {profZoom
+                  ? `${profZoom[0].toFixed(1)} – ${profZoom[1].toFixed(1)} of ${s.totalDistance.toFixed(1)} km`
+                  : coarsePointer ? 'Pinch with two fingers to zoom' : 'Drag across the graph to zoom · Ctrl + scroll zooms · Shift + scroll moves'}
+              </span>
+              {mapFocus && (() => {
+                const a = data[mapFocus.fromIndex]?.distance;
+                const b = data[mapFocus.toIndex]?.distance;
+                if (a === undefined || b === undefined) return null;
+                const label = selectedSection ? selectedSection.id : `Day ${selectedLeg?.day}`;
+                return (
+                  <button type="button" onClick={() => setProfZoom(clampRange(a, b, s.totalDistance))}
+                    className="px-2 py-1 rounded-full border border-slate-300 hover:bg-slate-100">
+                    Zoom to {label}
+                  </button>
+                );
+              })()}
+              {profZoom && (
+                <button type="button" onClick={() => setProfZoom(null)}
+                  className="px-2 py-1 rounded-full border border-emerald-600 text-emerald-700 font-medium hover:bg-emerald-50">
+                  ⤢ Whole trail
+                </button>
+              )}
+            </div>
+            <div ref={setProfileEl} style={{ touchAction: 'pan-y' }} onDoubleClick={() => profZoom && setProfZoom(null)}
+              className={`select-none ${maximized ? 'flex-1 min-h-0 w-full' : 'h-64 w-full'}`}>
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart
                   data={data}
@@ -2743,13 +2913,16 @@ export default function TrailAnalyzer() {
                   <XAxis
                     dataKey="distance"
                     type="number"
-                    domain={[0, 'dataMax']}
-                    tickFormatter={(v) => v.toFixed(1)}
+                    domain={profZoom ?? [0, 'dataMax']}
+                    allowDataOverflow={!!profZoom}
+                    ticks={profZoom ? zoomTicks(profZoom[0], profZoom[1]) : undefined}
+                    tickFormatter={(v) => v.toFixed(profZoom && profZoom[1] - profZoom[0] < 1.5 ? 2 : 1)}
                     label={{ value: 'Distance (km)', position: 'insideBottomRight', offset: -5 }}
                   />
                   <YAxis
                     label={{ value: 'Elevation (m)', angle: -90, position: 'insideLeft' }}
-                    domain={[Math.floor(s.minElevation / 50) * 50, Math.ceil(s.maxElevation / 50) * 50]}
+                    domain={profYDomain ?? [Math.floor(s.minElevation / 50) * 50, Math.ceil(s.maxElevation / 50) * 50]}
+                    allowDataOverflow={!!profYDomain}
                   />
                   <Tooltip content={<ProfileTooltip waterPoints={profWater} resupply={profResupply} />} />
                   {map && (
@@ -2772,11 +2945,11 @@ export default function TrailAnalyzer() {
                     isAnimationActive={false}
                   />
                   {/* Hiking days: alternating bands, labelled at the bottom; the selected day is stronger (#30) */}
-                  {multiDay && weatherDays.map((d) => (
+                  {multiDay && weatherDays.map((d) => [d, inZoom(d.fromKm, d.toKm)]).filter(([, [a, b]]) => b > a).map(([d, [a, b]]) => (
                     <ReferenceArea
                       key={`day-${d.day}`}
-                      x1={d.fromKm}
-                      x2={d.toKm}
+                      x1={a}
+                      x2={b}
                       fill={dayColor(d.day)}
                       fillOpacity={selectedLeg?.day === d.day ? 0.2 : 0.07}
                       label={{ value: `Day ${d.day}`, position: 'insideBottomLeft', fontSize: 11, fill: dayColor(d.day) }}
@@ -2785,16 +2958,20 @@ export default function TrailAnalyzer() {
                   {multiDay && weatherDays.slice(1).map((d) => (
                     <ReferenceLine key={`dayline-${d.day}`} x={d.fromKm} stroke={DAY_COLORS[0]} strokeDasharray="5 3" />
                   ))}
-                  {profSections.map((x) => (
+                  {profSections.map((x) => [x, inZoom(x.fromKm, x.toKm)]).filter(([, [a, b]]) => b > a).map(([x, [a, b]]) => (
                     <ReferenceArea
                       key={x.id}
-                      x1={x.fromKm}
-                      x2={x.toKm}
+                      x1={a}
+                      x2={b}
                       fill={SECTION_COLOR[x.kind]}
                       fillOpacity={x.id === selectedSectionId ? 0.18 : 0.06}
                       label={{ value: x.id, position: 'insideTop', fontSize: 11 }}
                     />
                   ))}
+                  {/* Part being dragged across to zoom to (#104) */}
+                  {dragSel && dragSel[1] !== dragSel[0] && (
+                    <ReferenceArea x1={Math.min(...dragSel)} x2={Math.max(...dragSel)} fill="#2563eb" fillOpacity={0.15} stroke="#2563eb" strokeOpacity={0.5} />
+                  )}
                   {/* Water points along the trail, at the elevation of the nearest trail point (#30) */}
                   {profWater.map((wp) => data[wp.atIndex] && (
                     <ReferenceDot
@@ -3038,6 +3215,7 @@ export default function TrailAnalyzer() {
                   <ScaleControl position="bottomleft" metric imperial={false} />
                   <FitBounds bounds={map.bounds} />
                   <FitFocus focus={mapFocus} points={data} bounds={map.bounds} />
+                  <FitRange range={profZoom} points={data} bounds={map.bounds} focus={mapFocus} />
                   {/* Walking direction (#49) */}
                   {arrows.map((a, k) => (
                     <Marker key={`arrow-${k}`} position={[a.lat, a.lon]} icon={arrowIcon(a.angle)} interactive={false} keyboard={false} zIndexOffset={-500} />
