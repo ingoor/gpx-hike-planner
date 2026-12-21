@@ -77,6 +77,10 @@ export function formatDuration(totalMinutes) {
   return `${h} ${h === 1 ? 'hour' : 'hours'} ${m} ${m === 1 ? 'minute' : 'minutes'}`;
 }
 
+// Water amounts are rounded up to the next half or whole litre, never down (#68): 4.1 → 4.5 L, 4.9 → 5 L
+export const roundUpHalf = (v) => Math.ceil(v * 2 - 1e-9) / 2;
+export const waterL = (v) => { const r = roundUpHalf(v); return `${Number.isInteger(r) ? r : r.toFixed(1)} L`; };
+
 // Short hours and minutes: "45 min", "2 h", "10 h 15 min" (#66)
 export const hm = (min) => (min < 60 ? `${min} min` : `${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ''}`);
 
@@ -820,7 +824,7 @@ function DifficultyBadge({ level }) {
 
 function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm, onReset, daylight, difficulty = [], heat = [], resupply = [], weatherDays, sections, onOpenSection, only = null, onClose }) {
   const fmtTime = (d) => d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
-  const litres = (v) => `${v.toFixed(1)} L`;
+  const litres = waterL;
   const rows = legs.map((leg, i) => {
     const dl = daylight[i];
     const w = weatherDays.find((x) => x.day === leg.day);
@@ -831,7 +835,7 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
     return { leg, i, dl, wx, daySections, water: water[i], shops: resupply[i] ?? null };
   });
   const dateLabel = (d) => d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
-  const endKm = (leg, i) => (i < legs.length - 1
+  const endKm = (leg, i) => (i < legs.length - 1 && onEndKm
     ? <EndKmInput key={leg.toKm} leg={leg} totalKm={totalKm} onEndKm={onEndKm} />
     : leg.toKm.toFixed(1));
   const temps = (wx) => (wx ? <>{fmt(wx.maxTemp)}° <span className="text-slate-400">/ {fmt(wx.minTemp)}°</span></> : '–');
@@ -880,7 +884,7 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
     <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5">
       <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2">
         <h3 className="font-semibold text-slate-900">Day by Day Plan</h3>
-        <button type="button" className="text-sm text-emerald-700 underline" onClick={onReset}>Reset day ends</button>
+        {onReset && <button type="button" className="text-sm text-emerald-700 underline" onClick={onReset}>Reset day ends</button>}
       </div>
 
       {/* Sunrise and sunset at the top (#32) */}
@@ -1294,6 +1298,9 @@ export default function TrailAnalyzer() {
   const [savedPlans, setSavedPlans] = useState([]);
   useEffect(() => { listPlans().then(setSavedPlans); }, []);
   const [sharedFile, setSharedFile] = useState(null);
+  // A plan opened from a shared link is read-only (#68): everything can be looked at, no setting changed.
+  // It stays read-only when opened again from Recent plans.
+  const [readOnly, setReadOnly] = useState(false);
   // A shared plan link (#58): "#plan=…" opens the plan, then the link part is removed from the address
   useEffect(() => {
     if (!window.location.hash.startsWith(LINK_PREFIX)) return;
@@ -1307,8 +1314,10 @@ export default function TrailAnalyzer() {
 
   // Reads a GPX or FIT file. Goes on to step 2, unless `restore` (a saved plan) is given:
   // then its settings are put back and the results open at once.
-  const loadFile = async (file, restore = null) => {
+  const loadFile = async (file, restore = null, fromLink = false) => {
     if (!file) return;
+    setReadOnly(fromLink || Boolean(restore?.readOnly));
+    setShowParams(false);
     setLoadedFile(file);
     setFileName(file.name);
     setTrailName(file.name.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' '));
@@ -1383,7 +1392,7 @@ export default function TrailAnalyzer() {
   // The plan from a shared link is opened once it is decoded (#58)
   useEffect(() => {
     if (!sharedFile) return undefined;
-    const timer = setTimeout(() => { setSharedFile(null); loadFile(sharedFile); }, 0);
+    const timer = setTimeout(() => { setSharedFile(null); loadFile(sharedFile, null, true); }, 0);
     return () => clearTimeout(timer);
   }, [sharedFile]); // eslint-disable-line react-hooks/exhaustive-deps
   const removeSavedPlan = async (id) => {
@@ -1829,11 +1838,12 @@ export default function TrailAnalyzer() {
         id: planId(file.name, file.size), fileName: file.name, trailName: settings.trailName, savedAt: Date.now(),
         distanceKm: analysis.stats.totalDistance, days: effectiveDays, settings, dayEnds: ends, file, water: waterCache, resupply: resupplyCache,
         net: { ...netCacheRef.current, savedAt: Date.now() },
+        readOnly,
       });
       if (ok) setSavedPlans(await listPlans());
     }, 500);
     return () => clearTimeout(timer);
-  }, [planKey, analysis, effectiveDays, loadedFile, waterCache, resupplyCache, dayWeather.status, weather.status, countries.status]);
+  }, [planKey, analysis, effectiveDays, loadedFile, waterCache, resupplyCache, dayWeather.status, weather.status, countries.status, readOnly]);
 
   const stepFile = (
     <section className="max-w-xl mx-auto">
@@ -1910,9 +1920,16 @@ export default function TrailAnalyzer() {
       hint={[hint, kmCapText].filter(Boolean).join(' ')}
       value={dayKm} onChange={(v) => setMaxDayKm(clampNumber(v, MAX_DAY_KM_MIN, kmCap))} {...props} />
   );
+  const readOnlyNote = readOnly && (
+    <p className="mb-3 rounded-xl bg-sky-50 border border-sky-200 text-sky-900 text-sm px-3 py-2">
+      <strong>Shared plan, read only.</strong> You can look at everything, but not change the settings.
+    </p>
+  );
   const stepPlan = s && (
     <section className="max-w-xl mx-auto">
+      {readOnlyNote}
       <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 sm:p-6">
+        <fieldset disabled={readOnly} className="min-w-0 disabled:opacity-80">
         <p className="text-sm text-slate-500">Trail</p>
         <h2 className="text-xl font-semibold break-words">{trailName}</h2>
         <p className="text-sm text-slate-600 mt-1">
@@ -2000,6 +2017,7 @@ export default function TrailAnalyzer() {
           </p>
         </div>
 
+        </fieldset>
         <div className="mt-6 flex flex-col-reverse sm:flex-row gap-2 sm:justify-between">
           <button type="button" className={BTN_SECONDARY} onClick={() => setShowParams(true)}>Additional Parameters</button>
           <button
@@ -2008,7 +2026,7 @@ export default function TrailAnalyzer() {
             disabled={!canCalculate}
             onClick={() => { setTab('overview'); setStep(3); }}
           >
-            Calculate Plan
+            {readOnly ? 'Show results' : 'Calculate Plan'}
           </button>
         </div>
       </div>
@@ -2030,7 +2048,8 @@ export default function TrailAnalyzer() {
           <h2 id="paramsTitle" className="text-lg font-semibold">Additional Parameters</h2>
           <button type="button" className="text-2xl leading-none px-2 text-slate-500" aria-label="Close" onClick={closeParams}>×</button>
         </div>
-        <div className="overflow-y-auto px-4 sm:px-6 py-4 space-y-6">
+        <fieldset disabled={readOnly} className="min-w-0 overflow-y-auto px-4 sm:px-6 py-4 space-y-6">
+          {readOnly && <p className="rounded-xl bg-sky-50 border border-sky-200 text-sky-900 text-sm px-3 py-2"><strong>Shared plan, read only.</strong> These are the settings the plan was made with.</p>}
           {/* Parameter sets (#63) */}
           <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3">
             <div className="flex flex-wrap items-end gap-2">
@@ -2171,7 +2190,7 @@ export default function TrailAnalyzer() {
               Hide springs from the water points along the trail (default on)
             </label>
           </ParamGroup>
-        </div>
+        </fieldset>
         <div className="px-4 sm:px-6 py-3 border-t flex justify-end">
           <button type="button" className={BTN_PRIMARY} onClick={closeParams}>Done</button>
         </div>
@@ -2271,12 +2290,12 @@ export default function TrailAnalyzer() {
       totalKm={s.totalDistance}
       selected={selectedDay}
       onSelect={(d) => setSelectedDay(selectedDay === d ? null : d)}
-      onEndKm={(i, km) => {
+      onEndKm={readOnly ? null : (i, km) => {
         const next = Array.from({ length: Math.max(dayEnds.length, i + 1) }, (_, k) => dayEnds[k] ?? null);
         next[i] = km;
         setDayEndsState({ for: splitKey, ends: next });
       }}
-      onReset={() => setDayEndsState({ for: splitKey, ends: [] })}
+      onReset={readOnly ? null : () => setDayEndsState({ for: splitKey, ends: [] })}
       daylight={daylight}
       difficulty={dayDifficulty}
       heat={heatDays.map((h) => ({ day: h.day, level: h.heat.level, peak: h.heat.peak }))}
@@ -2776,6 +2795,7 @@ export default function TrailAnalyzer() {
                     <label key={label} className="flex items-center gap-1">
                       <input
                         type="checkbox"
+                        disabled={readOnly}
                         checked={isTypeShown(label)}
                         onChange={(e) => {
                           if (label === SPRING) setHideSprings(!e.target.checked);
@@ -2787,7 +2807,7 @@ export default function TrailAnalyzer() {
                   ))}
                   <label className="flex items-center gap-1">
                     Max. off trail:
-                    <select className="border rounded px-1" value={wpMaxM} onChange={(e) => setWpMaxM(Number(e.target.value))}>
+                    <select className="border rounded px-1" disabled={readOnly} value={wpMaxM} onChange={(e) => setWpMaxM(Number(e.target.value))}>
                       {WATER_POINT_FILTER_M.map((m) => <option key={m} value={m}>{m < 1000 ? `${m} m` : `${m / 1000} km`}</option>)}
                     </select>
                   </label>
@@ -2858,6 +2878,7 @@ export default function TrailAnalyzer() {
               <label key={g} className="flex items-center gap-1">
                 <input
                   type="checkbox"
+                  disabled={readOnly}
                   checked={!rsHiddenGroups.includes(g)}
                   onChange={(e) => setRsHiddenGroups((cur) => (e.target.checked ? cur.filter((x) => x !== g) : [...cur, g]))}
                 />
@@ -2922,8 +2943,8 @@ export default function TrailAnalyzer() {
       <Card title="Water Needed">
         <dl className="grid grid-cols-2 sm:grid-cols-4 gap-3">
           <Stat label="Number of people" value={String(groupSize)} note="Set in Additional Parameters" />
-          <Stat label="Per person" value={`${water.perPerson.toFixed(1)} L`} note={`${effectiveDays} ${effectiveDays === 1 ? 'day' : 'days'}, ${water.nights} ${water.nights === 1 ? 'night' : 'nights'}`} />
-          <Stat label="Whole group" value={`${water.group.toFixed(1)} L`} />
+          <Stat label="Per person" value={`${waterL(water.perPerson)}`} note={`${effectiveDays} ${effectiveDays === 1 ? 'day' : 'days'}, ${water.nights} ${water.nights === 1 ? 'night' : 'nights'}`} />
+          <Stat label="Whole group" value={`${waterL(water.group)}`} />
           <Stat label="Water per hour" value={`${litresPerHour.toFixed(2)} L/h`} note={weather.status === 'ok' ? `At ${weather.temp.toFixed(1)} °C` : 'Default until a temperature is loaded'} />
         </dl>
         <div className="overflow-x-auto mt-4">
@@ -2943,19 +2964,19 @@ export default function TrailAnalyzer() {
               ].map(([what, how, v]) => (
                 <tr key={what} className="border-t">
                   <td>{what} <span className="text-xs text-slate-500">{how}</span></td>
-                  <td className="text-right">{v.toFixed(1)} L</td>
-                  <td className="text-right">{(v * groupSize).toFixed(1)} L</td>
+                  <td className="text-right">{waterL(v)}</td>
+                  <td className="text-right">{waterL(v * groupSize)}</td>
                 </tr>
               ))}
               <tr className="border-t font-semibold">
                 <td>Total</td>
-                <td className="text-right">{water.perPerson.toFixed(1)} L</td>
-                <td className="text-right">{water.group.toFixed(1)} L</td>
+                <td className="text-right">{waterL(water.perPerson)}</td>
+                <td className="text-right">{waterL(water.group)}</td>
               </tr>
             </tbody>
           </table>
         </div>
-        <button type="button" className="mt-3 text-sm text-emerald-700 underline" onClick={() => setShowParams(true)}>Change water settings</button>
+        <button type="button" className="mt-3 text-sm text-emerald-700 underline" onClick={() => setShowParams(true)}>{readOnly ? 'Show water settings' : 'Change water settings'}</button>
       </Card>
 
       {/* Water per day (#32) */}
@@ -2983,15 +3004,15 @@ export default function TrailAnalyzer() {
                         <span title={pts.map((wp) => `km ${wp.atKm.toFixed(1)} ${wp.type}`).join(', ')}>{pts.length}<span className="text-xs text-slate-500"> (km {pts.slice(0, 4).map((wp) => wp.atKm.toFixed(1)).join(', ')}{pts.length > 4 ? ', …' : ''})</span></span>
                       );
                     })() : waterPoints.status === 'loading' ? '…' : '–'}</td>
-                    <td className="text-right">{dayWater[i].perPerson.toFixed(1)} L</td>
-                    <td className="text-right">{(dayWater[i].perPerson * groupSize).toFixed(1)} L</td>
+                    <td className="text-right">{waterL(dayWater[i].perPerson)}</td>
+                    <td className="text-right">{waterL(dayWater[i].perPerson * groupSize)}</td>
                   </tr>
                 ))}
                 <tr className="border-t font-semibold">
                   <td colSpan={2}>Total</td>
                   <td className="text-right">{waterPoints.status === 'ok' ? shownWaterPoints.length : '–'}</td>
-                  <td className="text-right">{dayWater.reduce((t, w) => t + w.perPerson, 0).toFixed(1)} L</td>
-                  <td className="text-right">{(dayWater.reduce((t, w) => t + w.perPerson, 0) * groupSize).toFixed(1)} L</td>
+                  <td className="text-right">{waterL(dayWater.reduce((t, w) => t + w.perPerson, 0))}</td>
+                  <td className="text-right">{waterL(dayWater.reduce((t, w) => t + w.perPerson, 0) * groupSize)}</td>
                 </tr>
               </tbody>
             </table>
@@ -3028,9 +3049,11 @@ export default function TrailAnalyzer() {
                       Start at <strong>{clock(h.suggestion.start)}</strong> instead of {clock(h.start)}: about {h.suggestion.less} % less heat
                       {h.suggestion.start < daylight[weatherDays.findIndex((w) => w.day === h.day)]?.sunrise ? ' (in the twilight before sunrise)' : ''}.
                     </span>
-                    <button type="button" className="text-emerald-700 underline" onClick={() => applyHeatStart(h)}>
-                      {h.day === 1 ? 'Use this start' : 'Use for the next days'}
-                    </button>
+                    {!readOnly && (
+                      <button type="button" className="text-emerald-700 underline" onClick={() => applyHeatStart(h)}>
+                        {h.day === 1 ? 'Use this start' : 'Use for the next days'}
+                      </button>
+                    )}
                   </div>
                 )}
               </li>
@@ -3252,6 +3275,7 @@ export default function TrailAnalyzer() {
         </div>
         <div className="flex flex-wrap gap-2 items-center">
           {/* Saved plans open with their saved weather and points; Refresh loads them again (#63) */}
+          {readOnly && <span className="text-xs rounded-full bg-sky-100 text-sky-900 px-3 py-1" title="Opened from a shared link: you can look at everything, but not change the settings">Shared plan · read only</span>}
           {!online && <span className="text-xs rounded-full bg-amber-100 text-amber-900 px-3 py-1" title="Weather, water points and other online data are the ones saved with the plan">Offline: saved data</span>}
           {online && planRestored && (
             <button type="button" className={BTN_SECONDARY + ' !py-2 flex items-center gap-2'} onClick={refreshData}
@@ -3378,8 +3402,8 @@ export default function TrailAnalyzer() {
               ['Total hiking time', formatDuration(timing.minutes)],
               ['Difficulty', difficultyLevel],
               ['Moving speed (with pack)', `${timing.packSpeed.toFixed(1)} km/h`],
-              ['Water per person', `${water.perPerson.toFixed(1)} L`],
-              [`Water for ${groupSize} ${groupSize === 1 ? 'person' : 'people'}`, `${water.group.toFixed(1)} L`],
+              ['Water per person', `${waterL(water.perPerson)}`],
+              [`Water for ${groupSize} ${groupSize === 1 ? 'person' : 'people'}`, `${waterL(water.group)}`],
             ].map(([k, v]) => (
               <div key={k} className="rounded-lg bg-slate-50 border border-slate-200 px-2 py-1.5">
                 <div className="text-[10px] uppercase tracking-wide text-slate-500">{k}</div>
@@ -3487,7 +3511,7 @@ export default function TrailAnalyzer() {
                     <td>{sm ? `${fmt(sm.maxTemp)}° / ${fmt(sm.minTemp)}°` : '–'}</td>
                     <td>{sm ? `${fmt(sm.rainChance)} % · ${fmt(sm.precip, 1)} mm` : '–'}</td>
                     <td>{secs || '–'}</td>
-                    <td>{dayWater[i] ? `${dayWater[i].perPerson.toFixed(1)} L` : '–'}</td>
+                    <td>{dayWater[i] ? `${waterL(dayWater[i].perPerson)}` : '–'}</td>
                   </tr>
                 );
               })}
@@ -3531,11 +3555,11 @@ export default function TrailAnalyzer() {
                 {weatherDays.map((d, i) => dayWater[i] && (
                   <tr key={d.day}>
                     <td>{d.start.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'short' })}</td>
-                    <td>{dayWater[i].perPerson.toFixed(1)} L</td>
-                    <td>{(dayWater[i].perPerson * groupSize).toFixed(1)} L</td>
+                    <td>{waterL(dayWater[i].perPerson)}</td>
+                    <td>{waterL(dayWater[i].perPerson * groupSize)}</td>
                   </tr>
                 ))}
-                <tr className="font-semibold"><td>Total</td><td>{water.perPerson.toFixed(1)} L</td><td>{water.group.toFixed(1)} L</td></tr>
+                <tr className="font-semibold"><td>Total</td><td>{waterL(water.perPerson)}</td><td>{waterL(water.group)}</td></tr>
               </tbody>
             </table>
             <div>
