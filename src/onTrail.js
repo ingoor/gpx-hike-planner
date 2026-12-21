@@ -1,0 +1,121 @@
+// On-trail mode (#55): where the hiker is on the planned trail, how that compares with the plan,
+// and the map tiles along the trail for offline use.
+
+const R_KM = 6371;
+const toRad = (d) => (d * Math.PI) / 180;
+const distKm = (aLat, aLon, bLat, bLon) => {
+  const a = Math.sin(toRad(bLat - aLat) / 2) ** 2 + Math.cos(toRad(aLat)) * Math.cos(toRad(bLat)) * Math.sin(toRad(bLon - aLon) / 2) ** 2;
+  return 2 * R_KM * Math.asin(Math.sqrt(a));
+};
+
+// The trail point for a GPS position. Where the trail passes the same place twice (a loop's start and end,
+// an out-and-back), the pass nearer to the last known km wins, so the position does not jump ahead or back.
+// points: [{ lat, lon, distance (km) }]; lastKm: km of the previous fix or null.
+// Returns { index, km, offM }.
+export function trackOnTrail(points, lat, lon, lastKm = null) {
+  const d = points.map((p) => distKm(lat, lon, p.lat, p.lon));
+  let best = 0;
+  d.forEach((v, i) => { if (v < d[best]) best = i; });
+  const near = d[best] + 0.15;
+  let pick = best;
+  if (lastKm !== null) {
+    // Nearness counts most; each km away from the last position costs like 20 m off the trail
+    let score = Infinity;
+    d.forEach((v, i) => {
+      if (v > near) return;
+      const sc = v + 0.02 * Math.abs(points[i].distance - lastKm);
+      if (sc < score) { score = sc; pick = i; }
+    });
+  }
+  return { index: pick, km: points[pick].distance, offM: d[pick] * 1000 };
+}
+
+// Hiking day of a trail point index; legs: [{ day, start, fromIndex, toIndex }]
+export const legAt = (legs, index) => legs.find((l) => index < l.toIndex) ?? legs[legs.length - 1];
+
+// Planned clock time (ms) at a trail point: the day's start plus the planned hiking time to the point.
+// t: hours from the trail start at each point (trailProfile)
+export function plannedAt(legs, t, index) {
+  const leg = legAt(legs, index);
+  if (!leg) return null;
+  return leg.start.getTime() + (t[index] - t[leg.fromIndex]) * 3600000;
+}
+
+// Ahead of (+) or behind (-) the plan, in minutes, and what is left of the day and the next stop.
+// stops: [{ atKm, atIndex, ... }] sorted or not; returns null without a position
+export function compareWithPlan({ legs, t, index, km, now = Date.now(), water = [] }) {
+  if (!legs.length || !t) return null;
+  const leg = legAt(legs, index);
+  const planned = plannedAt(legs, t, index);
+  const hoursLeftToday = Math.max(0, t[leg.toIndex] - t[index]);
+  const next = water.filter((w) => w.atKm > km + 0.05).sort((a, b) => a.atKm - b.atKm)[0] ?? null;
+  return {
+    leg,
+    planned,
+    aheadMin: Math.round((planned - now) / 60000),
+    beforeDayStart: now < leg.start.getTime() && index <= leg.fromIndex + 1,
+    dayKmLeft: Math.max(0, leg.toKm - km),
+    dayHoursLeft: hoursLeftToday,
+    dayEta: now + hoursLeftToday * 3600000,
+    next: next && { ...next, kmAway: next.atKm - km, hoursAway: Math.max(0, t[next.atIndex] - t[index]) },
+  };
+}
+
+// ---------- Map tiles along the trail ----------
+const tileX = (lon, z) => Math.floor(((lon + 180) / 360) * 2 ** z);
+const tileY = (lat, z) => {
+  const r = toRad(lat);
+  return Math.floor(((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2) * 2 ** z);
+};
+
+// Tiles that cover the trail and one tile around it, from zoom `minZ` to `maxZ`.
+// The highest zooms are left out when the total would pass `max`. Returns [{ z, x, y }].
+export function tilesAlongTrail(points, minZ = 12, maxZ = 16, max = 1500) {
+  for (let top = maxZ; top >= minZ; top--) {
+    const out = [];
+    for (let z = minZ; z <= top; z++) {
+      const seen = new Set();
+      for (const p of points) {
+        const x = tileX(p.lon, z);
+        const y = tileY(p.lat, z);
+        for (let dx = -1; dx <= 1; dx++) {
+          for (let dy = -1; dy <= 1; dy++) {
+            const k = `${x + dx}/${y + dy}`;
+            if (!seen.has(k)) { seen.add(k); out.push({ z, x: x + dx, y: y + dy }); }
+          }
+        }
+      }
+    }
+    if (out.length <= max || top === minZ) return out;
+  }
+  return [];
+}
+
+// Tile URL from a Leaflet template: {s} is the subdomain Leaflet picks for the tile (a, b or c),
+// so a saved tile is the very one the map asks for
+export const tileUrl = (template, { z, x, y }) => template
+  .replace('{s}', 'abc'[Math.abs(x + y) % 3]).replace('{z}', z).replace('{x}', x).replace('{y}', y);
+
+// Downloads tiles two at a time, so the tile server is not flooded; the service worker keeps them.
+// onProgress(done, total, failed); stops when signal aborts.
+export async function downloadTiles(tiles, template, onProgress, signal) {
+  let done = 0;
+  let failed = 0;
+  let next = 0;
+  const worker = async () => {
+    while (next < tiles.length && !signal?.aborted) {
+      const tile = tiles[next++];
+      try {
+        const res = await fetch(tileUrl(template, tile), { mode: 'cors', signal });
+        if (!res.ok) failed++;
+      } catch (e) {
+        if (e.name === 'AbortError') return;
+        failed++;
+      }
+      done++;
+      onProgress(done, tiles.length, failed);
+    }
+  };
+  await Promise.all([worker(), worker()]);
+  return { done, failed, stopped: Boolean(signal?.aborted) };
+}

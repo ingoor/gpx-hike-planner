@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
-import { MapContainer, TileLayer, LayersControl, LayerGroup, Pane, Polyline, ScaleControl, CircleMarker, Marker, Tooltip as MapTooltip, useMap, useMapEvents } from 'react-leaflet';
+import { MapContainer, TileLayer, LayersControl, LayerGroup, Pane, Polyline, ScaleControl, CircleMarker, Circle, Marker, Tooltip as MapTooltip, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import {
@@ -12,6 +12,7 @@ import { fetchCountries } from './countries.js';
 import { fetchResupply, RESUPPLY_GROUPS, RESUPPLY_COLOR, RESUPPLY_MAX_M, PLACE_MAX_M } from './resupply.js';
 import { buildPlanGpx, downloadText } from './gpxExport.js';
 import { DEFAULT_SET, loadParamSets, storeParamSets, setNames } from './paramSets.js';
+import { trackOnTrail, compareWithPlan, tilesAlongTrail, downloadTiles } from './onTrail.js';
 import { buildPlanFile, readPlanFile, buildPlanLink, readPlanLink, safeFileName, LINK_PREFIX } from './planShare.js';
 import {
   MOVING_SPEED_DEFAULT, MOVING_SPEED_MIN, MOVING_SPEED_MAX, BREAK_MIN_PER_KM_DEFAULT, BREAK_MIN_PER_100M_DEFAULT,
@@ -340,6 +341,24 @@ function PanTo({ point }) {
   }, [map, point]);
   return null;
 }
+
+// On-trail mode (#55): centres the map on the hiker each time `tick` changes
+function PanToPosition({ pos, tick }) {
+  const map = useMap();
+  useEffect(() => {
+    if (pos && tick) map.setView([pos.lat, pos.lon], Math.max(map.getZoom(), 15), { animate: true });
+  }, [map, tick]); // eslint-disable-line react-hooks/exhaustive-deps
+  return null;
+}
+// Tells which base layer is shown, so "Save map" downloads that layer (#55)
+function BaseLayerWatch({ onChange }) {
+  useMapEvents({ baselayerchange: (e) => onChange(e.name) });
+  return null;
+}
+const TILE_LAYERS = {
+  OpenStreetMap: { url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', maxZoom: 16 },
+  'OpenTopoMap (topographic)': { url: 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', maxZoom: 15 },
+};
 
 // Zooms the map to fit the trail whenever a new trail is loaded
 function FitBounds({ bounds }) {
@@ -1184,6 +1203,27 @@ export default function TrailAnalyzer() {
   // Parameter sets (#63)
   const [paramSets, setParamSets] = useState(() => loadParamSets(FACTORY_PARAMS));
   const [activeSet, setActiveSet] = useState(DEFAULT_SET);
+  // ---------- On-trail mode (#55) ----------
+  // null = off; { status: 'waiting' | 'ok' | 'error', error, lat, lon, acc, time, index, km, offM }
+  const [gps, setGps] = useState(null);
+  const watchIdRef = useRef(null);
+  const trackPointsRef = useRef([]);
+  const [followTick, setFollowTick] = useState(0);
+  const [baseLayer, setBaseLayer] = useState('OpenStreetMap');
+  const [tileDl, setTileDl] = useState(null); // null | { status: 'busy' | 'done' | 'stopped', done, total, failed }
+  const tileAbortRef = useRef(null);
+  const [installEvent, setInstallEvent] = useState(null);
+  const [swReady, setSwReady] = useState(() => typeof navigator !== 'undefined' && Boolean(navigator.serviceWorker?.controller));
+  useEffect(() => {
+    const onPrompt = (e) => { e.preventDefault(); setInstallEvent(e); };
+    window.addEventListener('beforeinstallprompt', onPrompt);
+    navigator.serviceWorker?.ready.then(() => setSwReady(true)).catch(() => {});
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onPrompt);
+      if (watchIdRef.current !== null) navigator.geolocation.clearWatch(watchIdRef.current);
+      tileAbortRef.current?.abort();
+    };
+  }, []);
   // Export file names (#63)
   const [exportName, setExportName] = useState(null);
   const [pdfName, setPdfName] = useState('');
@@ -2209,6 +2249,54 @@ export default function TrailAnalyzer() {
   );
   const dayWidget = selectedLeg && daysTab ? React.cloneElement(daysTab, { only: selectedLeg.day, onClose: () => pickDay(selectedLeg.day) }) : null;
 
+  // ---------- On-trail mode (#55) ----------
+  useEffect(() => { trackPointsRef.current = analysis?.points ?? []; }, [analysis]);
+  const stopOnTrail = () => {
+    if (watchIdRef.current !== null) navigator.geolocation.clearWatch(watchIdRef.current);
+    watchIdRef.current = null;
+    setGps(null);
+  };
+  const startOnTrail = () => {
+    if (!navigator.geolocation) { setGps({ status: 'error', error: 'This device cannot tell its location.' }); return; }
+    setGps({ status: 'waiting' });
+    let first = true;
+    watchIdRef.current = navigator.geolocation.watchPosition(
+      (pos) => {
+        const pts = trackPointsRef.current;
+        if (!pts.length) return;
+        const { latitude: lat, longitude: lon, accuracy: acc } = pos.coords;
+        setGps((prev) => ({
+          status: 'ok', lat, lon, acc, time: pos.timestamp || Date.now(),
+          ...trackOnTrail(pts, lat, lon, prev?.km ?? null),
+        }));
+        if (first) { first = false; setFollowTick((k) => k + 1); }
+      },
+      (err) => setGps((prev) => (prev?.status === 'ok' ? prev : {
+        status: 'error',
+        error: err.code === 1 ? 'Location permission was refused. Allow it for this site in the browser settings.' : 'Your position could not be found yet. Try again in the open.',
+      })),
+      { enableHighAccuracy: true, maximumAge: 10000, timeout: 60000 },
+    );
+  };
+  const showMeOnMap = () => {
+    setTab('elevation');
+    setFollowTick((k) => k + 1);
+    setTimeout(() => mapBoxRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 150);
+  };
+  const saveMapTiles = async () => {
+    const layer = TILE_LAYERS[baseLayer] ?? TILE_LAYERS.OpenStreetMap;
+    const tiles = tilesAlongTrail(data, 12, layer.maxZoom, 1500);
+    tileAbortRef.current?.abort();
+    const controller = new AbortController();
+    tileAbortRef.current = controller;
+    setTileDl({ status: 'busy', done: 0, total: tiles.length, failed: 0, layer: baseLayer });
+    const r = await downloadTiles(tiles, layer.url, (done, total, failed) => setTileDl((d) => ({ ...d, done, total, failed })), controller.signal);
+    setTileDl((d) => ({ ...d, status: r.stopped ? 'stopped' : 'done' }));
+  };
+  const stopTiles = () => tileAbortRef.current?.abort();
+  const onTrailInfo = gps?.status === 'ok' && timeProfile && weatherDays.length
+    ? compareWithPlan({ legs: weatherDays, t: timeProfile.t, index: gps.index, km: gps.km, now: gps.time, water: shownWaterPoints })
+    : null;
   const elevationTab = s && (
     <div ref={elevationTopRef} className="scroll-mt-28">
       {/* Map and elevation graph. When maximised they fill the window: map on top, slightly smaller graph below */}
@@ -2337,6 +2425,12 @@ export default function TrailAnalyzer() {
                       label={{ value: `${selectedWater.type} · ${selectedWater.atKm.toFixed(1)} km`, position: data[selectedWater.atIndex].elevation > (s.minElevation + s.maxElevation) / 2 ? 'bottom' : 'top', offset: 14, fontSize: 12, fontWeight: 600 }}
                     />
                   )}
+                  {/* The hiker's position (#55) */}
+                  {gps?.status === 'ok' && data[gps.index] && <ReferenceLine x={gps.km} stroke="#2563eb" strokeWidth={2} />}
+                  {gps?.status === 'ok' && data[gps.index] && (
+                    <ReferenceDot x={gps.km} y={data[gps.index].elevation} r={6} fill="#2563eb" stroke="#fff" strokeWidth={2}
+                      label={{ value: 'You', position: 'top', fontSize: 12, fill: '#1d4ed8' }} />
+                  )}
                   {/* Point hovered on the map, shown on the graph */}
                   {hover?.source === 'map' && hoverPoint && (
                     <ReferenceLine x={hoverPoint.distance} stroke="#2563eb" strokeDasharray="4 2" />
@@ -2393,6 +2487,7 @@ export default function TrailAnalyzer() {
                       <TileLayer
                         url="https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png"
                         maxZoom={17}
+                        crossOrigin="anonymous"
                         attribution='Map data: &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, SRTM | Map style: &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (<a href="https://creativecommons.org/licenses/by-sa/3.0/">CC-BY-SA</a>)'
                       />
                     </LayersControl.BaseLayer>
@@ -2400,6 +2495,7 @@ export default function TrailAnalyzer() {
                       <TileLayer
                         url="https://tile.openstreetmap.org/{z}/{x}/{y}.png"
                         maxZoom={19}
+                        crossOrigin="anonymous"
                         attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
                       />
                     </LayersControl.BaseLayer>
@@ -2518,6 +2614,17 @@ export default function TrailAnalyzer() {
                       </MapTooltip>
                     </CircleMarker>
                   )}
+                  {/* The hiker's position (#55) */}
+                  {gps?.status === 'ok' && (
+                    <>
+                      {gps.acc > 15 && <Circle center={[gps.lat, gps.lon]} radius={gps.acc} pathOptions={{ color: '#2563eb', weight: 1, fillOpacity: 0.1 }} interactive={false} />}
+                      <CircleMarker center={[gps.lat, gps.lon]} radius={8} pathOptions={{ color: '#fff', weight: 3, fillColor: '#2563eb', fillOpacity: 1 }}>
+                        <MapTooltip direction="top" offset={[0, -8]}>You · km {gps.km.toFixed(1)}</MapTooltip>
+                      </CircleMarker>
+                    </>
+                  )}
+                  <PanToPosition pos={gps?.status === 'ok' ? gps : null} tick={followTick} />
+                  <BaseLayerWatch onChange={setBaseLayer} />
                   <MapHover points={data} onHover={handleMapHover} />
                   <ScaleControl position="bottomleft" metric imperial={false} />
                   <FitBounds bounds={map.bounds} />
@@ -3007,6 +3114,89 @@ export default function TrailAnalyzer() {
     </div>
   );
 
+  // On-trail panel (#55): position against the plan, and getting the app and the map ready for offline
+  const fmtMin = (min) => (min >= 60 ? `${Math.floor(min / 60)} h ${min % 60} min` : `${min} min`);
+  const fmtKm = (km) => (km < 1 ? `${Math.round(km * 1000)} m` : `${km.toFixed(1)} km`);
+  const onTrailPanel = gps && (
+    <Card title="On trail" className="mb-4 !border-blue-200">
+      {gps.status === 'waiting' && <p className="text-sm text-slate-600">Finding your position…</p>}
+      {gps.status === 'error' && <p className="text-sm text-red-700">{gps.error}</p>}
+      {gps.status === 'ok' && (
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-sm">
+          <div>
+            <div className="text-xs uppercase tracking-wide text-slate-500">Position</div>
+            <div className="font-semibold text-base">km {gps.km.toFixed(1)} of {s.totalDistance.toFixed(1)}</div>
+            <div className={gps.offM > 100 ? 'text-amber-700' : 'text-slate-600'}>
+              {gps.offM > 100 ? `${fmtKm(gps.offM / 1000)} off the trail` : 'On the trail'} · ±{Math.round(gps.acc)} m
+            </div>
+          </div>
+          {onTrailInfo && (
+            <div>
+              <div className="text-xs uppercase tracking-wide text-slate-500">Against the plan</div>
+              {onTrailInfo.beforeDayStart ? (
+                <div className="font-semibold text-base">Day {onTrailInfo.leg.day} starts {formatDateTime(onTrailInfo.leg.start)}</div>
+              ) : (
+                <div className={`font-semibold text-base ${onTrailInfo.aheadMin >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>
+                  {Math.abs(onTrailInfo.aheadMin) < 5 ? 'On time' : `${fmtMin(Math.abs(onTrailInfo.aheadMin))} ${onTrailInfo.aheadMin > 0 ? 'ahead' : 'behind'}`}
+                </div>
+              )}
+              <div className="text-slate-600">Planned here at {formatDateTime(new Date(onTrailInfo.planned))}</div>
+            </div>
+          )}
+          {onTrailInfo && (
+            <div>
+              <div className="text-xs uppercase tracking-wide text-slate-500">Day {onTrailInfo.leg.day} end</div>
+              <div className="font-semibold text-base">{fmtKm(onTrailInfo.dayKmLeft)} · {fmtMin(Math.round(onTrailInfo.dayHoursLeft * 60))}</div>
+              <div className="text-slate-600">At this pace about {formatDateTime(new Date(onTrailInfo.dayEta))}</div>
+            </div>
+          )}
+          {onTrailInfo && (
+            <div>
+              <div className="text-xs uppercase tracking-wide text-slate-500">Next water</div>
+              {onTrailInfo.next ? (
+                <>
+                  <div className="font-semibold text-base">{fmtKm(onTrailInfo.next.kmAway)} · {fmtMin(Math.round(onTrailInfo.next.hoursAway * 60))}</div>
+                  <div className="text-slate-600">{onTrailInfo.next.name ? `${onTrailInfo.next.type} ${onTrailInfo.next.name}` : onTrailInfo.next.type} at km {onTrailInfo.next.atKm.toFixed(1)}</div>
+                </>
+              ) : <div className="text-slate-600">{waterPoints.status === 'ok' ? 'No more water points on the plan' : 'Water points not loaded'}</div>}
+            </div>
+          )}
+        </div>
+      )}
+      <div className="mt-3 flex flex-wrap gap-2">
+        {gps.status === 'ok' && <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3 text-sm'} onClick={showMeOnMap}>Show me on the map</button>}
+        {gps.status === 'error' && <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3 text-sm'} onClick={() => { stopOnTrail(); startOnTrail(); }}>Try again</button>}
+      </div>
+      <details className="mt-3 text-sm">
+        <summary className="cursor-pointer font-medium text-slate-700">Get ready for no signal</summary>
+        <ul className="mt-2 space-y-2 text-slate-700">
+          <li>
+            <span className="font-medium">App:</span>{' '}
+            {swReady ? 'saved on this device, it opens without internet.' : 'open the app once with internet (the online site, not a local copy) to save it on this device.'}
+            {installEvent && <button type="button" className="ml-2 underline" onClick={async () => { installEvent.prompt(); await installEvent.userChoice.catch(() => {}); setInstallEvent(null); }}>Install the app</button>}
+            {!installEvent && <span className="block text-slate-500">To add it to the home screen: Android Chrome menu ⋮ → Install app; iPhone Safari Share → Add to Home Screen.</span>}
+          </li>
+          <li><span className="font-medium">Plan:</span> saved on this device with its weather and water points (Recent plans).</li>
+          <li>
+            <span className="font-medium">Map:</span> map areas you look at are kept.{' '}
+            {tileDl?.status === 'busy' ? (
+              <>Saving {tileDl.layer} map along the trail… {tileDl.done} / {tileDl.total}{' '}
+                <button type="button" className="underline" onClick={stopTiles}>Stop</button></>
+            ) : (
+              <>
+                <button type="button" className="underline" onClick={saveMapTiles} disabled={!online || !swReady}>Save the {baseLayer} map along the trail</button>
+                {!online && ' (needs internet)'}
+                {tileDl?.status === 'done' && ` · Saved ${tileDl.total - tileDl.failed} map tiles${tileDl.failed ? `, ${tileDl.failed} failed` : ''}.`}
+                {tileDl?.status === 'stopped' && ` · Stopped at ${tileDl.done} / ${tileDl.total}.`}
+              </>
+            )}
+            <span className="block text-slate-500">Zoom levels 12 to {(TILE_LAYERS[baseLayer] ?? TILE_LAYERS.OpenStreetMap).maxZoom} around the trail, at most 1500 tiles. Choose the map type on the map first.</span>
+          </li>
+        </ul>
+      </details>
+    </Card>
+  );
+
   const stepResults = s && timing && (
     <section>
       <div className="flex flex-wrap items-end justify-between gap-2 mb-3">
@@ -3029,6 +3219,14 @@ export default function TrailAnalyzer() {
               Refresh
             </button>
           )}
+          <button type="button" aria-pressed={gps !== null}
+            className={(gps ? BTN_PRIMARY : BTN_SECONDARY) + ' !py-2 flex items-center gap-2'} onClick={gps ? stopOnTrail : startOnTrail}
+            title="Follow the plan on the trail: your position, ahead of or behind the plan, the day's end and the next water">
+            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3" /><circle cx="12" cy="12" r="7" />
+            </svg>
+            {gps ? 'Stop on trail' : 'On trail'}
+          </button>
           <button type="button" className={BTN_SECONDARY + ' !py-2 flex items-center gap-2'} onClick={openShare}
             title="Send this plan to another device or a hiking partner">
             <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -3051,6 +3249,7 @@ export default function TrailAnalyzer() {
           </button>
         </div>
       </div>
+      {onTrailPanel}
       <nav className="sticky top-[57px] z-[1400] -mx-3 sm:mx-0 px-3 sm:px-0 bg-slate-50/95 backdrop-blur border-b border-slate-200 mb-4" aria-label="Result tabs">
         <div className="flex gap-1 overflow-x-auto py-2" role="tablist">
           {tabs.map(([id, label]) => (
