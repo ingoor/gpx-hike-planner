@@ -1174,10 +1174,10 @@ export default function TrailAnalyzer() {
   // Litres per hour per person typed by the user; null = use the value from the temperature
   const [lphOverride, setLphOverride] = useState(null);
   const [groupSize, setGroupSize] = useState(1);
-  // Plan mode (#28, #29, #66): 'hours' (stop at a max hiking time per day) or 'km' (stop at a max distance
-  // per day). "Stop hiking before sunset" always limits the day too; the number of days follows from the plan.
+  // Plan mode (#28, #29, #66, #70): 'km' (stop at a max distance per day; the default) or 'hours' (stop at a
+  // max hiking time per day). "Stop hiking before sunset" always limits the day too; the number of days follows from the plan.
   // Older plans saved with 'daylight' open as 'hours' with the longest day daylight allows.
-  const [planMode, setPlanMode] = useState('hours');
+  const [planMode, setPlanMode] = useState('km');
   const [maxDayHours, setMaxDayHours] = useState(MAX_DAY_HOURS_DEFAULT);
   const [maxDayKm, setMaxDayKm] = useState(MAX_DAY_KM_DEFAULT);
   // Springs are often dry or not drinkable; hidden from the water points by default (#29)
@@ -1560,16 +1560,26 @@ export default function TrailAnalyzer() {
   const isLoop = data.length > 1 && calculateDistance(data[0].lat, data[0].lon, data[data.length - 1].lat, data[data.length - 1].lon) < 0.2;
   // A click on the elevation profile (#51): a water point within 250 m of it, else the key climb or
   // descent under it, else the hiking day under it. Selected everywhere on the screen.
+  // What the elevation profile shows (#70): climbs, descents, water and resupply points can be hidden from the
+  // legend below it; remembered on this device
+  const [profileHidden, setProfileHidden] = useState(() => {
+    try { return JSON.parse(localStorage.getItem('profileHidden') || '[]'); } catch { return []; }
+  });
+  const toggleProfile = (key, show) => setProfileHidden((cur) => {
+    const next = show ? cur.filter((k) => k !== key) : [...new Set([...cur, key])];
+    try { localStorage.setItem('profileHidden', JSON.stringify(next)); } catch { /* no storage */ }
+    return next;
+  });
   const handleChartClick = (state) => {
     const index = Number(state?.activeTooltipIndex);
     const km = Number.isInteger(index) && data[index] ? data[index].distance : null;
     if (km === null) return;
-    const near = [...shownWaterPoints, ...shownResupply]
+    const near = [...profWater, ...profResupply]
       .map((wp) => ({ wp, d: Math.abs(wp.atKm - km) }))
       .filter((x) => x.d <= 0.25)
       .sort((a, b) => a.d - b.d)[0];
     if (near) { pickWater(near.wp.id, false); return; }
-    const sec = [...keySections.climbs, ...keySections.descents].find((x) => km >= x.fromKm && km <= x.toKm);
+    const sec = profSections.find((x) => km >= x.fromKm && km <= x.toKm);
     if (sec) { selectSection(sec.id); return; }
     const day = weatherDays.length > 1 ? weatherDays.find((d) => km >= d.fromKm && km <= d.toKm) : null;
     if (day) pickDay(day.day);
@@ -1666,6 +1676,9 @@ export default function TrailAnalyzer() {
   const shownResupply = resupply.points
     .filter((r) => !rsHiddenGroups.includes(r.group) && r.offTrailM <= (r.group === 'Village / town' ? PLACE_MAX_M : RESUPPLY_MAX_M))
     .map((r) => ({ ...r, id: `r:${r.id}`, type: r.kind, color: RESUPPLY_COLOR[r.group] }));
+  const profWater = profileHidden.includes('water') ? [] : shownWaterPoints;
+  const profResupply = profileHidden.includes('resupply') ? [] : shownResupply;
+  const profSections = [...keySections.climbs, ...keySections.descents].filter((x) => !profileHidden.includes(x.kind));
   // The point picked in a table, on the map or the graph: a water point or a resupply point
   const selectedWater = selectedWaterState.for === analysis
     ? [...shownWaterPoints, ...shownResupply].find((wp) => wp.id === selectedWaterState.id) ?? null : null;
@@ -1901,8 +1914,8 @@ export default function TrailAnalyzer() {
 
   // ---------- Step 2: main planning parameters ----------
   const planModes = [
-    ['hours', 'By max hiking hours per day', 'Each day ends at this hiking time (breaks included), or earlier before sunset.'],
     ['km', 'By max km per day', 'Each day ends at this distance, or earlier before sunset.'],
+    ['hours', 'By max hiking hours per day', 'Each day ends at this hiking time (breaks included), or earlier before sunset.'],
   ];
   // Max hours and max km per day, held to the longest day daylight allows (#66)
   const clockText = (d) => d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
@@ -2007,19 +2020,27 @@ export default function TrailAnalyzer() {
           </div>
         </fieldset>
 
+        </fieldset>
         <div className="mt-6">
           <label className="block font-semibold mb-1" htmlFor="paramSetPlan">Parameter set</label>
-          <select id="paramSetPlan" className={INPUT} value={activeSet} onChange={(e) => applyParamSet(e.target.value)}>
-            {setNames(paramSets).map((n) => <option key={n} value={n}>{n}</option>)}
-          </select>
+          <div className="flex items-center gap-2">
+            <select id="paramSetPlan" className={INPUT + ' flex-1'} disabled={readOnly} value={activeSet} onChange={(e) => applyParamSet(e.target.value)}>
+              {setNames(paramSets).map((n) => <option key={n} value={n}>{n}</option>)}
+            </select>
+            {/* Opens Additional Parameters (#70) */}
+            <button type="button" className="shrink-0 p-2.5 rounded-xl border border-slate-300 text-slate-600 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-400"
+              onClick={() => setShowParams(true)} aria-label={readOnly ? 'Show the parameters' : 'Edit the parameters'} title={readOnly ? 'Show the parameters (Additional Parameters)' : 'Edit the parameters (Additional Parameters)'}>
+              <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+              </svg>
+            </button>
+          </div>
           <p className={HINT}>
             The Additional Parameters (speed, breaks, pack, water…) used for the plan.{paramsChanged && ' Changed since the set was chosen.'}
           </p>
         </div>
 
-        </fieldset>
-        <div className="mt-6 flex flex-col-reverse sm:flex-row gap-2 sm:justify-between">
-          <button type="button" className={BTN_SECONDARY} onClick={() => setShowParams(true)}>Additional Parameters</button>
+        <div className="mt-6 flex justify-end">
           <button
             type="button"
             className={BTN_PRIMARY}
@@ -2408,7 +2429,7 @@ export default function TrailAnalyzer() {
                     label={{ value: 'Elevation (m)', angle: -90, position: 'insideLeft' }}
                     domain={[Math.floor(s.minElevation / 50) * 50, Math.ceil(s.maxElevation / 50) * 50]}
                   />
-                  <Tooltip content={<ProfileTooltip waterPoints={shownWaterPoints} resupply={shownResupply} />} />
+                  <Tooltip content={<ProfileTooltip waterPoints={profWater} resupply={profResupply} />} />
                   {map && (
                     <defs>
                       <linearGradient id="slopeGradient" x1="0" y1="0" x2="1" y2="0">
@@ -2442,7 +2463,7 @@ export default function TrailAnalyzer() {
                   {multiDay && weatherDays.slice(1).map((d) => (
                     <ReferenceLine key={`dayline-${d.day}`} x={d.fromKm} stroke={DAY_COLORS[0]} strokeDasharray="5 3" />
                   ))}
-                  {[...keySections.climbs, ...keySections.descents].map((x) => (
+                  {profSections.map((x) => (
                     <ReferenceArea
                       key={x.id}
                       x1={x.fromKm}
@@ -2453,7 +2474,7 @@ export default function TrailAnalyzer() {
                     />
                   ))}
                   {/* Water points along the trail, at the elevation of the nearest trail point (#30) */}
-                  {shownWaterPoints.map((wp) => data[wp.atIndex] && (
+                  {profWater.map((wp) => data[wp.atIndex] && (
                     <ReferenceDot
                       key={`wp-${wp.id}`}
                       x={wp.atKm}
@@ -2465,7 +2486,7 @@ export default function TrailAnalyzer() {
                     />
                   ))}
                   {/* Resupply points (#57): small diamonds in their group colour */}
-                  {shownResupply.map((r) => data[r.atIndex] && (
+                  {profResupply.map((r) => data[r.atIndex] && (
                     <ReferenceDot
                       key={`rs-${r.id}`}
                       x={r.atKm}
@@ -2523,16 +2544,18 @@ export default function TrailAnalyzer() {
                   Hiking days
                 </span>
               )}
-              <span className="flex items-center gap-1">
-                <span className="inline-block w-3 h-3 rounded" style={{ background: SECTION_COLOR.climb, opacity: 0.3 }} />C climbs,
-                <span className="inline-block w-3 h-3 rounded" style={{ background: SECTION_COLOR.descent, opacity: 0.3 }} />D descents
-              </span>
-              <span className="flex items-center gap-1">
-                <span className="inline-block w-3 h-3 rounded-full" style={{ background: WATER_POINT_COLOR.true }} />Water points
-              </span>
-              <span className="flex items-center gap-1">
-                <span className="inline-block w-2.5 h-2.5 rotate-45" style={{ background: RESUPPLY_COLOR.Shop }} />Resupply
-              </span>
+              {/* Show or hide these on the profile (#70) */}
+              {[
+                ['climb', 'C climbs', <span key="s" className="inline-block w-3 h-3 rounded" style={{ background: SECTION_COLOR.climb, opacity: 0.3 }} />],
+                ['descent', 'D descents', <span key="s" className="inline-block w-3 h-3 rounded" style={{ background: SECTION_COLOR.descent, opacity: 0.3 }} />],
+                ['water', 'Water points', <span key="s" className="inline-block w-3 h-3 rounded-full" style={{ background: WATER_POINT_COLOR.true }} />],
+                ['resupply', 'Resupply', <span key="s" className="inline-block w-2.5 h-2.5 rotate-45" style={{ background: RESUPPLY_COLOR.Shop }} />],
+              ].map(([key, label, swatch]) => (
+                <label key={key} className="flex items-center gap-1 cursor-pointer select-none">
+                  <input type="checkbox" className="accent-emerald-600" checked={!profileHidden.includes(key)} onChange={(e) => toggleProfile(key, e.target.checked)} />
+                  {swatch}{label}
+                </label>
+              ))}
             </div>
           </div>
 
