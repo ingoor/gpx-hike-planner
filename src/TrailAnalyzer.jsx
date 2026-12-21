@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import { CONFIDENCE, CONFIDENCE_LABEL, ISRAEL_WATER_TYPES, loadIsraelWater, trailInIsrael } from './israelWater.js';
 import { MapContainer, TileLayer, LayersControl, LayerGroup, Pane, Polyline, ScaleControl, CircleMarker, Circle, Marker, Tooltip as MapTooltip, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
@@ -437,6 +438,12 @@ export function waterPointsAlongTrail(waterPoints, trailPoints, maxM = WATER_POI
 }
 
 const WATER_POINT_COLOR = { true: '#0284c7', false: '#9ca3af', null: '#38bdf8' };
+// Points of the fixed Israel dataset (#93) are coloured by confidence instead
+const CONFIDENCE_COLOR = { confirmed: '#0284c7', likely: '#38bdf8', possible: '#f59e0b' };
+const waterColor = (wp) => (wp.confidence && wp.drinkable !== false ? CONFIDENCE_COLOR[wp.confidence] : WATER_POINT_COLOR[wp.drinkable]);
+const waterQuality = (wp) => (wp.confidence ? `Water ${wp.confidence}: ${wp.note}`
+  : wp.drinkable === true ? 'Drinking water' : wp.drinkable === false ? 'Not drinking water' : 'Drinkable: unknown');
+const ISRAEL_ONLINE_LIMIT_MS = 20000; // in Israel the online water search gets this long before the fixed dataset is used
 // Hiking days alternate between these two colours on the profile and the map (#30)
 const DAY_COLORS = ['#6366f1', '#64748b'];
 const dayColor = (day) => DAY_COLORS[(day - 1) % DAY_COLORS.length];
@@ -516,10 +523,11 @@ function ProfileTooltip({ active, payload, waterPoints = [], resupply = [] }) {
       {near.map((wp) => (
         <div key={wp.id} className="mt-1.5 pt-1.5 border-t">
           <div className="flex items-center gap-1 font-medium">
-            <span className="inline-block w-2.5 h-2.5 rounded-full" style={{ background: WATER_POINT_COLOR[wp.drinkable] }} />
+            <span className="inline-block w-2.5 h-2.5 rounded-full" style={{ background: waterColor(wp) }} />
             {wp.type}{wp.name && ` · ${wp.name}`}
           </div>
-          <div>{wp.drinkable === true ? 'Drinking water' : wp.drinkable === false ? 'Not drinking water' : 'Drinkable: unknown'}</div>
+          <div>{waterQuality(wp)}</div>
+          {wp.confidence && wp.hours && <div>Open: {wp.hours}</div>}
           <div>At {wp.atKm.toFixed(1)} km, {Math.round(wp.offTrailM)} m off the trail</div>
         </div>
       ))}
@@ -1279,16 +1287,19 @@ export default function TrailAnalyzer() {
   const [countries, setCountries] = useState({ status: 'idle', list: [] });
   // Water point filters (#25): types shown and maximum distance off the trail
   const [wpHiddenTypes, setWpHiddenTypes] = useState(() => loadFilters().wpHiddenTypes ?? []);
+  // Confidence levels hidden, for the fixed Israel dataset (#93)
+  const [wpHiddenConfidence, setWpHiddenConfidence] = useState(() => loadFilters().wpHiddenConfidence ?? []);
   const [wpMaxM, setWpMaxM] = useState(() => loadFilters().wpMaxM ?? WATER_POINT_FILTER_DEFAULT_M);
   // Map layers switched off in the map's layer menu (#85)
   const [hiddenOverlays, setHiddenOverlays] = useState(() => loadFilters().hiddenOverlays ?? []);
   // The filters belong to the person, not to the plan (#85): changing one saves it in this browser, and every
   // plan opens with them. Only a shared read-only plan shows the filters it was shared with.
-  const FILTER_SETTERS = { wpHiddenTypes: setWpHiddenTypes, wpMaxM: setWpMaxM, rsHiddenGroups: setRsHiddenGroups, hideSprings: setHideSprings, baseLayer: setBaseLayer, hiddenOverlays: setHiddenOverlays };
+  const FILTER_SETTERS = { wpHiddenTypes: setWpHiddenTypes, wpHiddenConfidence: setWpHiddenConfidence, wpMaxM: setWpMaxM, rsHiddenGroups: setRsHiddenGroups, hideSprings: setHideSprings, baseLayer: setBaseLayer, hiddenOverlays: setHiddenOverlays };
   const changeFilter = (key, value) => { FILTER_SETTERS[key](value); saveFilter(key, value); };
   const openFilters = (st, shared) => {
     const mine = shared ? {} : loadFilters();
     setWpHiddenTypes(mine.wpHiddenTypes ?? st.wpHiddenTypes ?? []);
+    setWpHiddenConfidence(mine.wpHiddenConfidence ?? st.wpHiddenConfidence ?? []);
     setWpMaxM(mine.wpMaxM ?? st.wpMaxM ?? WATER_POINT_FILTER_DEFAULT_M);
     setRsHiddenGroups(mine.rsHiddenGroups ?? st.rsHiddenGroups ?? []);
     setHideSprings(mine.hideSprings ?? st.hideSprings ?? true);
@@ -1419,7 +1430,7 @@ export default function TrailAnalyzer() {
   const planSettings = {
     trailName, startDateTime, planMode, maxDayHours, maxDayKm, movingSpeed, breakPerKm, breakPer100m,
     packWeight, packBreakRate, bodyWeightText, lphOverride, groupSize, hideSprings, morningStart,
-    stopBeforeSunset, overnightLitres, ascentMl, wpHiddenTypes, wpMaxM, reversed, rsHiddenGroups,
+    stopBeforeSunset, overnightLitres, ascentMl, wpHiddenTypes, wpHiddenConfidence, wpMaxM, reversed, rsHiddenGroups,
     startKm, paramSet: activeSet, calibration,
   };
   const applySettings = (st = {}, ends = [], result = null) => {
@@ -1711,7 +1722,11 @@ export default function TrailAnalyzer() {
 
   // Springs follow the "Hide springs" setting (#29); the other types their tick boxes (#25)
   const isTypeShown = (type) => (type === SPRING ? !hideSprings : !wpHiddenTypes.includes(type));
-  const shownWaterPoints = waterPoints.points.filter((wp) => wp.offTrailM <= wpMaxM && isTypeShown(wp.type));
+  const shownWaterPoints = waterPoints.points.filter((wp) => wp.offTrailM <= wpMaxM && isTypeShown(wp.type) && !wpHiddenConfidence.includes(wp.confidence));
+  const fixedWater = waterPoints.status === 'ok' && waterPoints.fixedDate; // the fixed Israel dataset is shown (#93)
+  const countOfType = (label) => waterPoints.points.filter((wp) => wp.type === label).length;
+  // The fixed dataset has many types: only those near this trail are listed
+  const waterTypeLabels = fixedWater ? ISRAEL_WATER_TYPES.filter((t) => countOfType(t) > 0) : WATER_TYPES.map(([, , label]) => label);
   // Resupply points shown (#57): same shape as water points (type = kind), with their group colour
   const shownResupply = resupply.points
     .filter((r) => !rsHiddenGroups.includes(r.group) && r.offTrailM <= (r.group === 'Village / town' ? PLACE_MAX_M : RESUPPLY_MAX_M))
@@ -1741,11 +1756,17 @@ export default function TrailAnalyzer() {
       const show = (cache, extra = {}) => setWaterPoints({ status: 'ok', points: waterPointsAlongTrail(cache.points, analysis.points), cachedAt: cache.restored ? cache.fetchedAt : null, ...extra });
       if (waterCache && (waterCache.gen ?? 0) >= refreshKey) { show(waterCache); return; }
       setWaterPoints({ status: 'loading', points: [] });
-      fetchWaterPoints(map.bounds, controller.signal)
+      // In Israel a fixed dataset stands in when the online search fails or takes too long (#93)
+      const israel = !waterCache && trailInIsrael(analysis.points);
+      fetchWaterPoints(map.bounds, israel ? AbortSignal.any([controller.signal, AbortSignal.timeout(ISRAEL_ONLINE_LIMIT_MS)]) : controller.signal)
         .then((wps) => setWaterCache({ fetchedAt: Date.now(), points: wps, gen: refreshKey }))
-        .catch((e) => {
-          if (e.name === 'AbortError') return;
-          if (waterCache) show({ ...waterCache, restored: true }, { refreshFailed: true });
+        .catch(async () => {
+          if (controller.signal.aborted) return;
+          if (waterCache) { show({ ...waterCache, restored: true }, { refreshFailed: true }); return; }
+          // Not kept with the plan, so the online search is tried again the next time it opens
+          const fixed = israel ? await loadIsraelWater(map.bounds).catch(() => null) : null;
+          if (controller.signal.aborted) return;
+          if (fixed) show(fixed, { fixedDate: fixed.date });
           else setWaterPoints({ status: 'error', points: [] });
         });
     }, 0);
@@ -2694,7 +2715,7 @@ export default function TrailAnalyzer() {
                       x={wp.atKm}
                       y={data[wp.atIndex].elevation}
                       r={5}
-                      fill={WATER_POINT_COLOR[wp.drinkable]}
+                      fill={waterColor(wp)}
                       stroke="#fff"
                       strokeWidth={1.5}
                     />
@@ -2716,7 +2737,7 @@ export default function TrailAnalyzer() {
                       x={selectedWater.atKm}
                       y={data[selectedWater.atIndex].elevation}
                       r={9}
-                      fill={selectedWater.color ?? WATER_POINT_COLOR[selectedWater.drinkable]}
+                      fill={selectedWater.color ?? waterColor(selectedWater)}
                       stroke="#0f172a"
                       strokeWidth={3}
                       label={{ value: `${selectedWater.type} · ${selectedWater.atKm.toFixed(1)} km`, position: data[selectedWater.atIndex].elevation > (s.minElevation + s.maxElevation) / 2 ? 'bottom' : 'top', offset: 14, fontSize: 12, fontWeight: 600 }}
@@ -2805,15 +2826,13 @@ export default function TrailAnalyzer() {
                             pane="waterPoints"
                             center={[wp.lat, wp.lon]}
                             radius={6}
-                            pathOptions={{ color: '#fff', weight: 2, fillColor: WATER_POINT_COLOR[wp.drinkable], fillOpacity: 1 }}
+                            pathOptions={{ color: '#fff', weight: 2, fillColor: waterColor(wp), fillOpacity: 1 }}
                             eventHandlers={{ click: () => pickWater(wp.id, false) }}
                           >
                             <MapTooltip direction="top" offset={[0, -6]}>
                               <strong>{wp.type}</strong>{wp.name && ` · ${wp.name}`}<br />
-                              {wp.drinkable === true && 'Drinking water'}
-                              {wp.drinkable === false && 'Not drinking water'}
-                              {wp.drinkable === null && 'Drinkable: unknown'}
-                              <br />
+                              {waterQuality(wp)}<br />
+                              {wp.confidence && wp.hours && <>Open: {wp.hours}<br /></>}
                               At {wp.atKm.toFixed(1)} km, {Math.round(wp.offTrailM)} m off the trail
                             </MapTooltip>
                           </CircleMarker>
@@ -2891,7 +2910,7 @@ export default function TrailAnalyzer() {
                       key={`sel-${selectedWater.id}`}
                       center={[selectedWater.lat, selectedWater.lon]}
                       radius={11}
-                      pathOptions={{ color: '#0f172a', weight: 3, fillColor: selectedWater.color ?? WATER_POINT_COLOR[selectedWater.drinkable], fillOpacity: 1 }}
+                      pathOptions={{ color: '#0f172a', weight: 3, fillColor: selectedWater.color ?? waterColor(selectedWater), fillOpacity: 1 }}
                       eventHandlers={{ click: () => pickWater(selectedWater.id, false) }}
                     >
                       <MapTooltip permanent direction="top" offset={[0, -10]}>
@@ -2997,9 +3016,12 @@ export default function TrailAnalyzer() {
                     <span className="inline-block w-3 h-3 rounded-full" style={{ background: SECTION_COLOR.descent }} />D descent
                   </div>
                   <div className="font-bold mt-2 mb-1">Water Points</div>
-                  {[['true', 'Drinking water'], ['null', 'Drinkable: unknown'], ['false', 'Not drinking water']].map(([k, label]) => (
+                  {(fixedWater
+                    ? [...CONFIDENCE.map(([c, label]) => [c, label, CONFIDENCE_COLOR[c]]), ['no', 'Not drinking water', WATER_POINT_COLOR.false]]
+                    : [['true', 'Drinking water', WATER_POINT_COLOR.true], ['null', 'Drinkable: unknown', WATER_POINT_COLOR.null], ['false', 'Not drinking water', WATER_POINT_COLOR.false]]
+                  ).map(([k, label, color]) => (
                     <div key={k} className="flex items-center gap-2">
-                      <span className="inline-block w-3 h-3 rounded-full border border-white" style={{ background: WATER_POINT_COLOR[k] }} />
+                      <span className="inline-block w-3 h-3 rounded-full border border-white" style={{ background: color }} />
                       {label}
                     </div>
                   ))}
@@ -3028,9 +3050,15 @@ export default function TrailAnalyzer() {
                   <button type="button" className="text-sky-700 underline" onClick={() => { setWaterCache(null); setWaterPointsTry((n) => n + 1); }}>Try again</button>
                 </p>
               )}
+              {fixedWater && (
+                <p className="mb-3 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 px-3 py-2 text-sm">
+                  The online water search did not answer, so these points come from the fixed Israel dataset of {new Date(`${fixedWater}T12:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}. Springs are not in it.{' '}
+                  <button type="button" className="underline font-medium" onClick={() => { setWaterCache(null); setWaterPointsTry((n) => n + 1); }}>Try online again</button>
+                </p>
+              )}
               {waterPoints.status === 'ok' && waterPoints.points.length > 0 && (
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-2 mb-3 text-sm">
-                  {WATER_TYPES.map(([, , label]) => (
+                  {waterTypeLabels.map((label) => (
                     <label key={label} className="flex items-center gap-1">
                       <input
                         type="checkbox"
@@ -3041,9 +3069,26 @@ export default function TrailAnalyzer() {
                           else changeFilter('wpHiddenTypes', e.target.checked ? wpHiddenTypes.filter((t) => t !== label) : [...wpHiddenTypes, label]);
                         }}
                       />
-                      {label} ({waterPoints.points.filter((wp) => wp.type === label).length})
+                      {label} ({countOfType(label)})
                     </label>
                   ))}
+                  {fixedWater && (
+                    <fieldset className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                      <legend className="float-left mr-3">Confidence:</legend>
+                      {CONFIDENCE.map(([key, label]) => (
+                        <label key={key} className="flex items-center gap-1">
+                          <input
+                            type="checkbox"
+                            disabled={readOnly}
+                            checked={!wpHiddenConfidence.includes(key)}
+                            onChange={(e) => changeFilter('wpHiddenConfidence', e.target.checked ? wpHiddenConfidence.filter((c) => c !== key) : [...wpHiddenConfidence, key])}
+                          />
+                          <span className="inline-block w-2.5 h-2.5 rounded-full" style={{ background: CONFIDENCE_COLOR[key] }} />
+                          {label} ({waterPoints.points.filter((wp) => wp.confidence === key).length})
+                        </label>
+                      ))}
+                    </fieldset>
+                  )}
                   <label className="flex items-center gap-1">
                     Max. off trail:
                     <select className="border rounded px-1" disabled={readOnly} value={wpMaxM} onChange={(e) => changeFilter('wpMaxM', Number(e.target.value))}>
@@ -3074,7 +3119,7 @@ export default function TrailAnalyzer() {
                       <th className="font-semibold">At km</th>
                       <th className="font-semibold">Type</th>
                       <th className="font-semibold">Name</th>
-                      <th className="font-semibold">Drinkable</th>
+                      {fixedWater ? <><th className="font-semibold">Confidence</th><th className="font-semibold">Open</th></> : <th className="font-semibold">Drinkable</th>}
                       <th className="font-semibold text-right">Off trail</th>
                     </tr>
                   </thead>
@@ -3089,7 +3134,12 @@ export default function TrailAnalyzer() {
                         <td>{wp.atKm.toFixed(1)}</td>
                         <td>{wp.type}</td>
                         <td>{wp.name || '–'}</td>
-                        <td>{wp.drinkable === true ? 'Yes' : wp.drinkable === false ? 'No' : 'Unknown'}</td>
+                        {fixedWater ? (
+                          <>
+                            <td title={wp.note}><span className="inline-block w-2.5 h-2.5 rounded-full mr-1" style={{ background: waterColor(wp) }} />{CONFIDENCE_LABEL[wp.confidence]}</td>
+                            <td className="max-w-[14rem] truncate" title={wp.hours}>{wp.hours || '–'}</td>
+                          </>
+                        ) : <td>{wp.drinkable === true ? 'Yes' : wp.drinkable === false ? 'No' : 'Unknown'}</td>}
                         <td className="text-right">{Math.round(wp.offTrailM)} m</td>
                       </tr>
                     ))}
@@ -3098,7 +3148,10 @@ export default function TrailAnalyzer() {
                 </div>
               )}
               <p className="text-xs text-gray-500 mt-2">
-                Springs, taps and drinking water up to {WATER_POINT_MAX_M / 1000} km off the trail, from OpenStreetMap. The filters also apply to the map and the graph. Click a row to show the point on the map and the elevation graph; click again to clear. Check locally that they flow.
+                {fixedWater
+                  ? `Places with water up to ${WATER_POINT_MAX_M / 1000} km off the trail, derived from OpenStreetMap (© OpenStreetMap contributors, ODbL). Confirmed: a mapped drinking water point or tap. Likely: a place that usually has a tap. Possible: a tap is not certain.`
+                  : `Springs, taps and drinking water up to ${WATER_POINT_MAX_M / 1000} km off the trail, from OpenStreetMap.`}{' '}
+                The filters also apply to the map and the graph. Click a row to show the point on the map and the elevation graph; click again to clear. Check locally that they flow.
               </p>
       </Section>
       {/* Resupply points (#57) */}
@@ -3699,7 +3752,7 @@ export default function TrailAnalyzer() {
             ))}
             <Line type="monotone" dataKey="elevation" stroke={map ? 'url(#reportSlopeGradient)' : '#475569'} strokeWidth={2} dot={false} isAnimationActive={false} />
             {shownWaterPoints.map((wp) => data[wp.atIndex] && (
-              <ReferenceDot key={`rwp-${wp.id}`} x={wp.atKm} y={data[wp.atIndex].elevation} r={3.5} fill={WATER_POINT_COLOR[wp.drinkable]} stroke="#fff" />
+              <ReferenceDot key={`rwp-${wp.id}`} x={wp.atKm} y={data[wp.atIndex].elevation} r={3.5} fill={waterColor(wp)} stroke="#fff" />
             ))}
           </LineChart>
         </section>
@@ -3719,7 +3772,7 @@ export default function TrailAnalyzer() {
                 ))}
                 {map.lines.map((line, i) => <Polyline key={i} positions={line.positions} pathOptions={{ color: line.color, weight: 4, opacity: 0.9 }} />)}
                 {shownWaterPoints.map((wp) => (
-                  <CircleMarker key={`rmwp-${wp.id}`} center={[wp.lat, wp.lon]} radius={5} pathOptions={{ color: '#fff', weight: 2, fillColor: WATER_POINT_COLOR[wp.drinkable], fillOpacity: 1 }} />
+                  <CircleMarker key={`rmwp-${wp.id}`} center={[wp.lat, wp.lon]} radius={5} pathOptions={{ color: '#fff', weight: 2, fillColor: waterColor(wp), fillOpacity: 1 }} />
                 ))}
                 {multiDay && weatherDays.map((d) => data[d.fromIndex] && (
                   <Marker key={`rds-${d.day}`} position={[data[d.fromIndex].lat, data[d.fromIndex].lon]} icon={badgeIcon(d.day, dayColor(d.day))} />
@@ -3816,7 +3869,7 @@ export default function TrailAnalyzer() {
               {waterPoints.status !== 'ok' ? <p className="text-slate-500">Not loaded.</p> : shownWaterPoints.length === 0 ? <p className="text-slate-500">None within the filters.</p> : (
                 <ul>
                   {shownWaterPoints.slice(0, 25).map((wp) => (
-                    <li key={wp.id}>km {wp.atKm.toFixed(1)}: {wp.type}{wp.name && ` (${wp.name})`}, {Math.round(wp.offTrailM)} m off trail{wp.drinkable === false && ', not drinkable'}</li>
+                    <li key={wp.id}>km {wp.atKm.toFixed(1)}: {wp.type}{wp.name && ` (${wp.name})`}, {Math.round(wp.offTrailM)} m off trail{wp.confidence && `, ${wp.confidence}`}{wp.drinkable === false && ', not drinkable'}</li>
                   ))}
                   {shownWaterPoints.length > 25 && <li>… and {shownWaterPoints.length - 25} more</li>}
                 </ul>

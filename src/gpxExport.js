@@ -50,7 +50,8 @@ export function buildPlanGpx({ name, points, days, sections, water, fmt }) {
   });
 
   water.forEach((w) => {
-    const drink = w.drinkable === true ? 'Drinking water' : w.drinkable === false ? 'Not drinking water' : 'Drinkable: unknown';
+    const drink = w.confidence ? `Water ${w.confidence}: ${w.note}`
+      : w.drinkable === true ? 'Drinking water' : w.drinkable === false ? 'Not drinking water' : 'Drinkable: unknown';
     out.push(wpt(w, w.name ? `${w.type}: ${w.name}` : w.type,
       `At km ${w.atKm.toFixed(1)}, ${Math.round(w.offTrailM)} m off the trail. ${drink}. Check locally that it flows.`,
       'Drinking Water', 'Water'));
