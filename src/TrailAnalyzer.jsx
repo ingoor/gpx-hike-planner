@@ -1292,7 +1292,7 @@ export default function TrailAnalyzer() {
   const [rsHiddenConfidence, setRsHiddenConfidence] = useState(() => loadFilters().rsHiddenConfidence ?? []);
   // Water points as loaded from OpenStreetMap, kept with the saved plan (#59): { fetchedAt, points } | null
   const [waterCache, setWaterCache] = useState(null);
-  // The offline Israel lists can also be chosen while the online search works (#97); not saved, reset per trail
+  // The offline Israel lists can also be chosen while the online search works (#97); saved with the plan
   const [waterOffline, setWaterOffline] = useState(false);
   const [resupplyOffline, setResupplyOffline] = useState(false);
   // Countries the trail passes through (#49): { status: 'idle' | 'loading' | 'ok' | 'error', list: [{ code, name }] }
@@ -1414,6 +1414,8 @@ export default function TrailAnalyzer() {
         if (mine) { locked = false; setReadOnly(false); }
       }
       setReversed(Boolean(restore?.settings?.reversed));
+      setWaterOffline(Boolean(restore?.settings?.waterOffline));
+      setResupplyOffline(Boolean(restore?.settings?.resupplyOffline));
       // Weather and other online data saved with the plan (#63), so it opens without internet
       netCacheRef.current = restore?.net ? { ...restore.net } : { weather: {}, countries: {} };
       setPlanRestored(Boolean(restore));
@@ -1445,7 +1447,7 @@ export default function TrailAnalyzer() {
     trailName, startDateTime, planMode, maxDayHours, maxDayKm, movingSpeed, breakPerKm, breakPer100m,
     packWeight, packBreakRate, bodyWeightText, lphOverride, groupSize, hideSprings, morningStart,
     stopBeforeSunset, overnightLitres, ascentMl, wpHiddenTypes, wpHiddenConfidence, wpMaxM, reversed, rsHiddenGroups, rsHiddenTypes, rsHiddenConfidence,
-    startKm, paramSet: activeSet, calibration,
+    waterOffline, resupplyOffline, startKm, paramSet: activeSet, calibration,
   };
   const applySettings = (st = {}, ends = [], result = null) => {
     const set = (v, fn) => { if (v !== undefined) fn(v); };
@@ -1771,7 +1773,6 @@ export default function TrailAnalyzer() {
   const waterPointsOnDay = (d, i) => shownWaterPoints.filter((wp) => wp.atKm >= d.fromKm && (i === weatherDays.length - 1 ? wp.atKm <= d.toKm + 1e-9 : wp.atKm < d.toKm));
 
   const israelTrail = useMemo(() => Boolean(fileAnalysis && trailInIsrael(fileAnalysis.points)), [fileAnalysis]);
-  useEffect(() => { setWaterOffline(false); setResupplyOffline(false); }, [fileAnalysis]);
 
   // Water points are loaded once per trail, or taken from the saved plan (#59)
   useEffect(() => {
