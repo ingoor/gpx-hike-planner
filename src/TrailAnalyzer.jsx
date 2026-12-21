@@ -33,6 +33,7 @@ import {
 import { findKeySections } from './climbs.js';
 import { fetchDayWeather, summarizeDay, describeCode, trailProfile } from './weather.js';
 import { dayHeat, heatSuggestion } from './heat.js';
+import { loadDark, applyDark, enterLandscape, leaveLandscape } from './theme.js';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceDot, ReferenceArea, ComposedChart, Bar, BarChart, Cell, Legend } from 'recharts';
 
 // ---------- Constants ----------
@@ -632,7 +633,7 @@ function CompareCard({ label, planned, actual, plannedText, actualText, opts }) 
         )}
       </div>
       <div className="mt-3 space-y-1.5 text-xs text-slate-500">
-        <div className="grid grid-cols-[4.5rem_1fr] items-center gap-2"><span>Actual</span>{bar(actual, '#0f172a')}</div>
+        <div className="grid grid-cols-[4.5rem_1fr] items-center gap-2"><span>Actual</span>{bar(actual, 'var(--color-slate-900)')}</div>
         <div className="grid grid-cols-[4.5rem_1fr] items-center gap-2"><span>Planned</span>{bar(planned, '#94a3b8')}</div>
         <div className="text-right">Planned: {plannedText}</div>
       </div>
@@ -1322,6 +1323,32 @@ export default function TrailAnalyzer() {
   const [step, setStep] = useState(1);
   const [tab, setTab] = useState('overview');
   const [showParams, setShowParams] = useState(false);
+  // Menu at the top right: the actions that are rarely used, landscape view and dark mode
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef(null);
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    const onDown = (e) => { if (menuRef.current && !menuRef.current.contains(e.target)) setMenuOpen(false); };
+    const onKey = (e) => { if (e.key === 'Escape') setMenuOpen(false); };
+    document.addEventListener('pointerdown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('pointerdown', onDown); window.removeEventListener('keydown', onKey); };
+  }, [menuOpen]);
+  const [dark, setDark] = useState(loadDark);
+  const toggleDark = () => { applyDark(!dark); setDark(!dark); };
+  // Landscape view: null, 'native' (screen turned, full screen) or 'rotated' (the app drawn turned)
+  const [landscape, setLandscape] = useState(null);
+  const toggleLandscape = async () => {
+    if (landscape) { await leaveLandscape(landscape); setLandscape(null); return; }
+    setLandscape(await enterLandscape());
+  };
+  useEffect(() => {
+    if (landscape !== 'native') return undefined;
+    // Leaving full screen (the back button) ends the landscape view
+    const onChange = () => { if (!document.fullscreenElement) setLandscape(null); };
+    document.addEventListener('fullscreenchange', onChange);
+    return () => document.removeEventListener('fullscreenchange', onChange);
+  }, [landscape]);
   // Printable plan report (#34), shown instead of the app
   const [showReport, setShowReport] = useState(null); // the time the report was opened, or null
 
@@ -2775,14 +2802,14 @@ export default function TrailAnalyzer() {
                     />
                   ))}
                   {/* Water point picked in the table (#46) */}
-                  {selectedWater && data[selectedWater.atIndex] && <ReferenceLine x={selectedWater.atKm} stroke="#0f172a" strokeDasharray="4 2" />}
+                  {selectedWater && data[selectedWater.atIndex] && <ReferenceLine x={selectedWater.atKm} stroke="currentColor" strokeDasharray="4 2" />}
                   {selectedWater && data[selectedWater.atIndex] && (
                     <ReferenceDot
                       x={selectedWater.atKm}
                       y={data[selectedWater.atIndex].elevation}
                       r={9}
                       fill={selectedWater.color ?? waterColor(selectedWater)}
-                      stroke="#0f172a"
+                      stroke="currentColor"
                       strokeWidth={3}
                       label={{ value: `${selectedWater.type} · ${selectedWater.atKm.toFixed(1)} km`, position: data[selectedWater.atIndex].elevation > (s.minElevation + s.maxElevation) / 2 ? 'bottom' : 'top', offset: 14, fontSize: 12, fontWeight: 600 }}
                     />
@@ -3010,7 +3037,7 @@ export default function TrailAnalyzer() {
                   aria-label={maximized ? 'Back to normal view' : 'Maximise map and elevation profile'}
                   className="absolute top-[82px] left-[10px] z-[1000] w-[34px] h-[34px] flex items-center justify-center bg-white rounded border-2 border-black/20 bg-clip-padding hover:bg-gray-100 cursor-pointer"
                 >
-                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#333" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" className="text-slate-700" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     {maximized
                       ? <path d="M6 1v5H1M10 1v5h5M6 15v-5H1M10 15v-5h5" />
                       : <path d="M1 6V1h5M15 6V1h-5M1 10v5h5M15 10v5h-5" />}
@@ -3675,46 +3702,9 @@ export default function TrailAnalyzer() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2 items-center">
-          {/* Saved plans open with their saved weather and points; Refresh loads them again (#63) */}
+          {/* Saved plans open with their saved weather and points; Refresh in the menu loads them again (#63) */}
           {readOnly && <span className="text-xs rounded-full bg-sky-100 text-sky-900 px-3 py-1" title="Opened from a shared link: you can look at everything, but not change the settings">Shared plan · read only</span>}
           {!online && <span className="text-xs rounded-full bg-amber-100 text-amber-900 px-3 py-1" title="Weather, water points and other online data are the ones saved with the plan">Offline: saved data</span>}
-          {online && planRestored && (
-            <button type="button" className={BTN_SECONDARY + ' !py-2 flex items-center gap-2'} onClick={refreshData}
-              title="Load the weather, water points, resupply points and countries again">
-              <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5" />
-              </svg>
-              Refresh
-            </button>
-          )}
-          <button type="button" aria-pressed={gps !== null}
-            className={(gps ? BTN_PRIMARY : BTN_SECONDARY) + ' !py-2 flex items-center gap-2'} onClick={gps ? stopOnTrail : startOnTrail}
-            title="Follow the plan on the trail: your position, ahead of or behind the plan, the day's end and the next water">
-            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3" /><circle cx="12" cy="12" r="7" />
-            </svg>
-            {gps ? 'Stop on trail' : 'On trail'}
-          </button>
-          <button type="button" className={BTN_SECONDARY + ' !py-2 flex items-center gap-2'} onClick={openShare}
-            title="Send this plan to another device or a hiking partner">
-            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4" />
-            </svg>
-            Share
-          </button>
-          <button type="button" className={BTN_SECONDARY + ' !py-2 flex items-center gap-2'} onClick={() => setExportName({ kind: 'gpx', name: defaultExportName })}
-            title="Trail with one segment per day, and waypoints for day starts and ends, key climbs and descents, and water points">
-            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z" /><circle cx="12" cy="9.5" r="2.5" />
-            </svg>
-            Export GPX
-          </button>
-          <button type="button" className={BTN_SECONDARY + ' !py-2 flex items-center gap-2'} onClick={() => { setShowReport(new Date()); window.scrollTo({ top: 0 }); }}>
-            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" /><path d="M14 3v6h6M12 12v6M9 15l3 3 3-3" />
-            </svg>
-            Export PDF
-          </button>
         </div>
       </div>
       {onTrailPanel}
@@ -4039,9 +4029,10 @@ export default function TrailAnalyzer() {
   );
 
   const steps = [[1, 'File'], [2, 'Plan'], [3, 'Results']];
+  const resultsShown = Boolean(step === 3 && stepResults);
   if (showReport && step === 3 && reportView) return reportView;
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-800">
+    <div className={`min-h-screen bg-slate-50 text-slate-800 ${landscape === 'rotated' ? 'force-landscape' : ''}`}>
       <header className="sticky top-0 z-[1500] bg-white border-b border-slate-200">
         <div className="max-w-6xl mx-auto px-3 sm:px-4 h-14 flex items-center justify-between gap-2">
           <h1 className="font-bold text-lg flex items-center gap-2 shrink-0">
@@ -4063,25 +4054,68 @@ export default function TrailAnalyzer() {
                     className={`flex items-center gap-1 px-2 py-1 rounded-full ${step === n ? 'bg-emerald-600 text-white' : reachable ? 'text-slate-700 hover:bg-slate-100' : 'text-slate-400'}`}
                   >
                     <span className={`w-5 h-5 rounded-full text-xs flex items-center justify-center ${step === n ? 'bg-white text-emerald-700' : 'border border-current'}`}>{n}</span>
-                    {label}
+                    <span className={step === n ? '' : 'hidden sm:inline'}>{label}</span>
                   </button>
                 </li>
               );
             })}
           </ol>
-          <button
-            type="button"
-            disabled={!analysis}
-            onClick={() => setShowParams(true)}
-            className="flex items-center gap-1 px-2 py-1 rounded-lg text-sm text-slate-700 hover:bg-slate-100 disabled:opacity-40 shrink-0"
-            title="Additional Parameters"
-            aria-label="Additional Parameters"
-          >
-            <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-              <path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0" /><circle cx="16" cy="6" r="2" /><circle cx="10" cy="12" r="2" /><circle cx="18" cy="18" r="2" />
-            </svg>
-            <span className="hidden md:inline">Parameters</span>
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            {/* On trail (#55): a map pin, filled while your position is followed */}
+            {resultsShown && (
+              <button
+                type="button"
+                aria-pressed={gps !== null}
+                onClick={gps ? stopOnTrail : startOnTrail}
+                className={`relative w-10 h-10 flex items-center justify-center rounded-lg ${gps ? 'bg-red-50' : 'hover:bg-slate-100'}`}
+                title={gps ? 'Stop following the plan on the trail' : 'On trail: your position, ahead of or behind the plan, the day\'s end and the next water'}
+                aria-label={gps ? 'Stop on trail' : 'On trail'}
+              >
+                {gps && <span className="absolute inset-1.5 rounded-full bg-red-400/30 animate-ping" aria-hidden="true" />}
+                <svg viewBox="0 0 24 24" className="relative w-7 h-7 text-red-600" aria-hidden="true">
+                  <path d="M12 1.5a7.5 7.5 0 0 0-7.5 7.5c0 5.6 7.5 13.5 7.5 13.5s7.5-7.9 7.5-13.5A7.5 7.5 0 0 0 12 1.5z"
+                    fill={gps ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
+                  <circle cx="12" cy="9" r="2.8" fill={gps ? 'var(--color-white)' : 'currentColor'} />
+                </svg>
+              </button>
+            )}
+            {/* Menu: the actions that are rarely used, landscape view and dark mode */}
+            <div className="relative" ref={menuRef}>
+              <button
+                type="button"
+                onClick={() => setMenuOpen((o) => !o)}
+                aria-haspopup="menu"
+                aria-expanded={menuOpen}
+                aria-label="Menu"
+                title="Menu"
+                className={`w-10 h-10 flex items-center justify-center rounded-lg text-slate-700 ${menuOpen ? 'bg-slate-100' : 'hover:bg-slate-100'}`}
+              >
+                <svg viewBox="0 0 24 24" className="w-6 h-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                  <path d="M4 6h16M4 12h16M4 18h16" />
+                </svg>
+              </button>
+              {menuOpen && (
+                <div role="menu" className="absolute right-0 top-full mt-1 w-64 max-h-[80vh] overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg py-1 text-sm z-[1600]">
+                  <MenuItem icon="params" disabled={!analysis} onClick={() => { setMenuOpen(false); setShowParams(true); }}>Additional Parameters</MenuItem>
+                  {resultsShown && online && planRestored && (
+                    <MenuItem icon="refresh" onClick={() => { setMenuOpen(false); refreshData(); }} title="Load the weather, water points, resupply points and countries again">Refresh online data</MenuItem>
+                  )}
+                  {resultsShown && (
+                    <>
+                      <MenuItem icon="share" onClick={() => { setMenuOpen(false); openShare(); }} title="Send this plan to another device or a hiking partner">Share</MenuItem>
+                      <MenuItem icon="gpx" onClick={() => { setMenuOpen(false); setExportName({ kind: 'gpx', name: defaultExportName }); }}
+                        title="Trail with one segment per day, and waypoints for day starts and ends, key climbs and descents, and water points">Export GPX</MenuItem>
+                      <MenuItem icon="pdf" onClick={() => { setMenuOpen(false); setShowReport(new Date()); window.scrollTo({ top: 0 }); }}>Export PDF</MenuItem>
+                    </>
+                  )}
+                  <div className="my-1 border-t border-slate-200" role="separator" />
+                  <MenuItem icon="landscape" checked={landscape !== null} onClick={() => { setMenuOpen(false); toggleLandscape(); }}
+                    title="Turn the screen sideways, for the elevation profile and the map">Landscape view</MenuItem>
+                  <MenuItem icon="dark" checked={dark} onClick={toggleDark}>Dark mode</MenuItem>
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       </header>
       <main className="max-w-6xl mx-auto px-3 sm:px-4 py-4 sm:py-6">
@@ -4098,6 +4132,36 @@ export default function TrailAnalyzer() {
 }
 
 // ---------- Layout building blocks (#28) ----------
+const MENU_ICONS = {
+  params: <><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12" /><circle cx="16" cy="6" r="2" /><circle cx="10" cy="12" r="2" /><circle cx="18" cy="18" r="2" /></>,
+  refresh: <path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5" />,
+  share: <><circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4" /></>,
+  gpx: <><path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z" /><circle cx="12" cy="9.5" r="2.5" /></>,
+  pdf: <><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" /><path d="M14 3v6h6M12 12v6M9 15l3 3 3-3" /></>,
+  landscape: <><rect x="2" y="6" width="20" height="12" rx="2" /><path d="M18 10v4" /></>,
+  dark: <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />,
+};
+
+// One line of the menu at the top right; `checked` (true or false) shows a switch for a setting
+function MenuItem({ icon, checked, disabled = false, title, onClick, children }) {
+  const isSwitch = checked !== undefined;
+  return (
+    <button type="button" role={isSwitch ? 'menuitemcheckbox' : 'menuitem'} aria-checked={isSwitch ? checked : undefined}
+      disabled={disabled} onClick={onClick} title={title}
+      className="w-full flex items-center gap-3 px-3 py-2.5 text-left text-slate-800 hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-transparent">
+      <svg viewBox="0 0 24 24" className="w-5 h-5 shrink-0 text-slate-500" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        {MENU_ICONS[icon]}
+      </svg>
+      <span className="flex-1">{children}</span>
+      {isSwitch && (
+        <span className={`w-9 h-5 rounded-full p-0.5 transition-colors ${checked ? 'bg-emerald-600' : 'bg-slate-300'}`} aria-hidden="true">
+          <span className={`block w-4 h-4 rounded-full bg-white shadow transition-transform ${checked ? 'translate-x-4' : ''}`} />
+        </span>
+      )}
+    </button>
+  );
+}
+
 const INPUT = 'border border-slate-300 rounded-lg w-full py-2 px-3 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:bg-slate-100';
 const LABEL = 'block text-sm font-medium text-slate-700 mb-1';
 const HINT = 'text-xs text-slate-500 mt-1';
