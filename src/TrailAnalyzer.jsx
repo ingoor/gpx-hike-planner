@@ -2099,14 +2099,19 @@ export default function TrailAnalyzer() {
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         const near = nearestOnTrail(directed.points, pos.coords.latitude, pos.coords.longitude);
-        setStartKm(near.index > 0 && near.index < directed.points.length - 1 ? near.km : 0);
-        setLocating({ offM: near.offM, km: near.km });
+        const acc = pos.coords.accuracy;
+        // Same rules as On trail (#100): a rough position, or one far from the trail, does not move the start
+        const usable = acc <= ROUGH_ACC_M && near.offM <= FAR_OFF_M;
+        setStartKm(usable && near.index > 0 && near.index < directed.points.length - 1 ? near.km : 0);
+        setLocating({ offM: near.offM, km: near.km, acc, usable });
       },
       (err) => setLocating({ error: err.code === 1 ? 'Location permission was refused.' : 'The location could not be found.' }),
       { enableHighAccuracy: true, timeout: 20000, maximumAge: 60000 },
     );
   };
   const startFromBeginning = () => { setStartKm(0); setLocating(null); };
+  // A distance in metres as "350 m" or "1.2 km"
+  const distText = (m) => (m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(1)} km`);
 
   // ---------- Refresh the online data of a saved plan (#63) ----------
   // Saved data older than the refresh is loaded again; if that fails, the saved data stays
@@ -2298,15 +2303,29 @@ export default function TrailAnalyzer() {
                 <span className="block text-sm text-slate-500">Plans the rest of the trail from the point nearest to you</span>
                 {locating === 'busy' && <span className="block text-sm text-slate-600 mt-1">Finding your location…</span>}
                 {locating?.error && <span className="block text-sm text-red-700 mt-1">{locating.error}</span>}
+                {locating?.offM !== undefined && (
+                  <span className={`block text-sm mt-1 ${locating.usable ? 'text-emerald-800' : 'text-amber-800'}`}>
+                    {locating.offM > 100 ? `You are ${distText(locating.offM)} away from the trail.` : 'You are on the trail.'}
+                    {' '}Location accuracy ±{distText(locating.acc)}.
+                  </span>
+                )}
+                {locating?.offM !== undefined && !locating.usable && (
+                  <span className="block text-sm text-amber-800">
+                    {locating.acc > ROUGH_ACC_M
+                      ? 'Your position is too rough to choose a start point, so the plan starts at the beginning of the trail. This device probably has no GPS; use a phone outdoors.'
+                      : `You are more than ${FAR_OFF_M / 1000} km from the trail, so the plan starts at the beginning of the trail.`}
+                  </span>
+                )}
                 {startKm > 0 && (
-                  <span className="block text-sm text-emerald-800 mt-1">
-                    From km {startKm.toFixed(1)} of {directed.stats.totalDistance.toFixed(1)}
-                    {locating?.offM !== undefined && `, ${locating.offM < 1000 ? `${Math.round(locating.offM)} m` : `${(locating.offM / 1000).toFixed(1)} km`} from you`}
-                    {locating?.offM > 2000 && ' (you are far from the trail)'}.{' '}
+                  <span className="block text-sm text-emerald-800">
+                    The plan starts {startKm.toFixed(1)} of {directed.stats.totalDistance.toFixed(1)} km along the trail.{' '}
                     <button type="button" className="underline" onClick={(e) => { e.preventDefault(); locateStart(); }}>Update</button>
                   </span>
                 )}
-                {locating?.offM !== undefined && startKm === 0 && <span className="block text-sm text-slate-600 mt-1">You are at the start or the end of the trail, so the whole trail is planned.</span>}
+                {locating?.usable && startKm === 0 && <span className="block text-sm text-slate-600">You are at the start or the end of the trail, so the whole trail is planned.</span>}
+                {locating?.offM !== undefined && startKm === 0 && (
+                  <button type="button" className="block text-sm underline mt-1" onClick={(e) => { e.preventDefault(); locateStart(); }}>Update</button>
+                )}
               </span>
             </label>
           </div>
@@ -2893,7 +2912,7 @@ export default function TrailAnalyzer() {
             <div className="flex flex-wrap items-center justify-end gap-2 mb-1 text-xs">
               <span className="mr-auto text-slate-500">
                 {profZoom
-                  ? `${profZoom[0].toFixed(1)} – ${profZoom[1].toFixed(1)} of ${s.totalDistance.toFixed(1)} km`
+                  ? `Showing ${profZoom[0].toFixed(1)} to ${profZoom[1].toFixed(1)} km of the ${s.totalDistance.toFixed(1)} km trail`
                   : coarsePointer ? 'Pinch with two fingers to zoom' : 'Drag across the graph to zoom · Ctrl + scroll zooms · Shift + scroll moves'}
               </span>
               {mapFocus && (() => {
@@ -4287,7 +4306,7 @@ export default function TrailAnalyzer() {
               <tr><td>Pack weight</td><td>{packWeight} kg</td><td>Water per hour per person</td><td>{litresPerHour.toFixed(2)} L/h{ratesDiffer && ' on average, by the temperature of each day'}</td></tr>
               <tr><td>Body weight</td><td>{bodyWeight} kg</td><td>Extra water per 100 m ascent</td><td>{ascentMl} ml</td></tr>
               <tr><td>Hide springs</td><td>{hideSprings ? 'Yes' : 'No'}</td><td>Overnight water per person</td><td>{overnightLitres} L per night</td></tr>
-              <tr><td>Direction</td><td>{reversed ? 'Reversed (end to start)' : 'As in the file'}</td><td>Plan starts at</td><td>km {Number(startKm).toFixed(1)}</td></tr>
+              <tr><td>Direction</td><td>{reversed ? 'Reversed (end to start)' : 'As in the file'}</td><td>Plan starts at</td><td>{Number(startKm) > 0 ? `${Number(startKm).toFixed(1)} km along the trail` : 'The beginning of the trail'}</td></tr>
               <tr><td>Water points from</td><td>{fixedWater ? 'Offline Israel list' : 'OpenStreetMap (online)'}</td><td>Resupply from</td><td>{fixedResupply ? 'Offline Israel list' : 'OpenStreetMap (online)'}</td></tr>
             </tbody>
           </table>
