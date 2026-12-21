@@ -12,7 +12,10 @@
 .report .leaflet-control-attribution { font-size: 8px; }
 
 @media print {
-  @page { size: A4; margin: 12mm; }
+  /* The report's own padding is the page margin (#63): it repeats on every page, whatever the print dialog's
+     margin setting, so printing never runs to the paper's edge */
+  @page { size: A4; margin: 0; }
+  .report { box-decoration-break: clone; -webkit-box-decoration-break: clone; }
   html, body { background: #fff; }
   .no-print { display: none !important; }
   .report { max-width: none; width: 100%; }
