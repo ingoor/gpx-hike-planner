@@ -870,7 +870,7 @@ function DifficultyBadge({ level }) {
   return <span className={`inline-block px-2 py-0.5 rounded-full text-xs font-medium ${DIFFICULTY_STYLE[level] ?? 'bg-slate-100'}`}>{level === 'Easy to Moderate' ? 'Easy–moderate' : level}</span>;
 }
 
-function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm, onReset, fixedEnds = [], daylight, difficulty = [], heat = [], resupply = [], weatherDays, sections, onOpenSection, only = null, onClose }) {
+function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm, onReset, fixedEnds = [], daylight, difficulty = [], heat = [], resupply = [], waterPoints = [], weatherDays, sections, onOpenSection, only = null, onClose }) {
   const fmtTime = (d) => d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
   const litres = waterL;
   const rows = legs.map((leg, i) => {
@@ -880,7 +880,7 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
     const daySections = sections
       .filter((x) => x.fromKm < leg.toKm && x.toKm > leg.fromKm)
       .sort((a, b) => a.fromKm - b.fromKm);
-    return { leg, i, dl, wx, daySections, water: water[i], shops: resupply[i] ?? null };
+    return { leg, i, dl, wx, daySections, water: water[i], shops: resupply[i] ?? null, wps: waterPoints[i] ?? null };
   });
   const dateLabel = (d) => d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
   // A day end the user typed is marked, with a × that plans the day automatically again (#91)
@@ -900,7 +900,7 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
   };
   const temps = (wx) => (wx ? <>{fmt(wx.maxTemp)}° <span className="text-slate-400">/ {fmt(wx.minTemp)}°</span></> : '–');
   const heatOf = (leg) => heat.find((h) => h.day === leg.day);
-  // Resupply points that day (#57): the count, with their names on hover
+  // Resupply and water points that day (#57): the count, with their names on hover
   const resupplyText = (pts) => (pts === null ? '–' : (
     <span title={pts.map((r) => `${r.atKm.toFixed(1)} km ${r.type}${r.name ? ` · ${r.name}` : ''}`).join('\n')}>{pts.length}</span>
   ));
@@ -911,13 +911,14 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
   const rain = (wx) => (wx ? `${fmt(wx.rainChance)} % · ${fmt(wx.precip, 1)} mm` : '–');
   const waterText = (wtr) => (wtr ? <>{litres(wtr.perPerson)}{groupSize > 1 && <span className="block text-xs text-slate-500">{litres(wtr.perPerson * groupSize)} group</span>}</> : '–');
   // One day's details as a card; also the day widget on Elevation & Map (#63)
-  const dayDetails = ({ leg, i, dl, wx, daySections, water: wtr, shops }, wide = false) => (
+  const dayDetails = ({ leg, i, dl, wx, daySections, water: wtr, shops, wps }, wide = false) => (
     <dl className={`mt-2 grid gap-x-3 gap-y-2 text-sm ${wide ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5' : 'grid-cols-2'}`}>
       <div><dt className="text-xs text-slate-500">km</dt><dd>{leg.fromKm.toFixed(1)}–{endKm(leg, i)} ({leg.distance.toFixed(1)} km)</dd></div>
       <div><dt className="text-xs text-slate-500">Hiking time</dt><dd>{formatDuration(hoursToMinutes(leg.hours))}</dd></div>
       <div><dt className="text-xs text-slate-500">Ascent / descent</dt><dd>{Math.round(leg.ascent)} / {Math.round(leg.descent)} m</dd></div>
       <div><dt className="text-xs text-slate-500">Difficulty</dt><dd><DifficultyBadge level={difficulty[i]} /></dd></div>
       <div><dt className="text-xs text-slate-500">Water per person</dt><dd>{waterText(wtr)}</dd></div>
+      <div><dt className="text-xs text-slate-500">Water points</dt><dd>{resupplyText(wps)}</dd></div>
       <div><dt className="text-xs text-slate-500">Resupply</dt><dd>{resupplyText(shops)}</dd></div>
       <div><dt className="text-xs text-slate-500">High / low</dt><dd>{temps(wx)}{heatBadge(leg)}</dd></div>
       <div><dt className="text-xs text-slate-500">Rain</dt><dd>{rain(wx)}</dd></div>
@@ -975,11 +976,12 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
               <th className="font-medium">Climbs</th>
               <th className="font-medium">Darkness</th>
               <th className="font-medium text-right">Water</th>
+              <th className="font-medium text-right">Water points</th>
               <th className="font-medium text-right">Resupply</th>
             </tr>
           </thead>
           <tbody>
-            {rows.map(({ leg, i, dl, wx, daySections, water: wtr, shops }) => (
+            {rows.map(({ leg, i, dl, wx, daySections, water: wtr, shops, wps }) => (
               <tr
                 key={leg.day}
                 className={`border-t cursor-pointer ${selected === leg.day ? 'bg-emerald-50' : 'hover:bg-slate-50'}`}
@@ -996,6 +998,7 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
                 <td><SectionChips items={daySections} onOpen={onOpenSection} /></td>
                 <td><DarknessBadges dl={dl} short /></td>
                 <td className="text-right">{waterText(wtr)}</td>
+                <td className="text-right">{resupplyText(wps)}</td>
                 <td className="text-right">{resupplyText(shops)}</td>
               </tr>
             ))}
@@ -1005,7 +1008,7 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
 
       {/* Phones: a card per day */}
       <div className="lg:hidden grid sm:grid-cols-2 gap-3">
-        {rows.map(({ leg, i, dl, wx, daySections, water: wtr, shops }) => (
+        {rows.map(({ leg, i, dl, wx, daySections, water: wtr, shops, wps }) => (
           <div
             key={leg.day}
             className={`rounded-xl border p-3 ${selected === leg.day ? 'border-emerald-500 bg-emerald-50' : 'border-slate-200'}`}
@@ -1015,7 +1018,7 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
               <span className="font-semibold">Day {leg.day} <span className="font-normal text-slate-500">{dateLabel(leg.start)}</span></span>
               <span className="text-sm">{fmtTime(leg.start)}–{fmtTime(computeFinish(leg.start, leg.hours))}</span>
             </div>
-            {dayDetails({ leg, i, dl, wx, daySections, water: wtr, shops })}
+            {dayDetails({ leg, i, dl, wx, daySections, water: wtr, shops, wps })}
           </div>
         ))}
       </div>
@@ -2785,6 +2788,7 @@ export default function TrailAnalyzer() {
       difficulty={dayDifficulty}
       heat={heatDays.map((h) => ({ day: h.day, level: h.heat.level, peak: h.heat.peak }))}
       resupply={resupply.status === 'ok' ? weatherDays.map((d, i) => resupplyOnDay(d, i)) : []}
+      waterPoints={waterPoints.status === 'ok' ? weatherDays.map((d, i) => waterPointsOnDay(d, i)) : []}
       weatherDays={dayWeather.status === 'ok' ? dayWeather.days : []}
       sections={[...keySections.climbs, ...keySections.descents]}
       onOpenSection={(id) => {
