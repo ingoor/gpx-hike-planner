@@ -107,7 +107,7 @@ export async function fetchHikeTemperature(lat, lon, start, hours, signal, today
 
 // Public Overpass servers, tried in order. The main server often answers 502/504 "at capacity";
 // some mirrors answer 200 with an HTML error page, so only a JSON answer counts as success.
-const OVERPASS_URLS = [
+export const OVERPASS_URLS = [
   'https://overpass-api.de/api/interpreter',
   'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
   'https://overpass.private.coffee/api/interpreter',
@@ -146,7 +146,7 @@ export function parseWaterPoints(elements) {
   }).filter(Boolean);
 }
 
-async function queryOverpass(url, query, signal) {
+export async function queryOverpass(url, query, signal) {
   const timeout = AbortSignal.timeout(OVERPASS_TIMEOUT_MS);
   const res = await fetch(url, {
     method: 'POST',
