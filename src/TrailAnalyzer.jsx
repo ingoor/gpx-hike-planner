@@ -746,11 +746,13 @@ function KeySections({ sections, selected, onSelect }) {
 }
 
 // ---------- Multi-day split view (#20) ----------
-function EndKmInput({ leg, totalKm, onEndKm }) {
+function EndKmInput({ leg, totalKm, onEndKm, fixed }) {
   // Remounted (key) whenever the day's end changes, so it always starts from the current value
   const [text, setText] = useState(leg.toKm.toFixed(1));
   const commit = () => {
     const km = Number(text.replace(',', '.'));
+    // Leaving the box without changing the number does not fix the day (#91)
+    if (text.trim() !== '' && km === Number(leg.toKm.toFixed(1))) { setText(leg.toKm.toFixed(1)); return; }
     if (Number.isFinite(km) && km > 0 && km < totalKm) onEndKm(leg.day - 1, km);
     else setText(leg.toKm.toFixed(1));
   };
@@ -759,7 +761,7 @@ function EndKmInput({ leg, totalKm, onEndKm }) {
       type="text"
       inputMode="decimal"
       aria-label={`Day ${leg.day} ends at km`}
-      className="w-16 border rounded px-1 text-right"
+      className={`w-16 border rounded px-1 text-right ${fixed ? 'border-amber-500 bg-amber-50' : ''}`}
       value={text}
       onChange={(e) => setText(e.target.value)}
       onBlur={commit}
@@ -827,7 +829,7 @@ function DifficultyBadge({ level }) {
   return <span className={`inline-block px-2 py-0.5 rounded-full text-xs font-medium ${DIFFICULTY_STYLE[level] ?? 'bg-slate-100'}`}>{level === 'Easy to Moderate' ? 'Easy–moderate' : level}</span>;
 }
 
-function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm, onReset, daylight, difficulty = [], heat = [], resupply = [], weatherDays, sections, onOpenSection, only = null, onClose }) {
+function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm, onReset, fixedEnds = [], daylight, difficulty = [], heat = [], resupply = [], weatherDays, sections, onOpenSection, only = null, onClose }) {
   const fmtTime = (d) => d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
   const litres = waterL;
   const rows = legs.map((leg, i) => {
@@ -840,9 +842,21 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
     return { leg, i, dl, wx, daySections, water: water[i], shops: resupply[i] ?? null };
   });
   const dateLabel = (d) => d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
-  const endKm = (leg, i) => (i < legs.length - 1 && onEndKm
-    ? <EndKmInput key={leg.toKm} leg={leg} totalKm={totalKm} onEndKm={onEndKm} />
-    : leg.toKm.toFixed(1));
+  // A day end the user typed is marked, with a × that plans the day automatically again (#91)
+  const endKm = (leg, i) => {
+    if (i >= legs.length - 1) return leg.toKm.toFixed(1);
+    const fixed = Number.isFinite(fixedEnds[i]);
+    return (
+      <>
+        {onEndKm ? <EndKmInput key={leg.toKm} leg={leg} totalKm={totalKm} onEndKm={onEndKm} fixed={fixed} /> : leg.toKm.toFixed(1)}
+        {fixed && (onEndKm ? (
+          <button type="button" className="ml-1 rounded-full bg-amber-100 text-amber-900 hover:bg-amber-200 px-2 py-0.5 text-xs" aria-label={`Day ${leg.day}: plan the end automatically`}
+            title="You set where this day ends, so it does not follow the plan settings. Click to plan it automatically again."
+            onClick={(e) => { e.stopPropagation(); onEndKm(i, null); }}>fixed ×</button>
+        ) : <span className="ml-1 rounded-full bg-amber-100 text-amber-900 px-2 py-0.5 text-xs">fixed</span>)}
+      </>
+    );
+  };
   const temps = (wx) => (wx ? <>{fmt(wx.maxTemp)}° <span className="text-slate-400">/ {fmt(wx.minTemp)}°</span></> : '–');
   const heatOf = (leg) => heat.find((h) => h.day === leg.day);
   // Resupply points that day (#57): the count, with their names on hover
@@ -966,7 +980,7 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
       </div>
 
       <p className="text-xs text-slate-500 mt-3">
-        Type where a day ends (km) and press Enter; the days after it are planned again from there. Days you leave alone follow the plan (daylight, and the max hours or km per day).
+        Type where a day ends (km) and press Enter; the days after it are planned again from there. A day end you type is marked &ldquo;fixed&rdquo; and no longer follows the plan settings; its × makes it automatic again. The other days follow the plan (daylight, and the max hours or km per day).
         Water per person: hiking + ascent + the night after that day. Temperature and rain are for the hiking hours (Weather tab).
         Click a climb (C) or descent (D) to see it on Elevation &amp; Map. Sunrise and sunset are on day 1 at the end of its stage.
       </p>
@@ -2510,9 +2524,12 @@ export default function TrailAnalyzer() {
       onEndKm={readOnly ? null : (i, km) => {
         const next = Array.from({ length: Math.max(dayEnds.length, i + 1) }, (_, k) => dayEnds[k] ?? null);
         next[i] = km;
+        // Later fixed ends that this day already passes make no sense any more
+        if (km !== null) for (let k = i + 1; k < next.length; k++) if (next[k] !== null && next[k] <= km) next[k] = null;
         setDayEndsState({ for: splitKey, ends: next });
       }}
-      onReset={readOnly ? null : () => setDayEndsState({ for: splitKey, ends: [] })}
+      onReset={readOnly || !dayEnds.some((x) => Number.isFinite(x)) ? null : () => setDayEndsState({ for: splitKey, ends: [] })}
+      fixedEnds={dayEnds}
       daylight={daylight}
       difficulty={dayDifficulty}
       heat={heatDays.map((h) => ({ day: h.day, level: h.heat.level, peak: h.heat.peak }))}
