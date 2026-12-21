@@ -1,0 +1,57 @@
+// Zoom and pan of the elevation profile. A range is [fromKm, toKm]; null means the whole trail.
+
+// Smallest section the profile zooms to: 200 m, or 1/500 of a very long trail
+export const minSpanKm = (total) => Math.max(0.2, total / 500);
+
+// Keeps a range inside the trail and at least the smallest span; null when it covers the whole trail
+export function clampRange(from, to, total) {
+  if (!(total > 0)) return null;
+  let a = Math.min(from, to);
+  let b = Math.max(from, to);
+  const span = Math.max(b - a, minSpanKm(total));
+  if (span >= total * 0.995) return null;
+  if (b - a < span) { const mid = (a + b) / 2; a = mid - span / 2; b = mid + span / 2; }
+  if (a < 0) { b -= a; a = 0; }
+  if (b > total) { a -= b - total; b = total; }
+  return [Math.max(0, a), Math.min(total, b)];
+}
+
+// Zooms by factor (< 1 zooms in) so that the km at `frac` of the width stays where it is
+export function zoomAround(range, total, km, frac, factor) {
+  const [from, to] = range ?? [0, total];
+  const span = (to - from) * factor;
+  return clampRange(km - frac * span, km - frac * span + span, total);
+}
+
+// Moves the range by deltaKm, keeping its span
+export function panRange(range, total, deltaKm) {
+  if (!range) return null;
+  const span = range[1] - range[0];
+  const from = Math.min(Math.max(0, range[0] + deltaKm), total - span);
+  return [from, from + span];
+}
+
+// Elevation axis for the points in a range, rounded to a step that fits the height shown
+export function elevationDomain(points, from, to) {
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const p of points) {
+    if (p.distance < from || p.distance > to) continue;
+    if (p.elevation < lo) lo = p.elevation;
+    if (p.elevation > hi) hi = p.elevation;
+  }
+  if (!Number.isFinite(lo)) return null;
+  const step = hi - lo > 400 ? 50 : hi - lo > 100 ? 20 : 10;
+  const min = Math.floor(lo / step) * step;
+  const max = Math.ceil(hi / step) * step;
+  return [min, max > min ? max : min + step];
+}
+
+// Round km marks for a zoomed distance axis, about five to eight of them
+export function zoomTicks(from, to) {
+  const span = to - from;
+  const step = [0.05, 0.1, 0.2, 0.25, 0.5, 1, 2, 2.5, 5, 10, 20, 25, 50, 100].find((x) => span / x <= 8) ?? 200;
+  const ticks = [];
+  for (let k = Math.ceil(from / step - 1e-9) * step; k <= to + 1e-9; k += step) ticks.push(Math.round(k * 1000) / 1000);
+  return ticks;
+}
