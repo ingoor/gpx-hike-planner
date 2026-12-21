@@ -1596,6 +1596,11 @@ export default function TrailAnalyzer() {
     try { localStorage.setItem('profileHidden', JSON.stringify(next)); } catch { /* no storage */ }
     return next;
   });
+  // Hiding climbs or descents also lets go of a selected one, so its highlight goes too (#83)
+  const showOnProfile = (key, show) => {
+    toggleProfile(key, show);
+    if (!show && selectedSection?.kind === key) setSelectedSectionState({ for: analysis, id: null });
+  };
   const handleChartClick = (state) => {
     const index = Number(state?.activeTooltipIndex);
     const km = Number.isInteger(index) && data[index] ? data[index].distance : null;
@@ -2739,7 +2744,7 @@ export default function TrailAnalyzer() {
                   Hiking days
                 </span>
               )}
-              {/* Show or hide these on the profile (#70) */}
+              {/* Show or hide these on the profile (#70); climbs and descents on the map too (#83) */}
               {[
                 ['climb', 'C climbs', <span key="s" className="inline-block w-3 h-3 rounded" style={{ background: SECTION_COLOR.climb, opacity: 0.3 }} />],
                 ['descent', 'D descents', <span key="s" className="inline-block w-3 h-3 rounded" style={{ background: SECTION_COLOR.descent, opacity: 0.3 }} />],
@@ -2747,7 +2752,7 @@ export default function TrailAnalyzer() {
                 ['resupply', 'Resupply', <span key="s" className="inline-block w-2.5 h-2.5 rotate-45" style={{ background: RESUPPLY_COLOR.Shop }} />],
               ].map(([key, label, swatch]) => (
                 <label key={key} className="flex items-center gap-1 cursor-pointer select-none">
-                  <input type="checkbox" className="accent-emerald-600" checked={!profileHidden.includes(key)} onChange={(e) => toggleProfile(key, e.target.checked)} />
+                  <input type="checkbox" className="accent-emerald-600" checked={!profileHidden.includes(key)} onChange={(e) => showOnProfile(key, e.target.checked)} />
                   {swatch}{label}
                 </label>
               ))}
@@ -2853,8 +2858,9 @@ export default function TrailAnalyzer() {
                       <MapTooltip direction="top" offset={[0, -10]}>Finish, km {s.totalDistance.toFixed(1)}</MapTooltip>
                     </Marker>
                   )}
-                  {/* Key climbs and descents, labelled where they start (#30) */}
-                  {[...keySections.climbs, ...keySections.descents].map((x) => data[x.fromIndex] && (
+                  {/* Key climbs and descents, labelled where they start (#30). The legend's checkboxes hide them (#83),
+                      except one opened from the Key Climbs and Descents list */}
+                  {[...keySections.climbs, ...keySections.descents].filter((x) => !profileHidden.includes(x.kind) || x.id === selectedSectionId).map((x) => data[x.fromIndex] && (
                     <Marker
                       key={`section-${x.id}`}
                       position={[data[x.fromIndex].lat, data[x.fromIndex].lon]}
