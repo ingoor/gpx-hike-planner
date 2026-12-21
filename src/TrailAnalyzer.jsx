@@ -1175,9 +1175,9 @@ export default function TrailAnalyzer() {
   // Litres per hour per person typed by the user; null = use the value from the temperature
   const [lphOverride, setLphOverride] = useState(null);
   const [groupSize, setGroupSize] = useState(1);
-  // Plan mode (#28, #29, #66, #70): 'km' (stop at a max distance per day; the default) or 'hours' (stop at a
-  // max hiking time per day). "Stop hiking before sunset" always limits the day too; the number of days follows from the plan.
-  // Older plans saved with 'daylight' open as 'hours' with the longest day daylight allows.
+  // Plan mode (#28, #29, #66, #70, #75): 'km' (stop at a max distance per day; the default), 'hours' (stop at a
+  // max hiking time per day) or 'daylight' (hike from morning to evening: day 1 from the planned start, next days
+  // from "Next days start at", every day until sunset minus "Stop hiking before sunset", which limits the other modes too).
   const [planMode, setPlanMode] = useState('km');
   const [maxDayHours, setMaxDayHours] = useState(MAX_DAY_HOURS_DEFAULT);
   const [maxDayKm, setMaxDayKm] = useState(MAX_DAY_KM_DEFAULT);
@@ -1379,8 +1379,8 @@ export default function TrailAnalyzer() {
   };
   const applySettings = (st = {}, ends = [], result = null) => {
     const set = (v, fn) => { if (v !== undefined) fn(v); };
-    set(st.trailName, setTrailName); set(st.startDateTime, setStartDateTime); set(st.planMode && (st.planMode === 'km' ? 'km' : 'hours'), setPlanMode);
-    set(st.planMode === 'daylight' ? MAX_DAY_HOURS_MAX : st.maxDayHours, setMaxDayHours); set(st.maxDayKm, setMaxDayKm); set(st.movingSpeed, setMovingSpeed);
+    set(st.trailName, setTrailName); set(st.startDateTime, setStartDateTime); set(st.planMode && (['km', 'hours', 'daylight'].includes(st.planMode) ? st.planMode : 'hours'), setPlanMode);
+    set(st.maxDayHours, setMaxDayHours); set(st.maxDayKm, setMaxDayKm); set(st.movingSpeed, setMovingSpeed);
     set(st.breakPerKm, setBreakPerKm); set(st.breakPer100m, setBreakPer100m); set(st.packWeight, setPackWeight);
     set(st.packBreakRate, setPackBreakRate); set(st.bodyWeightText, setBodyWeightText); set(st.lphOverride, setLphOverride);
     set(st.groupSize, setGroupSize); set(st.hideSprings, setHideSprings); set(st.morningStart, setMorningStart);
@@ -1390,8 +1390,8 @@ export default function TrailAnalyzer() {
     setStartKm(Number(st.startKm) > 0 ? Number(st.startKm) : 0);
     setLocating(null);
     if (result && ends?.length) {
-      const mode = st.planMode === 'km' ? 'km' : 'hours';
-      const limit = mode === 'km' ? st.maxDayKm : st.planMode === 'daylight' ? MAX_DAY_HOURS_MAX : st.maxDayHours;
+      const mode = ['km', 'hours', 'daylight'].includes(st.planMode) ? st.planMode : 'hours';
+      const limit = mode === 'km' ? st.maxDayKm : mode === 'hours' ? st.maxDayHours : '';
       let a = st.reversed ? reverseAnalysis(result) : result;
       if (Number(st.startKm) > 0) a = trimAnalysis(a, Number(st.startKm)) ?? a;
       setDayEndsState({ for: `${mode}${limit}|${st.reversed ? 'R' : ''}|${a.points.length}|${a.stats.totalDistance}`, ends });
@@ -1511,7 +1511,7 @@ export default function TrailAnalyzer() {
   const dayHours = maxDayHours;
   const dayKm = maxDayKm;
   const kmInDay = s && timing?.hours > 0 ? Math.floor((s.totalDistance / timing.hours) * hoursCap * 2) / 2 : null;
-  const planLimit = planMode === 'hours' ? maxDayHours : maxDayKm;
+  const planLimit = planMode === 'hours' ? maxDayHours : planMode === 'km' ? maxDayKm : '';
   const splitKey = analysis ? `${planMode}${planLimit}|${reversed ? 'R' : ''}|${analysis.points.length}|${s?.totalDistance}` : null;
   const dayEnds = dayEndsState.for === splitKey ? dayEndsState.ends : NO_DAY_ENDS;
   const selectedDay = selectedDayState.for === splitKey ? selectedDayState.day : null;
@@ -1923,6 +1923,7 @@ export default function TrailAnalyzer() {
   const planModes = [
     ['km', 'By max km per day', 'Each day ends at this distance, or earlier before sunset.'],
     ['hours', 'By max hiking hours per day', 'Each day ends at this hiking time (breaks included), or earlier before sunset.'],
+    ['daylight', 'Hike from morning to evening', 'Day 1 starts at the planned start, the next days at "Next days start at". Every day ends before sunset.'],
   ];
   // Max hours and max km per day, held to the longest day daylight allows (#66)
   const clockText = (d) => d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
@@ -2024,6 +2025,30 @@ export default function TrailAnalyzer() {
                 </label>
                 {id === planMode && id === 'hours' && <div className="mt-2 ml-7 max-w-48">{maxHoursInput({ id: 'maxHoursPlan' })}</div>}
                 {id === planMode && id === 'km' && <div className="mt-2 ml-7 max-w-48">{maxKmInput({ id: 'maxKmPlan' })}</div>}
+                {id === planMode && id === 'daylight' && (
+                  <div className="mt-2 ml-7 grid sm:grid-cols-2 gap-3 max-w-lg">
+                    <div>
+                      <label className={LABEL} htmlFor="morningStartPlan">Next days start at</label>
+                      <select id="morningStartPlan" className={INPUT} value={morningStart} onChange={(e) => setMorningStart(e.target.value)}>
+                        <option value="sunrise">Sunrise</option>
+                        {!QUARTER_TIMES.includes(morningStart) && morningStart !== 'sunrise' && <option value={morningStart}>{morningStart}</option>}
+                        {QUARTER_TIMES.map((t) => <option key={t} value={t}>{t}</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <label className={LABEL} htmlFor="stopBeforeSunsetPlan">Stop hiking before sunset</label>
+                      <select id="stopBeforeSunsetPlan" className={INPUT} value={stopBeforeSunset} onChange={(e) => setStopBeforeSunset(Number(e.target.value))}>
+                        {![...Array(13).keys()].map((i) => i * 15).includes(stopBeforeSunset) && <option value={stopBeforeSunset}>{stopBeforeSunset} min</option>}
+                        {[...Array(13).keys()].map((i) => i * 15).map((m) => <option key={m} value={m}>{m === 0 ? 'At sunset' : `${hm(m)} before`}</option>)}
+                      </select>
+                    </div>
+                    {dayWindow && (
+                      <p className={HINT + ' sm:col-span-2'}>
+                        Next days: {morningStart === 'sunrise' ? 'sunrise ' : ''}{clockText(dayWindow.from)} to {clockText(dayWindow.until)} (sunset {clockText(dayWindow.sunset)} − {stopBeforeSunset} min), about {hm(Math.round(dayWindow.hours * 60))} a day.
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -3520,7 +3545,9 @@ export default function TrailAnalyzer() {
   // ---------- Plan report for print / PDF (#34) ----------
   const reportSections = [...keySections.climbs, ...keySections.descents].sort((a, b) => a.fromKm - b.fromKm);
   const reportWeather = dayWeather.status === 'ok' ? dayWeather.days : [];
-  const planModeText = planMode === 'km' ? `By max ${dayKm} km per day` : `By max ${dayHours} hiking hours per day`;
+  const planModeText = planMode === 'km' ? `By max ${dayKm} km per day`
+    : planMode === 'hours' ? `By max ${dayHours} hiking hours per day`
+      : `From morning to evening (next days start at ${morningStart === 'sunrise' ? 'sunrise' : morningStart}, stop ${stopBeforeSunset} min before sunset)`;
   // The browser names the PDF after the page title, so the title is the chosen file name while printing (#63)
   const printReport = () => {
     const old = document.title;
