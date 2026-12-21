@@ -10,21 +10,29 @@ const write = (key, value) => {
 };
 
 // ---------- Collapsed sections ----------
+// Someone who opens the app for the first time sees every section collapsed (#103), so the screens are
+// not overwhelming; the sections they open are kept under OPEN_KEY. Browsers that already kept a list of
+// collapsed sections (SECTIONS_KEY) keep everything else open, as before.
 const SECTIONS_KEY = 'collapsedSections';
-const stored = read(SECTIONS_KEY, []);
-let collapsed = new Set(Array.isArray(stored) ? stored : []);
+const OPEN_KEY = 'openSections';
+const hasKey = (key) => { try { return localStorage.getItem(key) !== null; } catch { return false; } };
+const legacy = hasKey(SECTIONS_KEY);
+const storedIds = read(legacy ? SECTIONS_KEY : OPEN_KEY, []);
+// ids collapsed (legacy) or ids open (new)
+let ids = new Set(Array.isArray(storedIds) ? storedIds : []);
+const isOpen = (id) => (legacy ? !ids.has(id) : ids.has(id));
 const listeners = new Set();
 const subscribe = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
 
 export function setSectionOpen(id, open) {
-  if (open !== collapsed.has(id)) return; // already so
-  const next = new Set(collapsed);
-  if (open) next.delete(id); else next.add(id);
-  collapsed = next;
-  write(SECTIONS_KEY, [...next]);
+  if (open === isOpen(id)) return; // already so
+  const next = new Set(ids);
+  if (open === legacy) next.delete(id); else next.add(id);
+  ids = next;
+  write(legacy ? SECTIONS_KEY : OPEN_KEY, [...next]);
   listeners.forEach((fn) => fn());
 }
-export const useSectionOpen = (id) => useSyncExternalStore(subscribe, () => !collapsed.has(id));
+export const useSectionOpen = (id) => useSyncExternalStore(subscribe, () => isOpen(id));
 
 // ---------- Filters ----------
 const FILTERS_KEY = 'filters';
