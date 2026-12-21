@@ -4,7 +4,7 @@ import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import {
   LPH_FALLBACK, LPH_MIN, LPH_MAX, LPH_COOL_TEMP, LPH_HOT_TEMP,
-  WATER_TYPES, litresPerHourFromTemp, hikingWater, ascentWater, ASCENT_ML_DEFAULT, ASCENT_ML_MAX, fetchHikeTemperature, fetchWaterPoints,
+  WATER_TYPES, litresPerHourFromTemp, meanTemperature, hikingWater, ascentWater, ASCENT_ML_DEFAULT, ASCENT_ML_MAX, fetchWaterPoints,
 } from './water.js';
 import { isFitFile, parseFitRecords, parseFitTotals } from './fit.js';
 import { listPlans, savePlan, deletePlan, planId } from './savedPlans.js';
@@ -1173,8 +1173,6 @@ export default function TrailAnalyzer() {
   const [hover, setHover] = useState(null);
   // Map and elevation graph fill the browser window; everything else is hidden
   const [maximized, setMaximized] = useState(false);
-  // Temperature at the trail: { status: 'idle' | 'loading' | 'ok' | 'error', temp, source, years }
-  const [weather, setWeather] = useState({ status: 'idle' });
   // Litres per hour per person typed by the user; null = use the value from the temperature
   const [lphOverride, setLphOverride] = useState(null);
   const [groupSize, setGroupSize] = useState(1);
@@ -1200,7 +1198,7 @@ export default function TrailAnalyzer() {
   const [waterPoints, setWaterPoints] = useState({ status: 'idle', points: [] });
   const [waterPointsTry, setWaterPointsTry] = useState(0);
   // Online data (weather, hike temperature, countries) by request, saved with the plan (#63)
-  const netCacheRef = useRef({ weather: {}, temp: {}, countries: {} });
+  const netCacheRef = useRef({ weather: {}, countries: {} });
   const [planRestored, setPlanRestored] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [online, setOnline] = useState(() => (typeof navigator === 'undefined' ? true : navigator.onLine));
@@ -1378,7 +1376,7 @@ export default function TrailAnalyzer() {
       }
       setReversed(Boolean(restore?.settings?.reversed));
       // Weather and other online data saved with the plan (#63), so it opens without internet
-      netCacheRef.current = restore?.net ? { ...restore.net } : { weather: {}, temp: {}, countries: {} };
+      netCacheRef.current = restore?.net ? { ...restore.net } : { weather: {}, countries: {} };
       setPlanRestored(Boolean(restore));
       setRefreshKey(0);
       if (!restore) { setStartKm(0); setLocating(null); }
@@ -1495,29 +1493,6 @@ export default function TrailAnalyzer() {
     minutes: hoursToMinutes(s.recorded.totalHours),
     movingKmh: s.recorded.movingHours > 0 ? s.recorded.movingKm / s.recorded.movingHours : null,
   } : null;
-
-  // Temperature over the hiking hours at the trail start. Waits briefly so dragging the speed slider
-  // does not send a request for every step.
-  const firstPoint = data[0];
-  const weatherHours = timing?.hours;
-  useEffect(() => {
-    const start = parseDateTimeLocal(startDateTime);
-    const controller = new AbortController();
-    const timer = setTimeout(() => {
-      if (!firstPoint || !start || !(weatherHours >= 0)) { setWeather({ status: 'idle' }); return; }
-      const key = netKey(firstPoint.lat, firstPoint.lon, start, weatherHours);
-      const cached = netCacheRef.current.temp?.[key];
-      if (cached && (cached.gen ?? 0) >= refreshKey) { setWeather({ status: 'ok', ...cached }); return; }
-      setWeather((w) => ({ ...w, status: 'loading' }));
-      fetchHikeTemperature(firstPoint.lat, firstPoint.lon, start, weatherHours, controller.signal)
-        .then((r) => {
-          netCacheRef.current.temp = pruneCache({ ...netCacheRef.current.temp, [key]: { ...r, gen: refreshKey } });
-          setWeather({ status: 'ok', ...r });
-        })
-        .catch((e) => { if (e.name !== 'AbortError') setWeather(cached ? { status: 'ok', ...cached } : { status: 'error' }); });
-    }, 600);
-    return () => { clearTimeout(timer); controller.abort(); };
-  }, [firstPoint, startDateTime, weatherHours, refreshKey]);
 
   // Day ends the user typed (#20, km; null = automatic) and the selected day. Both are kept with the file
   // and the plan mode they belong to, so a new file or a new plan mode or limit starts again.
@@ -1679,27 +1654,41 @@ export default function TrailAnalyzer() {
     return () => { clearTimeout(timer); controller.abort(); };
   }, [weatherDays, refreshKey]);
 
-  const lphFromTemp = weather.status === 'ok' ? litresPerHourFromTemp(weather.temp) : LPH_FALLBACK;
+  // Water rate of each hiking day from the mean temperature of that day's own hiking hours (#87).
+  // A day without a temperature takes the mean of the other days, or the fallback rate.
+  const dayTemps = weatherDays.map((d) => {
+    const w = dayWeather.days.find((x) => x.day === d.day && !x.error && x.start.getTime() === d.start.getTime() && x.hours === d.hours && x.lat === d.lat && x.lon === d.lon);
+    return w ? meanTemperature(w.weather.hours) : null;
+  });
+  const knownTemps = dayTemps.filter((t) => t !== null);
+  const otherDaysTemp = knownTemps.length ? knownTemps.reduce((a, b) => a + b, 0) / knownTemps.length : NaN;
+  const dayLphFromTemp = dayTemps.map((t) => litresPerHourFromTemp(t ?? otherDaysTemp));
+  const plannedHours = weatherDays.reduce((t, d) => t + d.hours, 0);
+  // Average over all hiking hours; the day-by-day rates are the ones used
+  const lphFromTemp = plannedHours > 0
+    ? Math.round((weatherDays.reduce((t, d, i) => t + d.hours * dayLphFromTemp[i], 0) / plannedHours) * 100) / 100 : LPH_FALLBACK;
   const litresPerHour = lphOverride ?? lphFromTemp;
+  const tempText = !knownTemps.length ? null
+    : Math.max(...knownTemps) - Math.min(...knownTemps) < 0.1 ? `${knownTemps[0].toFixed(1)} °C`
+      : `${Math.min(...knownTemps).toFixed(1)} to ${Math.max(...knownTemps).toFixed(1)} °C`;
+  const ratesDiffer = lphOverride === null && new Set(dayLphFromTemp).size > 1;
+
+  // Water per hiking day (#20): hiking + ascent + the night after it (not after the last day)
+  const dayWater = timing ? weatherDays.map((d, i) => {
+    const lph = lphOverride ?? dayLphFromTemp[i];
+    const hiking = hikingWater(lph, d.hours);
+    const night = d.day < effectiveDays ? overnightLitres : 0;
+    return { day: d.day, temp: dayTemps[i], lph, hiking, perPerson: hiking + ascentWater(d.ascent, ascentMl) + night };
+  }) : [];
   const water = timing ? (() => {
-    const hiking = hikingWater(litresPerHour, timing.hours);
+    // Without a start time there are no hiking days yet: all hours at one rate
+    const hiking = dayWater.length ? dayWater.reduce((t, d) => t + d.hiking, 0) : hikingWater(litresPerHour, timing.hours);
     const nights = effectiveDays - 1;
     const ascent = ascentWater(s.totalAscent, ascentMl);
     const overnight = nights * overnightLitres;
     const perPerson = hiking + ascent + overnight;
     return { hiking, ascent, nights, overnight, perPerson, group: perPerson * groupSize };
   })() : null;
-
-  // Water per hiking day (#20): hiking + ascent + the night after it (not after the last day)
-  const dayWater = timing ? (() => {
-    let total = 0;
-    return weatherDays.map((d) => {
-      const night = d.day < effectiveDays ? overnightLitres : 0;
-      const perPerson = hikingWater(litresPerHour, d.hours) + ascentWater(d.ascent, ascentMl) + night;
-      total += perPerson;
-      return { day: d.day, perPerson, cumulative: total };
-    });
-  })() : [];
 
   // Map geometry is computed once per file
   const map = useMemo(() => {
@@ -1902,7 +1891,7 @@ export default function TrailAnalyzer() {
       if (ok) setSavedPlans(await listPlans());
     }, 500);
     return () => clearTimeout(timer);
-  }, [planKey, analysis, effectiveDays, loadedFile, waterCache, resupplyCache, dayWeather.status, weather.status, countries.status, readOnly]);
+  }, [planKey, analysis, effectiveDays, loadedFile, waterCache, resupplyCache, dayWeather.status, countries.status, readOnly]);
 
   const stepFile = (
     <section className="max-w-xl mx-auto">
@@ -2401,8 +2390,8 @@ export default function TrailAnalyzer() {
             <div>
               <NumberField id="litresPerHour" label="Water per hour per person (L/h)" min={0.1} max={3} step={0.05}
                 value={litresPerHour} onChange={(v) => { const n = parseFloat(v); setLphOverride(Number.isFinite(n) && n > 0 ? n : null); }}
-                hint={lphOverride !== null ? null : (weather.status === 'ok'
-                  ? `From the temperature (${weather.temp.toFixed(1)} °C): ${LPH_MIN} L/h at ${LPH_COOL_TEMP} °C up to ${LPH_MAX} L/h at ${LPH_HOT_TEMP} °C.`
+                hint={lphOverride !== null ? null : (tempText
+                  ? `${ratesDiffer ? 'Average; each day uses its own temperature' : 'From the temperature'} (${tempText}): ${LPH_MIN} L/h at ${LPH_COOL_TEMP} °C up to ${LPH_MAX} L/h at ${LPH_HOT_TEMP} °C.`
                   : `Default ${LPH_FALLBACK} L/h until a temperature is available.`)} />
               {lphOverride !== null && (
                 <button type="button" className="text-xs text-emerald-700 underline" onClick={() => setLphOverride(null)}>
@@ -3185,7 +3174,7 @@ export default function TrailAnalyzer() {
           <Stat label="Number of people" value={String(groupSize)} note="Set in Additional Parameters" />
           <Stat label="Per person" value={`${waterL(water.perPerson)}`} note={`${effectiveDays} ${effectiveDays === 1 ? 'day' : 'days'}, ${water.nights} ${water.nights === 1 ? 'night' : 'nights'}`} />
           <Stat label="Whole group" value={`${waterL(water.group)}`} />
-          <Stat label="Water per hour" value={`${litresPerHour.toFixed(2)} L/h`} note={weather.status === 'ok' ? `At ${weather.temp.toFixed(1)} °C` : 'Default until a temperature is loaded'} />
+          <Stat label="Water per hour" value={`${litresPerHour.toFixed(2)} L/h`} note={lphOverride !== null ? 'Set in Additional Parameters' : tempText ? `${ratesDiffer ? 'Average, at' : 'At'} ${tempText} while hiking` : 'Default until a temperature is loaded'} />
         </dl>
         <div className="overflow-x-auto mt-4">
           <table className="w-full text-sm whitespace-nowrap [&_td]:px-2 [&_th]:px-2 [&_td]:py-1">
@@ -3198,7 +3187,7 @@ export default function TrailAnalyzer() {
             </thead>
             <tbody>
               {[
-                ['Hiking', `${formatDuration(timing.minutes)} at ${litresPerHour.toFixed(2)} L/h`, water.hiking],
+                ['Hiking', `${formatDuration(timing.minutes)} at ${litresPerHour.toFixed(2)} L/h${ratesDiffer ? ' on average' : ''}`, water.hiking],
                 ['Ascent', `${Math.round(s.totalAscent)} m at ${ascentMl} ml per 100 m`, water.ascent],
                 ['Overnight', `${water.nights} ${water.nights === 1 ? 'night' : 'nights'} at ${overnightLitres} L`, water.overnight],
               ].map(([what, how, v]) => (
@@ -3229,6 +3218,8 @@ export default function TrailAnalyzer() {
                   <th className="font-medium">Day</th>
                   <th className="font-medium">Date</th>
                   <th className="font-medium text-right">Water points</th>
+                  <th className="font-medium text-right">Temperature</th>
+                  <th className="font-medium text-right">Water per hour</th>
                   <th className="font-medium text-right">Water per person</th>
                   <th className="font-medium text-right">Total water ({groupSize} {groupSize === 1 ? 'person' : 'people'})</th>
                 </tr>
@@ -3244,6 +3235,8 @@ export default function TrailAnalyzer() {
                         <span title={pts.map((wp) => `km ${wp.atKm.toFixed(1)} ${wp.type}`).join(', ')}>{pts.length}<span className="text-xs text-slate-500"> (km {pts.slice(0, 4).map((wp) => wp.atKm.toFixed(1)).join(', ')}{pts.length > 4 ? ', …' : ''})</span></span>
                       );
                     })() : waterPoints.status === 'loading' ? '…' : '–'}</td>
+                    <td className="text-right">{dayWater[i].temp === null ? '–' : `${dayWater[i].temp.toFixed(1)} °C`}</td>
+                    <td className="text-right">{dayWater[i].lph.toFixed(2)} L/h</td>
                     <td className="text-right">{waterL(dayWater[i].perPerson)}</td>
                     <td className="text-right">{waterL(dayWater[i].perPerson * groupSize)}</td>
                   </tr>
@@ -3251,13 +3244,14 @@ export default function TrailAnalyzer() {
                 <tr className="border-t font-semibold">
                   <td colSpan={2}>Total</td>
                   <td className="text-right">{waterPoints.status === 'ok' ? shownWaterPoints.length : '–'}</td>
+                  <td colSpan={2} />
                   <td className="text-right">{waterL(dayWater.reduce((t, w) => t + w.perPerson, 0))}</td>
                   <td className="text-right">{waterL(dayWater.reduce((t, w) => t + w.perPerson, 0) * groupSize)}</td>
                 </tr>
               </tbody>
             </table>
           </div>
-          <p className="text-xs text-slate-500 mt-2">Each day: hiking + ascent that day + the night after it (not after the last day). Water points: those shown in the Water Points table on Elevation &amp; Map (same filters), by the km where they meet the trail.</p>
+          <p className="text-xs text-slate-500 mt-2">Each day: hiking + ascent that day + the night after it (not after the last day). Temperature: the average of that day&apos;s hiking hours, which sets its water per hour. Water points: those shown in the Water Points table on Elevation &amp; Map (same filters), by the km where they meet the trail.</p>
         </Card>
       )}
     </div>
@@ -3867,7 +3861,7 @@ export default function TrailAnalyzer() {
               <tr><td>Break minutes per km</td><td>{breakPerKm}</td><td>Stop before sunset</td><td>{stopBeforeSunset} min</td></tr>
               <tr><td>Break minutes per 100 m ascent</td><td>{breakPer100m}</td><td>Max hours / km per day</td><td>{dayHours} h / {dayKm} km</td></tr>
               <tr><td>Pack break min per moving hour per kg</td><td>{packBreakRate}</td><td>Number of people</td><td>{groupSize}</td></tr>
-              <tr><td>Pack weight</td><td>{packWeight} kg</td><td>Water per hour per person</td><td>{litresPerHour.toFixed(2)} L/h</td></tr>
+              <tr><td>Pack weight</td><td>{packWeight} kg</td><td>Water per hour per person</td><td>{litresPerHour.toFixed(2)} L/h{ratesDiffer && ' on average, by the temperature of each day'}</td></tr>
               <tr><td>Body weight</td><td>{bodyWeight} kg</td><td>Extra water per 100 m ascent</td><td>{ascentMl} ml</td></tr>
               <tr><td>Hide springs</td><td>{hideSprings ? 'Yes' : 'No'}</td><td>Overnight water per person</td><td>{overnightLitres} L per night</td></tr>
             </tbody>
