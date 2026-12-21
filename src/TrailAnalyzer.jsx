@@ -13,6 +13,7 @@ import { fetchResupply, RESUPPLY_GROUPS, RESUPPLY_COLOR, RESUPPLY_MAX_M, PLACE_M
 import { buildPlanGpx, downloadText } from './gpxExport.js';
 import { DEFAULT_SET, loadParamSets, storeParamSets, setNames } from './paramSets.js';
 import { trackOnTrail, compareWithPlan, tilesAlongTrail, downloadTiles } from './onTrail.js';
+import { hikeFromAnalysis, hikeFigures, calibrate, loadHikes, storeHikes } from './calibrate.js';
 import { buildPlanFile, readPlanFile, buildPlanLink, readPlanLink, safeFileName, LINK_PREFIX } from './planShare.js';
 import {
   MOVING_SPEED_DEFAULT, MOVING_SPEED_MIN, MOVING_SPEED_MAX, BREAK_MIN_PER_KM_DEFAULT, BREAK_MIN_PER_100M_DEFAULT,
@@ -1231,6 +1232,14 @@ export default function TrailAnalyzer() {
       tileAbortRef.current?.abort();
     };
   }, []);
+  // ---------- Calibrate pace from past hikes (#56) ----------
+  const [calHikes, setCalHikes] = useState(() => (typeof localStorage === 'undefined' ? [] : loadHikes()));
+  const [showCal, setShowCal] = useState(false);
+  const [calMsg, setCalMsg] = useState('');
+  const [calBusy, setCalBusy] = useState(false);
+  // The values last applied from a calibration, kept with the plan's settings: { at, hikes, movingSpeed, breakPerKm, breakPer100m }
+  const [calibration, setCalibration] = useState(null);
+  const writeHikes = (next) => { setCalHikes(next); storeHikes(next); };
   // Export file names (#63)
   const [exportName, setExportName] = useState(null);
   const [pdfName, setPdfName] = useState('');
@@ -1366,7 +1375,7 @@ export default function TrailAnalyzer() {
     trailName, startDateTime, planMode, maxDayHours, maxDayKm, movingSpeed, breakPerKm, breakPer100m,
     packWeight, packBreakRate, bodyWeightText, lphOverride, groupSize, hideSprings, morningStart,
     stopBeforeSunset, overnightLitres, ascentMl, wpHiddenTypes, wpMaxM, reversed, rsHiddenGroups,
-    startKm, paramSet: activeSet,
+    startKm, paramSet: activeSet, calibration,
   };
   const applySettings = (st = {}, ends = [], result = null) => {
     const set = (v, fn) => { if (v !== undefined) fn(v); };
@@ -1377,7 +1386,7 @@ export default function TrailAnalyzer() {
     set(st.groupSize, setGroupSize); set(st.hideSprings, setHideSprings); set(st.morningStart, setMorningStart);
     set(st.stopBeforeSunset, setStopBeforeSunset); set(st.overnightLitres, setOvernightLitres); set(st.ascentMl, setAscentMl);
     set(st.wpHiddenTypes, setWpHiddenTypes); set(st.wpMaxM, setWpMaxM); set(st.rsHiddenGroups, setRsHiddenGroups);
-    set(st.paramSet, setActiveSet);
+    set(st.paramSet, setActiveSet); setCalibration(st.calibration ?? null);
     setStartKm(Number(st.startKm) > 0 ? Number(st.startKm) : 0);
     setLocating(null);
     if (result && ends?.length) {
@@ -2055,6 +2064,128 @@ export default function TrailAnalyzer() {
     </section>
   );
 
+  // ---------- Calibrate pace (#56) ----------
+  const addCalFiles = async (files) => {
+    setCalBusy(true);
+    const added = [];
+    const skipped = [];
+    for (const file of files) {
+      try {
+        const buffer = await file.arrayBuffer();
+        const fit = isFitFile(buffer) || /\.fit$/i.test(file.name);
+        const a = fit ? analyzeFit(buffer) : analyzeGpx(new TextDecoder().decode(buffer));
+        const h = hikeFromAnalysis(a, file.name.replace(/\.[^/.]+$/, ''), packWeight);
+        if (h) added.push(h); else skipped.push(file.name);
+      } catch {
+        skipped.push(file.name);
+      }
+    }
+    const known = new Set(calHikes.map((h) => h.id));
+    writeHikes([...calHikes, ...added.filter((h) => !known.has(h.id))]
+      .sort((x, y) => String(y.date).localeCompare(String(x.date))));
+    setCalMsg(skipped.length ? `Not used (no times, or under 15 minutes moving): ${skipped.join(', ')}.` : '');
+    setCalBusy(false);
+  };
+  const calResult = calibrate(calHikes, { bodyKg: bodyWeight, packBreakRate, breakPerKm, breakPer100m });
+  const applyCalibration = () => {
+    if (!calResult) return;
+    setMovingSpeed(calResult.movingSpeed);
+    setBreakPerKm(calResult.breakPerKm);
+    setBreakPer100m(calResult.breakPer100m);
+    setCalibration({
+      at: new Date().toISOString(), hikes: calHikes.filter((h) => h.use).length,
+      movingSpeed: calResult.movingSpeed, breakPerKm: calResult.breakPerKm, breakPer100m: calResult.breakPer100m,
+    });
+    setShowCal(false);
+  };
+  const calDialog = showCal && (
+    <div className="fixed inset-0 z-[3100] bg-black/40 flex items-end sm:items-center justify-center" onClick={() => setShowCal(false)}>
+      <div role="dialog" aria-modal="true" aria-labelledby="calTitle"
+        className="bg-white w-full sm:max-w-3xl max-h-[92vh] max-h-[92dvh] flex flex-col rounded-t-2xl sm:rounded-2xl shadow-xl" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between px-4 sm:px-6 py-3 border-b">
+          <h2 id="calTitle" className="text-lg font-semibold">Calibrate from my hikes</h2>
+          <button type="button" className="text-2xl leading-none px-2 text-slate-500" aria-label="Close" onClick={() => setShowCal(false)}>×</button>
+        </div>
+        <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-4 space-y-4 text-sm">
+          <p className="text-slate-600">
+            Add hikes you recorded (Garmin FIT, or GPX with times). Your moving speed and break minutes are worked out from them.
+            Set the pack you carried on each hike: the pack's effect is taken out, so the planner can put it back for the pack you plan with.
+          </p>
+          <label className={BTN_SECONDARY + ' !py-2 inline-flex items-center gap-2 cursor-pointer'}>
+            <input type="file" className="hidden" accept=".gpx,.fit" multiple disabled={calBusy}
+              onChange={(e) => { const f = [...e.target.files]; e.target.value = ''; if (f.length) addCalFiles(f); }} />
+            {calBusy ? 'Reading…' : 'Add recorded hikes'}
+          </label>
+          {calMsg && <p className="text-amber-800">{calMsg}</p>}
+          {calHikes.length > 0 && (
+            <div className="overflow-x-auto">
+              <table className="w-full whitespace-nowrap [&_td]:px-2 [&_th]:px-2 [&_td]:py-1">
+                <thead>
+                  <tr className="text-left text-slate-500 text-xs">
+                    <th className="font-medium">Use</th><th className="font-medium">Hike</th><th className="font-medium text-right">km</th>
+                    <th className="font-medium text-right">Ascent</th><th className="font-medium text-right">Moving</th>
+                    <th className="font-medium text-right">Breaks</th><th className="font-medium text-right">Total</th>
+                    <th className="font-medium">Pack (kg)</th><th className="font-medium text-right">Planned with result</th><th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {calHikes.map((h) => {
+                    const f = hikeFigures(h, bodyWeight, packBreakRate);
+                    const chk = calResult?.check.find((c) => c.id === h.id);
+                    const diff = chk ? Math.round((chk.plannedH - chk.recordedH) * 60) : null;
+                    return (
+                      <tr key={h.id} className={`border-t ${h.use ? '' : 'text-slate-400'}`}>
+                        <td><input type="checkbox" className="accent-emerald-600" checked={h.use} aria-label={`Use ${h.name}`}
+                          onChange={(e) => writeHikes(calHikes.map((x) => (x.id === h.id ? { ...x, use: e.target.checked } : x)))} /></td>
+                        <td className="max-w-[14rem] truncate" title={h.name}>
+                          {h.date && <span className="text-slate-500 mr-1">{new Date(h.date).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}</span>}
+                          {h.name}
+                        </td>
+                        <td className="text-right">{h.km.toFixed(1)}</td>
+                        <td className="text-right">{Math.round(h.ascent)} m</td>
+                        <td className="text-right">{f.recordedKmh.toFixed(1)} km/h</td>
+                        <td className="text-right">{hm(Math.round(f.breakMin + f.packBreakMin))}</td>
+                        <td className="text-right">{hm(Math.round(h.totalH * 60))}</td>
+                        <td>
+                          <input type="number" min={0} max={PACK_WEIGHT_MAX} step={0.5} className="w-16 border rounded px-1 py-0.5" value={h.packKg} aria-label={`Pack on ${h.name}`}
+                            onChange={(e) => { const n = parseFloat(e.target.value); writeHikes(calHikes.map((x) => (x.id === h.id ? { ...x, packKg: Number.isFinite(n) ? Math.min(PACK_WEIGHT_MAX, Math.max(0, n)) : 0 } : x))); }} />
+                        </td>
+                        <td className="text-right">{chk ? `${hm(Math.round(chk.plannedH * 60))} (${diff > 0 ? '+' : diff < 0 ? '−' : '±'}${hm(Math.abs(diff))})` : '–'}</td>
+                        <td><button type="button" className="text-slate-400 hover:text-red-600 px-1" aria-label={`Remove ${h.name}`} onClick={() => writeHikes(calHikes.filter((x) => x.id !== h.id))}>×</button></td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+              <p className="text-xs text-slate-500 mt-1">Moving: the speed while walking (from 3 km/h). Breaks: everything else, also slow walking. Hikes are kept in this browser.</p>
+            </div>
+          )}
+          {calResult && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
+              <div className="font-semibold mb-2">Your values from {calHikes.filter((h) => h.use).length} {calHikes.filter((h) => h.use).length === 1 ? 'hike' : 'hikes'}</div>
+              <table className="[&_td]:pr-4 [&_td]:py-0.5">
+                <tbody>
+                  <tr><td>Moving speed (without pack)</td><td className="font-semibold">{calResult.movingSpeed.toFixed(1)} km/h</td><td className="text-slate-500">now {movingSpeed.toFixed(1)}</td></tr>
+                  <tr><td>Break minutes per km</td><td className="font-semibold">{calResult.breakPerKm}</td><td className="text-slate-500">now {breakPerKm}</td></tr>
+                  <tr><td>Break minutes per 100 m ascent</td><td className="font-semibold">{calResult.breakPer100m}</td><td className="text-slate-500">now {breakPer100m}</td></tr>
+                </tbody>
+              </table>
+              {calResult.proportional && (
+                <p className="text-xs text-slate-600 mt-2">
+                  {calHikes.filter((h) => h.use).length === 1 ? 'With one hike' : 'With these hikes (too alike in climbing per km)'} the break time cannot be split into per km and per climb, so both keep their current ratio. Add hikes with more and with less climbing to split them.
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+        <div className="px-4 sm:px-6 py-3 border-t flex justify-end gap-2">
+          <button type="button" className={BTN_SECONDARY} onClick={() => setShowCal(false)}>Close</button>
+          <button type="button" className={BTN_PRIMARY} disabled={!calResult || readOnly} onClick={applyCalibration}>Use these values</button>
+        </div>
+      </div>
+    </div>
+  );
+
   // ---------- Additional Parameters (sheet on top of any step) ----------
   const paramsSheet = (
     <div className="fixed inset-0 z-[3000] bg-black/40 flex items-end sm:items-center justify-center" onClick={closeParams}>
@@ -2129,6 +2260,14 @@ export default function TrailAnalyzer() {
               value={breakPer100m} onChange={(v) => setBreakPer100m(clampNumber(v, 0, BREAK_INPUT_MAX))} />
             <NumberField id="packBreakRate" label="Pack break minutes per moving hour per kg" hint={`Default ${PACK_BREAK_MIN_PER_KG_HOUR_DEFAULT} (from your Garmin hikes)`} min={0} max={PACK_BREAK_INPUT_MAX} step={0.05}
               value={packBreakRate} onChange={(v) => setPackBreakRate(clampNumber(v, 0, PACK_BREAK_INPUT_MAX))} />
+            <div className="sm:col-span-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+              <button type="button" className={BTN_SECONDARY + ' !py-2 !px-3 text-sm'} onClick={() => setShowCal(true)}>Calibrate from my hikes…</button>
+              <span className="text-xs text-slate-500">
+                {calibration
+                  ? `Calibrated ${new Date(calibration.at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })} from ${calibration.hikes} ${calibration.hikes === 1 ? 'hike' : 'hikes'}: ${calibration.movingSpeed} km/h, ${calibration.breakPerKm} min/km, ${calibration.breakPer100m} min/100 m.${calibration.movingSpeed === movingSpeed && calibration.breakPerKm === breakPerKm && calibration.breakPer100m === breakPer100m ? '' : ' The values have been changed since.'}`
+                  : 'Work out moving speed and breaks from hikes you recorded.'}
+              </span>
+            </div>
           </ParamGroup>
 
           <ParamGroup title="Plan Hiking Days">
@@ -3713,6 +3852,7 @@ export default function TrailAnalyzer() {
         {step === 3 && stepResults}
       </main>
       {showParams && paramsSheet}
+      {calDialog}
       {shareDialog}
       {exportDialog}
     </div>
