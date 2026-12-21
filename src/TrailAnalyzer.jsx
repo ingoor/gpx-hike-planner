@@ -516,7 +516,7 @@ function FitFocus({ focus, points, bounds }) {
   return null;
 }
 
-// Zooms the map to the section shown on a zoomed elevation profile (#104). Zooming the profile back out
+// Zooms the map to the section shown on a zoomed elevation profile (#103). Zooming the profile back out
 // returns the map to the selected day or climb, else the whole trail. The map never zooms the profile.
 function FitRange({ range, points, bounds, focus }) {
   const map = useMap();
@@ -1569,7 +1569,7 @@ export default function TrailAnalyzer() {
     if (hover?.index !== index || hover.source !== 'chart') setHover({ index, source: 'chart' });
   };
 
-  // Zoom of the elevation profile (#104): [fromKm, toKm], or null for the whole trail; reset by a new trail.
+  // Zoom of the elevation profile (#103): [fromKm, toKm], or null for the whole trail; reset by a new trail.
   // Mouse: drag across the graph to zoom to that part, Ctrl + scroll (or a touchpad pinch) zooms, Shift + scroll
   // moves along. Phone: pinch with two fingers, and move them to go along. The map follows the profile.
   const [profZoomState, setProfZoomState] = useState({ for: null, range: null });
@@ -2809,7 +2809,7 @@ export default function TrailAnalyzer() {
     setGps(null);
   };
   const startOnTrail = () => {
-    setSectionOpen('On trail', true); // shown open, also for someone whose sections start collapsed (#104)
+    setSectionOpen('On trail', true); // shown open, also for someone whose sections start collapsed (#103)
     if (!navigator.geolocation) { setGps({ status: 'error', error: 'This device cannot tell its location.' }); return; }
     setGps({ status: 'waiting' });
     let first = true;
@@ -2877,7 +2877,7 @@ export default function TrailAnalyzer() {
             )}
             {/* The selected day's details, as in the Day by Day plan (#63) */}
             {!maximized && dayWidget}
-            {/* Zoom of the profile (#104) */}
+            {/* Zoom of the profile (#103) */}
             <div className="flex flex-wrap items-center justify-end gap-2 mb-1 text-xs">
               <span className="mr-auto text-slate-500">
                 {profZoom
@@ -2973,7 +2973,7 @@ export default function TrailAnalyzer() {
                       label={{ value: x.id, position: 'insideTop', fontSize: 11 }}
                     />
                   ))}
-                  {/* Part being dragged across to zoom to (#104) */}
+                  {/* Part being dragged across to zoom to (#103) */}
                   {dragSel && dragSel[1] !== dragSel[0] && (
                     <ReferenceArea x1={Math.min(...dragSel)} x2={Math.max(...dragSel)} fill="#2563eb" fillOpacity={0.15} stroke="#2563eb" strokeOpacity={0.5} />
                   )}

@@ -10,7 +10,7 @@ const write = (key, value) => {
 };
 
 // ---------- Collapsed sections ----------
-// Someone who opens the app for the first time sees every section collapsed (#104), so the screens are
+// Someone who opens the app for the first time sees every section collapsed (#103), so the screens are
 // not overwhelming; the sections they open are kept under OPEN_KEY. Browsers that already kept a list of
 // collapsed sections (SECTIONS_KEY) keep everything else open, as before.
 const SECTIONS_KEY = 'collapsedSections';
