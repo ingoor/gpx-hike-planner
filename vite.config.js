@@ -4,6 +4,6 @@ import { defineConfig } from 'vite'
 import pwa from './pwa/plugin.js'
 
 export default defineConfig({
-  base: '/gpx-trail-analyzer/',
+  base: '/gpx-hike-planner/',
   plugins: [react(), tailwindcss(), pwa()],
 })
