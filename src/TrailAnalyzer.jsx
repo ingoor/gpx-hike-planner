@@ -15,7 +15,7 @@ import { ISRAEL_RESUPPLY_TYPES, loadIsraelResupply } from './israelResupply.js';
 import { useSectionOpen, setSectionOpen, loadFilters, saveFilter } from './viewState.js';
 import { buildPlanGpx, downloadText } from './gpxExport.js';
 import { DEFAULT_SET, loadParamSets, storeParamSets, setNames } from './paramSets.js';
-import { trackOnTrail, compareWithPlan, tilesAlongTrail, downloadTiles } from './onTrail.js';
+import { trackOnTrail, compareWithPlan, tilesAlongTrail, downloadTiles, deleteTrailTiles } from './onTrail.js';
 import { hikeFromAnalysis, hikeFigures, calibrate, loadHikes, storeHikes } from './calibrate.js';
 import { buildPlanFile, readPlanFile, buildPlanLink, readPlanLink, safeFileName, LINK_PREFIX, browserId } from './planShare.js';
 import {
@@ -1502,9 +1502,25 @@ export default function TrailAnalyzer() {
     const timer = setTimeout(() => { setSharedFile(null); loadFile(sharedFile, null, true); }, 0);
     return () => clearTimeout(timer);
   }, [sharedFile]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Deleting a plan also deletes its map tiles, except those another saved plan uses (#101)
+  const planPoints = async (plan) => {
+    try {
+      const buffer = await new Blob([plan.file]).arrayBuffer();
+      const fit = isFitFile(buffer) || /\.fit$/i.test(plan.fileName);
+      return (fit ? analyzeFit(buffer) : analyzeGpx(new TextDecoder().decode(buffer)))?.points ?? [];
+    } catch {
+      return [];
+    }
+  };
   const removeSavedPlan = async (id) => {
+    const gone = savedPlans.find((p) => p.id === id);
     await deletePlan(id);
-    setSavedPlans(await listPlans());
+    const rest = await listPlans();
+    setSavedPlans(rest);
+    if (gone) {
+      const keep = await Promise.all(rest.map(planPoints));
+      await deleteTrailTiles(await planPoints(gone), keep).catch(() => 0);
+    }
   };
 
   const data = analysis?.points ?? [];

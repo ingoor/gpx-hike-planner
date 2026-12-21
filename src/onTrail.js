@@ -119,3 +119,33 @@ export async function downloadTiles(tiles, template, onProgress, signal) {
   await Promise.all([worker(), worker()]);
   return { done, failed, stopped: Boolean(signal?.aborted) };
 }
+
+// ---------- Removing a deleted trail's map tiles (#101) ----------
+// "z/x/y" of the tiles that cover the trail and one tile around it, zoom 12 to 16 (as saved or viewed)
+export function tileKeys(points, minZ = 12, maxZ = 16) {
+  const keys = new Set();
+  for (let z = minZ; z <= maxZ; z++) {
+    for (const p of points) {
+      const x = tileX(p.lon, z);
+      const y = tileY(p.lat, z);
+      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) keys.add(`${z}/${x + dx}/${y + dy}`);
+    }
+  }
+  return keys;
+}
+
+// Deletes from the service worker's tile store the tiles of a deleted trail that no other saved trail uses.
+// keep: point lists of the trails still saved. Returns the number of tiles deleted.
+export async function deleteTrailTiles(points, keep = [], cacheName = 'tiles-v1') {
+  if (typeof caches === 'undefined' || !points.length) return 0;
+  const gone = tileKeys(points);
+  keep.forEach((pts) => tileKeys(pts).forEach((k) => gone.delete(k)));
+  if (!gone.size || !(await caches.has(cacheName))) return 0;
+  const cache = await caches.open(cacheName);
+  let n = 0;
+  for (const req of await cache.keys()) {
+    const m = new URL(req.url).pathname.match(/(\d+)\/(\d+)\/(\d+)\.png$/);
+    if (m && gone.has(`${m[1]}/${m[2]}/${m[3]}`) && await cache.delete(req)) n++;
+  }
+  return n;
+}
