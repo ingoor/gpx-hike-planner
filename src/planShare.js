@@ -6,6 +6,21 @@ export const PLAN_NS = 'https://ingoor.github.io/gpx-trail-analyzer/plan/1';
 export const LINK_PREFIX = '#plan=';
 export const LINK_MAX_CHARS = 30000; // longer links are thinned (fewer track points)
 
+// This browser's own random id (#77). A shared plan carries the id of the browser that shared it,
+// so the person who shared it opens it as their own plan, not read-only.
+export function browserId() {
+  try {
+    let id = localStorage.getItem('browserId');
+    if (!id) {
+      id = (crypto.randomUUID?.() ?? `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`);
+      localStorage.setItem('browserId', id);
+    }
+    return id;
+  } catch {
+    return null;
+  }
+}
+
 const esc = (v) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 // points: [{ lat, lon, elevation, segment }] in the file's own direction
