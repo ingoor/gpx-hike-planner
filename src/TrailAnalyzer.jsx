@@ -11,6 +11,7 @@ import { isFitFile, parseFitRecords, parseFitTotals } from './fit.js';
 import { listPlans, savePlan, deletePlan, planId } from './savedPlans.js';
 import { fetchCountries } from './countries.js';
 import { fetchResupply, RESUPPLY_GROUPS, RESUPPLY_COLOR, RESUPPLY_MAX_M, PLACE_MAX_M } from './resupply.js';
+import { ISRAEL_RESUPPLY_TYPES, loadIsraelResupply } from './israelResupply.js';
 import { useSectionOpen, setSectionOpen, loadFilters, saveFilter } from './viewState.js';
 import { buildPlanGpx, downloadText } from './gpxExport.js';
 import { DEFAULT_SET, loadParamSets, storeParamSets, setNames } from './paramSets.js';
@@ -443,7 +444,11 @@ const CONFIDENCE_COLOR = { confirmed: '#0284c7', likely: '#38bdf8', possible: '#
 const waterColor = (wp) => (wp.confidence && wp.drinkable !== false ? CONFIDENCE_COLOR[wp.confidence] : WATER_POINT_COLOR[wp.drinkable]);
 const waterQuality = (wp) => (wp.confidence ? `Water ${wp.confidence}: ${wp.note}`
   : wp.drinkable === true ? 'Drinking water' : wp.drinkable === false ? 'Not drinking water' : 'Drinkable: unknown');
-const ISRAEL_ONLINE_LIMIT_MS = 20000; // in Israel the online water search gets this long before the fixed dataset is used
+const ISRAEL_ONLINE_LIMIT_MS = 20000; // in Israel the online water and resupply searches get this long before the fixed dataset is used
+// Resupply points of the fixed Israel dataset (#97) are coloured by confidence, in shades of the shop colour
+const RESUPPLY_CONFIDENCE_COLOR = { confirmed: '#c2410c', likely: '#fb923c', possible: '#fcd34d' };
+// Opening hours of a resupply point, with the Saturday note of the fixed Israel dataset (#97)
+const resupplyHours = (r) => [r.hours, r.saturday && `Saturday: ${r.saturday}`].filter(Boolean).join(' · ');
 // Hiking days alternate between these two colours on the profile and the map (#30)
 const DAY_COLORS = ['#6366f1', '#64748b'];
 const dayColor = (day) => DAY_COLORS[(day - 1) % DAY_COLORS.length];
@@ -537,7 +542,8 @@ function ProfileTooltip({ active, payload, waterPoints = [], resupply = [] }) {
             <span className="inline-block w-2.5 h-2.5 rotate-45" style={{ background: r.color }} />
             {r.type}{r.name && ` · ${r.name}`}
           </div>
-          {r.hours && <div>Open: {r.hours}</div>}
+          {r.confidence && <div>Resupply {r.confidence}: {r.note}</div>}
+          {resupplyHours(r) && <div>Open: {resupplyHours(r)}</div>}
           <div>At {r.atKm.toFixed(1)} km, {Math.round(r.offTrailM)} m off the trail</div>
         </div>
       ))}
@@ -1281,6 +1287,9 @@ export default function TrailAnalyzer() {
   const [resupplyTry, setResupplyTry] = useState(0);
   const [resupplyCache, setResupplyCache] = useState(null);
   const [rsHiddenGroups, setRsHiddenGroups] = useState(() => loadFilters().rsHiddenGroups ?? []);
+  // Types and confidence levels hidden, for the fixed Israel resupply dataset (#97)
+  const [rsHiddenTypes, setRsHiddenTypes] = useState(() => loadFilters().rsHiddenTypes ?? []);
+  const [rsHiddenConfidence, setRsHiddenConfidence] = useState(() => loadFilters().rsHiddenConfidence ?? []);
   // Water points as loaded from OpenStreetMap, kept with the saved plan (#59): { fetchedAt, points } | null
   const [waterCache, setWaterCache] = useState(null);
   // Countries the trail passes through (#49): { status: 'idle' | 'loading' | 'ok' | 'error', list: [{ code, name }] }
@@ -1294,7 +1303,7 @@ export default function TrailAnalyzer() {
   const [hiddenOverlays, setHiddenOverlays] = useState(() => loadFilters().hiddenOverlays ?? []);
   // The filters belong to the person, not to the plan (#85): changing one saves it in this browser, and every
   // plan opens with them. Only a shared read-only plan shows the filters it was shared with.
-  const FILTER_SETTERS = { wpHiddenTypes: setWpHiddenTypes, wpHiddenConfidence: setWpHiddenConfidence, wpMaxM: setWpMaxM, rsHiddenGroups: setRsHiddenGroups, hideSprings: setHideSprings, baseLayer: setBaseLayer, hiddenOverlays: setHiddenOverlays };
+  const FILTER_SETTERS = { wpHiddenTypes: setWpHiddenTypes, wpHiddenConfidence: setWpHiddenConfidence, wpMaxM: setWpMaxM, rsHiddenGroups: setRsHiddenGroups, rsHiddenTypes: setRsHiddenTypes, rsHiddenConfidence: setRsHiddenConfidence, hideSprings: setHideSprings, baseLayer: setBaseLayer, hiddenOverlays: setHiddenOverlays };
   const changeFilter = (key, value) => { FILTER_SETTERS[key](value); saveFilter(key, value); };
   const openFilters = (st, shared) => {
     const mine = shared ? {} : loadFilters();
@@ -1302,6 +1311,8 @@ export default function TrailAnalyzer() {
     setWpHiddenConfidence(mine.wpHiddenConfidence ?? st.wpHiddenConfidence ?? []);
     setWpMaxM(mine.wpMaxM ?? st.wpMaxM ?? WATER_POINT_FILTER_DEFAULT_M);
     setRsHiddenGroups(mine.rsHiddenGroups ?? st.rsHiddenGroups ?? []);
+    setRsHiddenTypes(mine.rsHiddenTypes ?? st.rsHiddenTypes ?? []);
+    setRsHiddenConfidence(mine.rsHiddenConfidence ?? st.rsHiddenConfidence ?? []);
     setHideSprings(mine.hideSprings ?? st.hideSprings ?? true);
   };
   // Screens (#28): 1 = choose file, 2 = plan parameters, 3 = results in tabs; Additional Parameters is a sheet on top
@@ -1430,7 +1441,7 @@ export default function TrailAnalyzer() {
   const planSettings = {
     trailName, startDateTime, planMode, maxDayHours, maxDayKm, movingSpeed, breakPerKm, breakPer100m,
     packWeight, packBreakRate, bodyWeightText, lphOverride, groupSize, hideSprings, morningStart,
-    stopBeforeSunset, overnightLitres, ascentMl, wpHiddenTypes, wpHiddenConfidence, wpMaxM, reversed, rsHiddenGroups,
+    stopBeforeSunset, overnightLitres, ascentMl, wpHiddenTypes, wpHiddenConfidence, wpMaxM, reversed, rsHiddenGroups, rsHiddenTypes, rsHiddenConfidence,
     startKm, paramSet: activeSet, calibration,
   };
   const applySettings = (st = {}, ends = [], result = null) => {
@@ -1728,9 +1739,17 @@ export default function TrailAnalyzer() {
   // The fixed dataset has many types: only those near this trail are listed
   const waterTypeLabels = fixedWater ? ISRAEL_WATER_TYPES.filter((t) => countOfType(t) > 0) : WATER_TYPES.map(([, , label]) => label);
   // Resupply points shown (#57): same shape as water points (type = kind), with their group colour
+  // The fixed Israel dataset (#97) is filtered by its own types and by confidence instead of by group
+  const fixedResupply = resupply.status === 'ok' && resupply.fixedDate;
+  const isResupplyShown = (r) => (fixedResupply
+    ? !rsHiddenTypes.includes(r.kind) && !rsHiddenConfidence.includes(r.confidence)
+    : !rsHiddenGroups.includes(r.group));
   const shownResupply = resupply.points
-    .filter((r) => !rsHiddenGroups.includes(r.group) && r.offTrailM <= (r.group === 'Village / town' ? PLACE_MAX_M : RESUPPLY_MAX_M))
-    .map((r) => ({ ...r, id: `r:${r.id}`, type: r.kind, color: RESUPPLY_COLOR[r.group] }));
+    .filter((r) => isResupplyShown(r) && r.offTrailM <= (r.group === 'Village / town' ? PLACE_MAX_M : RESUPPLY_MAX_M))
+    .map((r) => ({ ...r, id: `r:${r.id}`, type: r.kind, color: r.confidence ? RESUPPLY_CONFIDENCE_COLOR[r.confidence] : RESUPPLY_COLOR[r.group] }));
+  const countOfKind = (label) => resupply.points.filter((r) => r.kind === label).length;
+  // Only the types of the fixed dataset found near this trail are listed
+  const resupplyTypeLabels = ISRAEL_RESUPPLY_TYPES.filter((t) => countOfKind(t) > 0);
   const profWater = profileHidden.includes('water') ? [] : shownWaterPoints;
   const profResupply = profileHidden.includes('resupply') ? [] : shownResupply;
   const profSections = [...keySections.climbs, ...keySections.descents].filter((x) => !profileHidden.includes(x.kind));
@@ -1778,14 +1797,20 @@ export default function TrailAnalyzer() {
     if (!fileAnalysis) return undefined;
     const controller = new AbortController();
     const timer = setTimeout(() => {
-      const show = (cache, extra = {}) => setResupply({ status: 'ok', points: waterPointsAlongTrail(cache.points, analysis.points, PLACE_MAX_M), cachedAt: cache.restored ? cache.fetchedAt : null, ...extra });
+      const show = (cache, extra = {}) => setResupply({ status: 'ok', points: waterPointsAlongTrail(cache.points, analysis.points, extra.fixedDate ? RESUPPLY_MAX_M : PLACE_MAX_M), cachedAt: cache.restored ? cache.fetchedAt : null, ...extra });
       if (resupplyCache && (resupplyCache.gen ?? 0) >= refreshKey) { show(resupplyCache); return; }
       setResupply({ status: 'loading', points: [] });
-      fetchResupply(fileAnalysis.points, controller.signal)
+      // In Israel a fixed dataset stands in when the online search fails or takes too long (#97)
+      const israel = !resupplyCache && trailInIsrael(fileAnalysis.points);
+      fetchResupply(fileAnalysis.points, israel ? AbortSignal.any([controller.signal, AbortSignal.timeout(ISRAEL_ONLINE_LIMIT_MS)]) : controller.signal)
         .then((pts) => setResupplyCache({ fetchedAt: Date.now(), points: pts, gen: refreshKey }))
-        .catch((e) => {
-          if (e.name === 'AbortError') return;
-          if (resupplyCache) show({ ...resupplyCache, restored: true }, { refreshFailed: true });
+        .catch(async () => {
+          if (controller.signal.aborted) return;
+          if (resupplyCache) { show({ ...resupplyCache, restored: true }, { refreshFailed: true }); return; }
+          // Not kept with the plan, so the online search is tried again the next time it opens
+          const fixed = israel ? await loadIsraelResupply(fileAnalysis.points).catch(() => null) : null;
+          if (controller.signal.aborted) return;
+          if (fixed) show(fixed, { fixedDate: fixed.date });
           else setResupply({ status: 'error', points: [] });
         });
     }, 0);
@@ -2845,7 +2870,8 @@ export default function TrailAnalyzer() {
                           <Marker key={r.id} position={[r.lat, r.lon]} icon={diamondIcon(r.color)} eventHandlers={{ click: () => pickWater(r.id, false) }}>
                             <MapTooltip direction="top" offset={[0, -6]}>
                               <strong>{r.type}</strong>{r.name && ` · ${r.name}`}<br />
-                              {r.hours && <>Open: {r.hours}<br /></>}
+                              {r.confidence && <>Resupply {r.confidence}: {r.note}<br /></>}
+                              {resupplyHours(r) && <>Open: {resupplyHours(r)}<br /></>}
                               At {r.atKm.toFixed(1)} km, {Math.round(r.offTrailM)} m off the trail
                             </MapTooltip>
                           </Marker>
@@ -3026,10 +3052,10 @@ export default function TrailAnalyzer() {
                     </div>
                   ))}
                   <div className="font-bold mt-2 mb-1">Resupply</div>
-                  {RESUPPLY_GROUPS.map(([g, c]) => (
-                    <div key={g} className="flex items-center gap-2">
+                  {(fixedResupply ? CONFIDENCE.map(([k, label]) => [k, label, RESUPPLY_CONFIDENCE_COLOR[k]]) : RESUPPLY_GROUPS.map(([g, c]) => [g, g, c])).map(([k, label, c]) => (
+                    <div key={k} className="flex items-center gap-2">
                       <span className="inline-block w-2.5 h-2.5 ml-0.5 mr-0.5 rotate-45 border border-white" style={{ background: c }} />
-                      {g}
+                      {label}
                     </div>
                   ))}
                 </div>
@@ -3163,7 +3189,44 @@ export default function TrailAnalyzer() {
             <button type="button" className="text-sky-700 underline" onClick={() => { setResupplyCache(null); setResupplyTry((n) => n + 1); }}>Try again</button>
           </p>
         )}
-        {resupply.status === 'ok' && resupply.points.length > 0 && (
+        {fixedResupply && (
+          <p className="mb-3 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 px-3 py-2 text-sm">
+            The online resupply search did not answer, so these points come from the fixed Israel dataset of {new Date(`${fixedResupply}T12:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}. Cafés, restaurants and villages are not in it.{' '}
+            <button type="button" className="underline font-medium" onClick={() => { setResupplyCache(null); setResupplyTry((n) => n + 1); }}>Try online again</button>
+          </p>
+        )}
+        {fixedResupply && resupply.points.length > 0 && (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 mb-3 text-sm">
+            {resupplyTypeLabels.map((label) => (
+              <label key={label} className="flex items-center gap-1">
+                <input
+                  type="checkbox"
+                  disabled={readOnly}
+                  checked={!rsHiddenTypes.includes(label)}
+                  onChange={(e) => changeFilter('rsHiddenTypes', e.target.checked ? rsHiddenTypes.filter((x) => x !== label) : [...rsHiddenTypes, label])}
+                />
+                {label} ({countOfKind(label)})
+              </label>
+            ))}
+            <fieldset className="flex flex-wrap items-center gap-x-3 gap-y-2">
+              <legend className="float-left mr-3">Confidence:</legend>
+              {CONFIDENCE.map(([key, label]) => (
+                <label key={key} className="flex items-center gap-1">
+                  <input
+                    type="checkbox"
+                    disabled={readOnly}
+                    checked={!rsHiddenConfidence.includes(key)}
+                    onChange={(e) => changeFilter('rsHiddenConfidence', e.target.checked ? rsHiddenConfidence.filter((c) => c !== key) : [...rsHiddenConfidence, key])}
+                  />
+                  <span className="inline-block w-2.5 h-2.5 rotate-45" style={{ background: RESUPPLY_CONFIDENCE_COLOR[key] }} />
+                  {label} ({resupply.points.filter((r) => r.confidence === key).length})
+                </label>
+              ))}
+            </fieldset>
+            <span className="text-gray-600">{shownResupply.length} shown</span>
+          </div>
+        )}
+        {resupply.status === 'ok' && !fixedResupply && resupply.points.length > 0 && (
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2 mb-3 text-sm">
             {RESUPPLY_GROUPS.map(([g, c]) => (
               <label key={g} className="flex items-center gap-1">
@@ -3198,6 +3261,7 @@ export default function TrailAnalyzer() {
                   {multiDay && <th className="font-semibold">Day</th>}
                   <th className="font-semibold">Type</th>
                   <th className="font-semibold">Name</th>
+                  {fixedResupply && <th className="font-semibold">Confidence</th>}
                   <th className="font-semibold">Opening hours</th>
                   <th className="font-semibold text-right">Off trail</th>
                 </tr>
@@ -3214,7 +3278,8 @@ export default function TrailAnalyzer() {
                     {multiDay && <td>{weatherDays.find((d, i) => r.atKm >= d.fromKm && (i === weatherDays.length - 1 || r.atKm < d.toKm))?.day ?? '–'}</td>}
                     <td><span className="inline-block w-2 h-2 mr-1.5 rotate-45" style={{ background: r.color }} />{r.type}</td>
                     <td>{r.name || '–'}</td>
-                    <td className="whitespace-normal min-w-[10rem] text-slate-600">{r.hours || '–'}</td>
+                    {fixedResupply && <td title={r.note}>{CONFIDENCE_LABEL[r.confidence]}</td>}
+                    <td className="whitespace-normal min-w-[10rem] text-slate-600">{resupplyHours(r) || '–'}</td>
                     <td className="text-right">{Math.round(r.offTrailM)} m</td>
                   </tr>
                 ))}
@@ -3223,7 +3288,10 @@ export default function TrailAnalyzer() {
           </div>
         )}
         <p className="text-xs text-gray-500 mt-2">
-          Shops, cafés, restaurants and fuel stations up to {RESUPPLY_MAX_M / 1000} km off the trail, and villages and towns up to {PLACE_MAX_M / 1000} km, from OpenStreetMap. Opening hours are as mapped; check them before relying on a shop. Click a row to show it on the map and the elevation graph.
+          {fixedResupply
+            ? `Shops and fuel stations up to ${RESUPPLY_MAX_M / 1000} km off the trail, derived from OpenStreetMap (© OpenStreetMap contributors, ODbL). Confirmed: a mapped food shop. Likely: usually sells food or drinks (bakeries, kiosks, fuel stations). Possible: food not certain. Hover a confidence for details.`
+            : `Shops, cafés, restaurants and fuel stations up to ${RESUPPLY_MAX_M / 1000} km off the trail, and villages and towns up to ${PLACE_MAX_M / 1000} km, from OpenStreetMap.`}{' '}
+          Opening hours are as mapped; check them before relying on a shop. Click a row to show it on the map and the elevation graph.
         </p>
       </Section>
     </div>
