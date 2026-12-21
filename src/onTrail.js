@@ -30,6 +30,12 @@ export function trackOnTrail(points, lat, lon, lastKm = null) {
   return { index: pick, km: points[pick].distance, offM: d[pick] * 1000 };
 }
 
+// A position is only compared with the plan when it is this accurate and this near the trail (#100):
+// a computer without GPS reports a guess from its internet connection, often 10 to 50 km off
+export const ROUGH_ACC_M = 1000;
+export const FAR_OFF_M = 1000;
+export const comparable = (gps) => gps.acc <= ROUGH_ACC_M && gps.offM <= FAR_OFF_M;
+
 // Hiking day of a trail point index; legs: [{ day, start, fromIndex, toIndex }]
 export const legAt = (legs, index) => legs.find((l) => index < l.toIndex) ?? legs[legs.length - 1];
 
@@ -48,15 +54,19 @@ export function compareWithPlan({ legs, t, index, km, now = Date.now(), water = 
   const leg = legAt(legs, index);
   const planned = plannedAt(legs, t, index);
   const hoursLeftToday = Math.max(0, t[leg.toIndex] - t[index]);
+  // Before the hike or the day starts, the day's end is counted from its planned start, not from now
+  const from = Math.max(now, leg.start.getTime());
   const next = water.filter((w) => w.atKm > km + 0.05).sort((a, b) => a.atKm - b.atKm)[0] ?? null;
   return {
     leg,
     planned,
     aheadMin: Math.round((planned - now) / 60000),
+    hikeStart: legs[0].start,
+    notStarted: now < legs[0].start.getTime(),
     beforeDayStart: now < leg.start.getTime() && index <= leg.fromIndex + 1,
     dayKmLeft: Math.max(0, leg.toKm - km),
     dayHoursLeft: hoursLeftToday,
-    dayEta: now + hoursLeftToday * 3600000,
+    dayEta: from + hoursLeftToday * 3600000,
     next: next && { ...next, kmAway: next.atKm - km, hoursAway: Math.max(0, t[next.atIndex] - t[index]) },
   };
 }
