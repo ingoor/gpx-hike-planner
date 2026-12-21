@@ -1605,18 +1605,10 @@ export default function TrailAnalyzer() {
     if (day) pickDay(day.day);
   };
   // Picking a day selects it on the profile, the map and the day chips, and zooms the map to it (#51)
-  // The day chips toggle; clicking a day on the profile or the map only selects it
+  // The day chips toggle; clicking a day on the profile or the map only selects it. The screen stays where it is (#89)
   const pickDay = (day, toggle = true) => {
     const next = toggle && selectedDay === day ? null : day;
     setSelectedDay(next);
-    // Bring the map into view when it is off screen, so the zoom to the day is seen (#59)
-    if (next !== null) setTimeout(() => {
-      const box = mapBoxRef.current;
-      if (!box) return;
-      const r = box.getBoundingClientRect();
-      const visible = Math.min(r.bottom, window.innerHeight) - Math.max(r.top, 0);
-      if (visible < r.height * 0.6) box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    }, 0);
     setSelectedSectionState({ for: analysis, id: null });
     setSelectedWaterState({ for: analysis, id: null });
   };
@@ -2605,7 +2597,7 @@ export default function TrailAnalyzer() {
                       ? { background: dayColor(d.day), borderColor: dayColor(d.day), color: '#fff' }
                       : { borderColor: dayColor(d.day), color: dayColor(d.day) }}
                   >
-                    Day {d.day}: km {d.fromKm.toFixed(1)}–{d.toKm.toFixed(1)}
+                    Day {d.day}: {(d.toKm - d.fromKm).toFixed(1)} km
                   </button>
                 ))}
               </div>
@@ -3563,7 +3555,7 @@ export default function TrailAnalyzer() {
               type="button"
               role="tab"
               aria-selected={activeTab === id}
-              onClick={() => setTab(id)}
+              onClick={() => { setTab(id); window.scrollTo({ top: 0 }); }}
               className={`shrink-0 px-3 py-1.5 rounded-full text-sm font-medium whitespace-nowrap ${activeTab === id ? 'bg-emerald-600 text-white' : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'}`}
             >
               {label}
