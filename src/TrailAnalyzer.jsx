@@ -10,6 +10,7 @@ import { isFitFile, parseFitRecords, parseFitTotals } from './fit.js';
 import { listPlans, savePlan, deletePlan, planId } from './savedPlans.js';
 import { fetchCountries } from './countries.js';
 import { fetchResupply, RESUPPLY_GROUPS, RESUPPLY_COLOR, RESUPPLY_MAX_M, PLACE_MAX_M } from './resupply.js';
+import { useSectionOpen, setSectionOpen, loadFilters, saveFilter } from './viewState.js';
 import { buildPlanGpx, downloadText } from './gpxExport.js';
 import { DEFAULT_SET, loadParamSets, storeParamSets, setNames } from './paramSets.js';
 import { trackOnTrail, compareWithPlan, tilesAlongTrail, downloadTiles } from './onTrail.js';
@@ -358,9 +359,14 @@ function PanToPosition({ pos, tick }) {
   }, [map, tick]); // eslint-disable-line react-hooks/exhaustive-deps
   return null;
 }
-// Tells which base layer is shown, so "Save map" downloads that layer (#55)
-function BaseLayerWatch({ onChange }) {
-  useMapEvents({ baselayerchange: (e) => onChange(e.name) });
+// Tells which base layer is shown, so "Save map" downloads that layer (#55), and which overlays are switched
+// on or off (#85). Leaflet also takes the layers off when the map itself closes; that is not a choice.
+function LayerWatch({ onBase, onOverlay }) {
+  const map = useMapEvents({
+    baselayerchange: (e) => { if (map.getContainer().isConnected) onBase(e.name); },
+    overlayadd: (e) => { if (map.getContainer().isConnected) onOverlay(e.name, true); },
+    overlayremove: (e) => { if (map.getContainer().isConnected) onOverlay(e.name, false); },
+  });
   return null;
 }
 const TILE_LAYERS = {
@@ -650,8 +656,7 @@ function ActualVsPlanned({ s, timing, recorded, onUseSpeed }) {
       </div>
 
       {grades.length > 0 && (
-        <div className="mt-5">
-          <h4 className="font-semibold text-slate-900">Moving speed by slope</h4>
+        <Section title="Moving speed by slope" className="mt-5" gap="">
           <div className="h-60 w-full mt-2">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={grades} margin={{ top: 5, right: 5, left: -15, bottom: 5 }}>
@@ -692,7 +697,7 @@ function ActualVsPlanned({ s, timing, recorded, onUseSpeed }) {
               </tbody>
             </table>
           </div>
-        </div>
+        </Section>
       )}
 
       {recorded.movingKmh && Math.abs(recorded.movingKmh - timing.packSpeed) >= 0.05 && (
@@ -718,8 +723,7 @@ function KeySections({ sections, selected, onSelect }) {
   }
   return (
     <div>
-      <h3 className="font-semibold text-slate-900">Key Climbs and Descents</h3>
-      <ul className="mt-1 space-y-1 text-sm">
+      <ul className="space-y-1 text-sm">
         {rows.map((x) => (
           <li key={x.id}>
             <button
@@ -882,11 +886,8 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
     );
   }
   return (
-    <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5">
-      <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2">
-        <h3 className="font-semibold text-slate-900">Day by Day Plan</h3>
-        {onReset && <button type="button" className="text-sm text-emerald-700 underline" onClick={onReset}>Reset day ends</button>}
-      </div>
+    <Section title="Day by Day Plan" className={CARD} gap="mb-2"
+      actions={onReset && <button type="button" className="text-sm text-emerald-700 underline" onClick={onReset}>Reset day ends</button>}>
 
       {/* Sunrise and sunset once (#32, #79): they hardly change from day to day. When they move by
           10 minutes or more over the trip, the last day's time is added. */}
@@ -969,7 +970,7 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
         Water per person: hiking + ascent + the night after that day. Temperature and rain are for the hiking hours (Weather tab).
         Click a climb (C) or descent (D) to see it on Elevation &amp; Map. Sunrise and sunset are on day 1 at the end of its stage.
       </p>
-    </div>
+    </Section>
   );
 }
 
@@ -1044,15 +1045,13 @@ function WeatherDetail({ d }) {
   const tick = (t) => (multiDate && t.endsWith('T00:00') ? `${t.slice(8, 10)}.${t.slice(5, 7)}` : t.slice(11, 13));
   const dayPrecip = all.reduce((sum, h) => sum + (Number.isFinite(h.precip) ? h.precip : 0), 0);
   return (
-    <div>
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h3 className="text-lg font-semibold">
-          Day {d.day}: {d.start.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
-        </h3>
+    <Section id="Weather of the day" titleClass="text-lg font-semibold" gap=""
+      title={`Day ${d.day}: ${d.start.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}`}
+      actions={(
         <span className="text-sm text-slate-600">
           Hiking {clock(d.start)}–{clock(finish)} · km {fmt(d.fromKm, 1)}–{fmt(d.toKm, 1)}
         </span>
-      </div>
+      )}>
       <p className="text-xs text-slate-500">
         {sourceNote(d.weather)} at km {fmt((d.fromKm + d.toKm) / 2, 1)} ({Math.round(d.elevation)} m).
       </p>
@@ -1113,7 +1112,7 @@ function WeatherDetail({ d }) {
           </tbody>
         </table>
       </div>
-    </div>
+    </Section>
   );
 }
 
@@ -1186,7 +1185,7 @@ export default function TrailAnalyzer() {
   const [maxDayHours, setMaxDayHours] = useState(MAX_DAY_HOURS_DEFAULT);
   const [maxDayKm, setMaxDayKm] = useState(MAX_DAY_KM_DEFAULT);
   // Springs are often dry or not drinkable; hidden from the water points by default (#29)
-  const [hideSprings, setHideSprings] = useState(true);
+  const [hideSprings, setHideSprings] = useState(() => loadFilters().hideSprings ?? true);
   const [morningStart, setMorningStart] = useState(MORNING_START_DEFAULT);
   const [stopBeforeSunset, setStopBeforeSunset] = useState(STOP_BEFORE_SUNSET_MIN_DEFAULT);
   // Multi-day legs (#20): where each day ends (km, null = equal hiking time) and the selected day
@@ -1221,7 +1220,7 @@ export default function TrailAnalyzer() {
   const watchIdRef = useRef(null);
   const trackPointsRef = useRef([]);
   const [followTick, setFollowTick] = useState(0);
-  const [baseLayer, setBaseLayer] = useState('OpenStreetMap');
+  const [baseLayer, setBaseLayer] = useState(() => (TILE_LAYERS[loadFilters().baseLayer] ? loadFilters().baseLayer : 'OpenStreetMap'));
   const [tileDl, setTileDl] = useState(null); // null | { status: 'busy' | 'done' | 'stopped', done, total, failed }
   const tileAbortRef = useRef(null);
   const [installEvent, setInstallEvent] = useState(null);
@@ -1261,14 +1260,27 @@ export default function TrailAnalyzer() {
   const [resupply, setResupply] = useState({ status: 'idle', points: [] });
   const [resupplyTry, setResupplyTry] = useState(0);
   const [resupplyCache, setResupplyCache] = useState(null);
-  const [rsHiddenGroups, setRsHiddenGroups] = useState([]);
+  const [rsHiddenGroups, setRsHiddenGroups] = useState(() => loadFilters().rsHiddenGroups ?? []);
   // Water points as loaded from OpenStreetMap, kept with the saved plan (#59): { fetchedAt, points } | null
   const [waterCache, setWaterCache] = useState(null);
   // Countries the trail passes through (#49): { status: 'idle' | 'loading' | 'ok' | 'error', list: [{ code, name }] }
   const [countries, setCountries] = useState({ status: 'idle', list: [] });
   // Water point filters (#25): types shown and maximum distance off the trail
-  const [wpHiddenTypes, setWpHiddenTypes] = useState([]);
-  const [wpMaxM, setWpMaxM] = useState(WATER_POINT_FILTER_DEFAULT_M);
+  const [wpHiddenTypes, setWpHiddenTypes] = useState(() => loadFilters().wpHiddenTypes ?? []);
+  const [wpMaxM, setWpMaxM] = useState(() => loadFilters().wpMaxM ?? WATER_POINT_FILTER_DEFAULT_M);
+  // Map layers switched off in the map's layer menu (#85)
+  const [hiddenOverlays, setHiddenOverlays] = useState(() => loadFilters().hiddenOverlays ?? []);
+  // The filters belong to the person, not to the plan (#85): changing one saves it in this browser, and every
+  // plan opens with them. Only a shared read-only plan shows the filters it was shared with.
+  const FILTER_SETTERS = { wpHiddenTypes: setWpHiddenTypes, wpMaxM: setWpMaxM, rsHiddenGroups: setRsHiddenGroups, hideSprings: setHideSprings, baseLayer: setBaseLayer, hiddenOverlays: setHiddenOverlays };
+  const changeFilter = (key, value) => { FILTER_SETTERS[key](value); saveFilter(key, value); };
+  const openFilters = (st, shared) => {
+    const mine = shared ? {} : loadFilters();
+    setWpHiddenTypes(mine.wpHiddenTypes ?? st.wpHiddenTypes ?? []);
+    setWpMaxM(mine.wpMaxM ?? st.wpMaxM ?? WATER_POINT_FILTER_DEFAULT_M);
+    setRsHiddenGroups(mine.rsHiddenGroups ?? st.rsHiddenGroups ?? []);
+    setHideSprings(mine.hideSprings ?? st.hideSprings ?? true);
+  };
   // Screens (#28): 1 = choose file, 2 = plan parameters, 3 = results in tabs; Additional Parameters is a sheet on top
   const [step, setStep] = useState(1);
   const [tab, setTab] = useState('overview');
@@ -1329,7 +1341,8 @@ export default function TrailAnalyzer() {
   // then its settings are put back and the results open at once.
   const loadFile = async (file, restore = null, fromLink = false) => {
     if (!file) return;
-    setReadOnly(fromLink || Boolean(restore?.readOnly));
+    let locked = fromLink || Boolean(restore?.readOnly);
+    setReadOnly(locked);
     setShowParams(false);
     setLoadedFile(file);
     setFileName(file.name);
@@ -1361,7 +1374,7 @@ export default function TrailAnalyzer() {
           await loadFile(new File([match.file], match.fileName), match);
           return;
         }
-        if (mine) setReadOnly(false);
+        if (mine) { locked = false; setReadOnly(false); }
       }
       setReversed(Boolean(restore?.settings?.reversed));
       // Weather and other online data saved with the plan (#63), so it opens without internet
@@ -1369,6 +1382,7 @@ export default function TrailAnalyzer() {
       setPlanRestored(Boolean(restore));
       setRefreshKey(0);
       if (!restore) { setStartKm(0); setLocating(null); }
+      openFilters(restore?.settings ?? {}, locked);
       // A saved plan brings its water points, unless they are older than WATER_CACHE_DAYS (#59)
       const cached = restore?.water;
       setWaterCache(cached?.points && Date.now() - cached.fetchedAt < WATER_CACHE_DAYS * 86400000 ? { ...cached, restored: true } : null);
@@ -1402,9 +1416,8 @@ export default function TrailAnalyzer() {
     set(st.maxDayHours, setMaxDayHours); set(st.maxDayKm, setMaxDayKm); set(st.movingSpeed, setMovingSpeed);
     set(st.breakPerKm, setBreakPerKm); set(st.breakPer100m, setBreakPer100m); set(st.packWeight, setPackWeight);
     set(st.packBreakRate, setPackBreakRate); set(st.bodyWeightText, setBodyWeightText); set(st.lphOverride, setLphOverride);
-    set(st.groupSize, setGroupSize); set(st.hideSprings, setHideSprings); set(st.morningStart, setMorningStart);
+    set(st.groupSize, setGroupSize); set(st.morningStart, setMorningStart);
     set(st.stopBeforeSunset, setStopBeforeSunset); set(st.overnightLitres, setOvernightLitres); set(st.ascentMl, setAscentMl);
-    set(st.wpHiddenTypes, setWpHiddenTypes); set(st.wpMaxM, setWpMaxM); set(st.rsHiddenGroups, setRsHiddenGroups);
     set(st.paramSet, setActiveSet); setCalibration(st.calibration ?? null);
     setStartKm(Number(st.startKm) > 0 ? Number(st.startKm) : 0);
     setLocating(null);
@@ -1576,6 +1589,7 @@ export default function TrailAnalyzer() {
   // From the Key Climbs and Descents list: select it, then bring the map (zoomed to it) into view (#49)
   const openSectionOnMap = (id) => {
     selectSection(id);
+    setSectionOpen(MAP_SECTION, true);
     if (selectedSectionId !== id) setTimeout(() => mapBoxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 0);
   };
   const arrows = useMemo(() => directionArrows(analysis?.points ?? []), [analysis]);
@@ -1716,6 +1730,7 @@ export default function TrailAnalyzer() {
   // A water point picked in the table, on the map or on the profile is shown in all three (#46, #51)
   const pickWater = (id, scroll = true) => {
     setSelectedWaterState({ for: analysis, id: selectedWater?.id === id ? null : id });
+    if (scroll) setSectionOpen(MAP_SECTION, true);
     if (scroll && selectedWater?.id !== id) elevationTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
   // Resupply points on each hiking day (#57)
@@ -1791,7 +1806,7 @@ export default function TrailAnalyzer() {
     movingSpeed: setMovingSpeed, breakPerKm: setBreakPerKm, breakPer100m: setBreakPer100m, packBreakRate: setPackBreakRate,
     morningStart: setMorningStart, stopBeforeSunset: setStopBeforeSunset, maxDayHours: setMaxDayHours, maxDayKm: setMaxDayKm,
     packWeight: setPackWeight, bodyWeightText: setBodyWeightText, groupSize: setGroupSize, overnightLitres: setOvernightLitres,
-    lphOverride: setLphOverride, ascentMl: setAscentMl, hideSprings: setHideSprings,
+    lphOverride: setLphOverride, ascentMl: setAscentMl, hideSprings: (v) => changeFilter('hideSprings', v),
   };
   const setValues = (name) => ({ ...FACTORY_PARAMS, ...(paramSets[name] || {}) });
   const paramsChanged = JSON.stringify(currentParams) !== JSON.stringify(setValues(activeSet));
@@ -2398,7 +2413,7 @@ export default function TrailAnalyzer() {
             <NumberField id="ascentMl" label="Extra water per 100 m ascent (ml)" hint="Per person. Descent adds none. 0 switches it off." min={0} max={ASCENT_ML_MAX} step={10}
               value={ascentMl} onChange={(v) => { const n = parseFloat(v); setAscentMl(Number.isFinite(n) ? Math.min(ASCENT_ML_MAX, Math.max(0, n)) : 0); }} />
             <label className="flex items-center gap-2 text-sm sm:col-span-2">
-              <input type="checkbox" className="accent-emerald-600" checked={hideSprings} onChange={(e) => setHideSprings(e.target.checked)} />
+              <input type="checkbox" className="accent-emerald-600" checked={hideSprings} onChange={(e) => changeFilter('hideSprings', e.target.checked)} />
               Hide springs from the water points along the trail (default on)
             </label>
           </ParamGroup>
@@ -2525,6 +2540,7 @@ export default function TrailAnalyzer() {
       sections={[...keySections.climbs, ...keySections.descents]}
       onOpenSection={(id) => {
         setSelectedSectionState({ for: analysis, id });
+        setSectionOpen(MAP_SECTION, true);
         setTab('elevation');
         window.scrollTo({ top: 0 });
       }}
@@ -2563,6 +2579,7 @@ export default function TrailAnalyzer() {
   };
   const showMeOnMap = () => {
     setTab('elevation');
+    setSectionOpen(MAP_SECTION, true);
     setFollowTick((k) => k + 1);
     setTimeout(() => mapBoxRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 150);
   };
@@ -2585,8 +2602,7 @@ export default function TrailAnalyzer() {
       {/* Map and elevation graph. When maximised they fill the window: map on top, slightly smaller graph below */}
           <div className={maximized ? 'fixed inset-0 z-[2000] bg-white p-3 flex flex-col gap-2' : ''}>
           {/* Elevation profile */}
-          <div className={maximized ? 'order-2 flex-[1] min-h-[140px] flex flex-col' : 'mb-6'}>
-            {!maximized && <h3 className="font-semibold text-slate-900 mb-2">Elevation Profile</h3>}
+          <Section title={PROFILE_SECTION} force={maximized} gap="mb-2" className={maximized ? 'order-2 flex-[1] min-h-[140px] flex flex-col' : 'mb-6'}>
             {multiDay && (
               <div className="flex gap-1 overflow-x-auto pb-2 text-sm" role="group" aria-label="Show a hiking day">
                 {weatherDays.map((d) => (
@@ -2757,18 +2773,17 @@ export default function TrailAnalyzer() {
                 </label>
               ))}
             </div>
-          </div>
+          </Section>
 
           {/* Trail Map */}
           {map && (
-            <div className={maximized ? 'order-1 flex-[3] min-h-0 flex flex-col' : 'mb-6'}>
-              {!maximized && <h3 className="font-semibold text-slate-900 mb-2">Trail Map with Slope Difficulty</h3>}
+            <Section title={MAP_SECTION} force={maximized} gap="mb-2" className={maximized ? 'order-1 flex-[3] min-h-0 flex flex-col' : 'mb-6'}>
               <div ref={mapBoxRef} className={`relative isolate border rounded-2xl overflow-hidden ${maximized ? 'flex-1 min-h-0' : 'h-[60vh] sm:h-[32rem]'}`}>
                 <MapContainer bounds={map.bounds} className="h-full w-full" scrollWheelZoom>
                   {/* Water points sit above the day bands and the trail, so a click on one reaches it (#63) */}
                   <Pane name="waterPoints" style={{ zIndex: 450 }} />
                   <LayersControl position="topright">
-                    <LayersControl.BaseLayer name="OpenTopoMap (topographic)">
+                    <LayersControl.BaseLayer checked={baseLayer === 'OpenTopoMap (topographic)'} name="OpenTopoMap (topographic)">
                       <TileLayer
                         url="https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png"
                         maxZoom={17}
@@ -2776,7 +2791,7 @@ export default function TrailAnalyzer() {
                         attribution='Map data: &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, SRTM | Map style: &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (<a href="https://creativecommons.org/licenses/by-sa/3.0/">CC-BY-SA</a>)'
                       />
                     </LayersControl.BaseLayer>
-                    <LayersControl.BaseLayer checked name="OpenStreetMap">
+                    <LayersControl.BaseLayer checked={baseLayer === 'OpenStreetMap'} name="OpenStreetMap">
                       <TileLayer
                         url="https://tile.openstreetmap.org/{z}/{x}/{y}.png"
                         maxZoom={19}
@@ -2784,7 +2799,7 @@ export default function TrailAnalyzer() {
                         attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
                       />
                     </LayersControl.BaseLayer>
-                    <LayersControl.Overlay checked name="Water points">
+                    <LayersControl.Overlay checked={!hiddenOverlays.includes('Water points')} name="Water points">
                       <LayerGroup>
                         {shownWaterPoints.map((wp) => (
                           <CircleMarker
@@ -2807,7 +2822,7 @@ export default function TrailAnalyzer() {
                         ))}
                       </LayerGroup>
                     </LayersControl.Overlay>
-                    <LayersControl.Overlay checked name="Resupply">
+                    <LayersControl.Overlay checked={!hiddenOverlays.includes('Resupply')} name="Resupply">
                       <LayerGroup>
                         {shownResupply.map((r) => (
                           <Marker key={r.id} position={[r.lat, r.lon]} icon={diamondIcon(r.color)} eventHandlers={{ click: () => pickWater(r.id, false) }}>
@@ -2910,7 +2925,10 @@ export default function TrailAnalyzer() {
                     </>
                   )}
                   <PanToPosition pos={gps?.status === 'ok' ? gps : null} tick={followTick} />
-                  <BaseLayerWatch onChange={setBaseLayer} />
+                  <LayerWatch
+                    onBase={(name) => changeFilter('baseLayer', name)}
+                    onOverlay={(name, show) => changeFilter('hiddenOverlays', show ? hiddenOverlays.filter((x) => x !== name) : [...new Set([...hiddenOverlays, name])])}
+                  />
                   <MapHover points={data} onHover={handleMapHover} />
                   <ScaleControl position="bottomleft" metric imperial={false} />
                   <FitBounds bounds={map.bounds} />
@@ -2997,15 +3015,14 @@ export default function TrailAnalyzer() {
                 </div>
                 )}
               </div>
-            </div>
+            </Section>
           )}
           </div>
-      <Card>
+      <Card title="Key Climbs and Descents">
         <KeySections sections={keySections} selected={selectedSectionId} onSelect={openSectionOnMap} />
       </Card>
       {/* Water points table, moved from the Water tab (#46) */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 mt-4">
-              <h3 className="font-semibold text-slate-900 mb-3">Water Points Along the Trail</h3>
+      <Section title="Water Points Along the Trail" className={`${CARD} mt-4`}>
               {waterPoints.status === 'loading' && <p>Loading water points…</p>}
               {waterPoints.status === 'error' && (
                 <p>
@@ -3022,8 +3039,8 @@ export default function TrailAnalyzer() {
                         disabled={readOnly}
                         checked={isTypeShown(label)}
                         onChange={(e) => {
-                          if (label === SPRING) setHideSprings(!e.target.checked);
-                          else setWpHiddenTypes((cur) => (e.target.checked ? cur.filter((t) => t !== label) : [...cur, label]));
+                          if (label === SPRING) changeFilter('hideSprings', !e.target.checked);
+                          else changeFilter('wpHiddenTypes', e.target.checked ? wpHiddenTypes.filter((t) => t !== label) : [...wpHiddenTypes, label]);
                         }}
                       />
                       {label} ({waterPoints.points.filter((wp) => wp.type === label).length})
@@ -3031,7 +3048,7 @@ export default function TrailAnalyzer() {
                   ))}
                   <label className="flex items-center gap-1">
                     Max. off trail:
-                    <select className="border rounded px-1" disabled={readOnly} value={wpMaxM} onChange={(e) => setWpMaxM(Number(e.target.value))}>
+                    <select className="border rounded px-1" disabled={readOnly} value={wpMaxM} onChange={(e) => changeFilter('wpMaxM', Number(e.target.value))}>
                       {WATER_POINT_FILTER_M.map((m) => <option key={m} value={m}>{m < 1000 ? `${m} m` : `${m / 1000} km`}</option>)}
                     </select>
                   </label>
@@ -3085,10 +3102,9 @@ export default function TrailAnalyzer() {
               <p className="text-xs text-gray-500 mt-2">
                 Springs, taps and drinking water up to {WATER_POINT_MAX_M / 1000} km off the trail, from OpenStreetMap. The filters also apply to the map and the graph. Click a row to show the point on the map and the elevation graph; click again to clear. Check locally that they flow.
               </p>
-            </div>
+      </Section>
       {/* Resupply points (#57) */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 mt-4">
-        <h3 className="font-semibold text-slate-900 mb-3">Resupply Along the Trail</h3>
+      <Section title="Resupply Along the Trail" className={`${CARD} mt-4`}>
         {resupply.status === 'loading' && <p>Loading shops, cafés and villages…</p>}
         {resupply.status === 'error' && (
           <p>
@@ -3104,7 +3120,7 @@ export default function TrailAnalyzer() {
                   type="checkbox"
                   disabled={readOnly}
                   checked={!rsHiddenGroups.includes(g)}
-                  onChange={(e) => setRsHiddenGroups((cur) => (e.target.checked ? cur.filter((x) => x !== g) : [...cur, g]))}
+                  onChange={(e) => changeFilter('rsHiddenGroups', e.target.checked ? rsHiddenGroups.filter((x) => x !== g) : [...rsHiddenGroups, g])}
                 />
                 <span className="inline-block w-2.5 h-2.5 rotate-45" style={{ background: c }} />
                 {g} ({resupply.points.filter((r) => r.group === g).length})
@@ -3158,7 +3174,7 @@ export default function TrailAnalyzer() {
         <p className="text-xs text-gray-500 mt-2">
           Shops, cafés, restaurants and fuel stations up to {RESUPPLY_MAX_M / 1000} km off the trail, and villages and towns up to {PLACE_MAX_M / 1000} km, from OpenStreetMap. Opening hours are as mapped; check them before relying on a shop. Click a row to show it on the map and the elevation graph.
         </p>
-      </div>
+      </Section>
     </div>
   );
 
@@ -3931,12 +3947,38 @@ const HINT = 'text-xs text-slate-500 mt-1';
 const BTN_PRIMARY = 'px-5 py-2.5 rounded-xl bg-emerald-600 text-white font-semibold hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed';
 const BTN_SECONDARY = 'px-5 py-2.5 rounded-xl border border-slate-300 bg-white font-medium text-slate-700 hover:bg-slate-100';
 
+// A titled part of a tab that collapses with the arrow next to its title (#85). The state is kept in this
+// browser under `id`. `force` shows the content without the title (the maximised map).
+function Section({ title, id = title, className = '', titleClass = 'font-semibold text-slate-900', gap = 'mb-3', actions = null, force = false, children }) {
+  const open = useSectionOpen(id);
+  return (
+    <div className={`${className} ${open || force ? '' : 'self-start'}`}>
+      {!force && (
+        <div className={`flex flex-wrap items-baseline justify-between gap-2 ${open ? gap : ''}`}>
+          <h3 className={titleClass}>
+            <button type="button" className="inline-flex items-center gap-1.5 text-left hover:text-emerald-700" aria-expanded={open}
+              title={open ? 'Collapse this section' : 'Open this section'} onClick={() => setSectionOpen(id, !open)}>
+              {title}
+              <svg viewBox="0 0 16 16" className={`w-4 h-4 shrink-0 text-slate-500 transition-transform ${open ? '' : '-rotate-90'}`} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
+            </button>
+          </h3>
+          {open && actions}
+        </div>
+      )}
+      {open || force ? children : null}
+    </div>
+  );
+}
+
+const CARD = 'bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5';
+const PROFILE_SECTION = 'Elevation Profile';
+const MAP_SECTION = 'Trail Map with Slope Difficulty';
+
 function Card({ title, className = '', children }) {
   return (
-    <div className={`bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5 mb-4 md:mb-0 ${className}`}>
-      {title && <h3 className="font-semibold text-slate-900 mb-3">{title}</h3>}
+    <Section title={title} className={`${CARD} mb-4 md:mb-0 ${className}`}>
       {children}
-    </div>
+    </Section>
   );
 }
 
