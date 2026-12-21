@@ -1493,17 +1493,15 @@ export default function TrailAnalyzer() {
     const from = morningStart === 'sunrise' ? sunrise : new Date(day.getFullYear(), day.getMonth(), day.getDate(), h || 0, m || 0);
     const until = new Date(sunset.getTime() - stopBeforeSunset * 60000);
     const hours = Math.floor(((until - from) / 3600000) * 4) / 4;
-    return { hours: Math.max(MAX_DAY_HOURS_MIN, Math.min(MAX_DAY_HOURS_MAX, hours)), from, until, sunset };
+    return { hours: Math.max(0, Math.min(MAX_DAY_HOURS_MAX, hours)), from, until, sunset };
   }, [analysis, timing, morningStart, stopBeforeSunset]);
+  // Max hours and max km per day are set freely (#72); they only shorten the day. A longer value than
+  // daylight allows ends the day at "Stop hiking before sunset" in the calculation. The fields show the
+  // daylight window and about how far the planned pace gets in it.
   const hoursCap = dayWindow?.hours ?? MAX_DAY_HOURS_MAX;
-  const dayHours = Math.min(maxDayHours, hoursCap);
-  // Max km cannot be longer than what the planned pace covers in the day's hiking time (the max hours, or
-  // the longest day when planning by km), in 0.5 km steps, nor than the trail
-  const kmHours = planMode === 'hours' ? dayHours : hoursCap;
-  const kmCap = s && timing?.hours > 0
-    ? Math.max(MAX_DAY_KM_MIN, Math.floor(Math.min(s.totalDistance, (s.totalDistance / timing.hours) * kmHours) * 2) / 2)
-    : MAX_DAY_KM_MAX;
-  const dayKm = Math.min(maxDayKm, kmCap);
+  const dayHours = maxDayHours;
+  const dayKm = maxDayKm;
+  const kmInDay = s && timing?.hours > 0 ? Math.floor((s.totalDistance / timing.hours) * hoursCap * 2) / 2 : null;
   const planLimit = planMode === 'hours' ? maxDayHours : maxDayKm;
   const splitKey = analysis ? `${planMode}${planLimit}|${reversed ? 'R' : ''}|${analysis.points.length}|${s?.totalDistance}` : null;
   const dayEnds = dayEndsState.for === splitKey ? dayEndsState.ends : NO_DAY_ENDS;
@@ -1920,18 +1918,20 @@ export default function TrailAnalyzer() {
   // Max hours and max km per day, held to the longest day daylight allows (#66)
   const clockText = (d) => d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
   const hoursCapText = dayWindow
-    ? `At most ${hm(Math.round(hoursCap * 60))}: ${morningStart === 'sunrise' ? 'sunrise' : 'start'} ${clockText(dayWindow.from)} to ${clockText(dayWindow.until)} (sunset ${clockText(dayWindow.sunset)} − ${stopBeforeSunset} min).`
+    ? `Daylight allows about ${hm(Math.round(hoursCap * 60))} a day: ${morningStart === 'sunrise' ? 'sunrise' : 'start'} ${clockText(dayWindow.from)} to ${clockText(dayWindow.until)} (sunset ${clockText(dayWindow.sunset)} − ${stopBeforeSunset} min). With more hours, each day ends at that time.`
     : '';
-  const kmCapText = s && timing ? `At most ${kmCap} km: what your planned pace covers in ${hm(Math.round(kmHours * 60))}${kmCap >= Math.floor(s.totalDistance * 2) / 2 ? ', or the whole trail' : ''}.` : '';
+  const kmCapText = dayWindow && kmInDay !== null
+    ? `At your planned pace about ${kmInDay} km fit in that ${hm(Math.round(hoursCap * 60))} on average. With more km, each day ends at the stop before sunset.`
+    : '';
   const maxHoursInput = ({ hint = '', ...props }) => (
-    <NumberField id="maxHours" label="Max hiking hours per day" min={MAX_DAY_HOURS_MIN} max={hoursCap} step={0.25}
+    <NumberField id="maxHours" label="Max hiking hours per day" min={MAX_DAY_HOURS_MIN} max={MAX_DAY_HOURS_MAX} step={0.25}
       hint={[hint, hoursCapText].filter(Boolean).join(' ')}
-      value={dayHours} onChange={(v) => setMaxDayHours(clampNumber(v, MAX_DAY_HOURS_MIN, hoursCap))} {...props} />
+      value={maxDayHours} onChange={(v) => setMaxDayHours(clampNumber(v, MAX_DAY_HOURS_MIN, MAX_DAY_HOURS_MAX))} {...props} />
   );
   const maxKmInput = ({ hint = '', ...props }) => (
-    <NumberField id="maxKm" label="Max km per day" min={MAX_DAY_KM_MIN} max={kmCap} step={0.5}
+    <NumberField id="maxKm" label="Max km per day" min={MAX_DAY_KM_MIN} max={MAX_DAY_KM_MAX} step={0.5}
       hint={[hint, kmCapText].filter(Boolean).join(' ')}
-      value={dayKm} onChange={(v) => setMaxDayKm(clampNumber(v, MAX_DAY_KM_MIN, kmCap))} {...props} />
+      value={maxDayKm} onChange={(v) => setMaxDayKm(clampNumber(v, MAX_DAY_KM_MIN, MAX_DAY_KM_MAX))} {...props} />
   );
   const readOnlyNote = readOnly && (
     <p className="mb-3 rounded-xl bg-sky-50 border border-sky-200 text-sky-900 text-sm px-3 py-2">
@@ -2062,14 +2062,16 @@ export default function TrailAnalyzer() {
         role="dialog"
         aria-modal="true"
         aria-labelledby="paramsTitle"
-        className="bg-white w-full sm:max-w-2xl max-h-[92vh] flex flex-col rounded-t-2xl sm:rounded-2xl shadow-xl"
+        className="bg-white w-full sm:max-w-2xl max-h-[92vh] max-h-[92dvh] flex flex-col rounded-t-2xl sm:rounded-2xl shadow-xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between px-4 sm:px-6 py-3 border-b">
           <h2 id="paramsTitle" className="text-lg font-semibold">Additional Parameters</h2>
           <button type="button" className="text-2xl leading-none px-2 text-slate-500" aria-label="Close" onClick={closeParams}>×</button>
         </div>
-        <fieldset disabled={readOnly} className="min-w-0 overflow-y-auto px-4 sm:px-6 py-4 space-y-6">
+        {/* The fields scroll inside the sheet (#72); the fieldset inside locks them for a shared plan */}
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
+        <fieldset disabled={readOnly} className="min-w-0 px-4 sm:px-6 py-4 space-y-5">
           {readOnly && <p className="rounded-xl bg-sky-50 border border-sky-200 text-sky-900 text-sm px-3 py-2"><strong>Shared plan, read only.</strong> These are the settings the plan was made with.</p>}
           {/* Parameter sets (#63) */}
           <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3">
@@ -2212,6 +2214,7 @@ export default function TrailAnalyzer() {
             </label>
           </ParamGroup>
         </fieldset>
+        </div>
         <div className="px-4 sm:px-6 py-3 border-t flex justify-end">
           <button type="button" className={BTN_PRIMARY} onClick={closeParams}>Done</button>
         </div>
@@ -3752,6 +3755,10 @@ function ParamGroup({ title, children }) {
 }
 
 function NumberField({ id, label, hint, value, onChange, min, max, step, disabled = false }) {
+  // What is being typed (#72): a number in range applies at once, one above the maximum applies as the maximum;
+  // a number below the minimum is applied (raised to it) on leaving the field, an empty field keeps the old value
+  const [draft, setDraft] = useState(null);
+  const inRange = (t) => t !== '' && Number.isFinite(Number(t)) && (min === undefined || Number(t) >= min) && (max === undefined || Number(t) <= max);
   return (
     <div>
       <label className={LABEL} htmlFor={id}>{label}</label>
@@ -3764,8 +3771,13 @@ function NumberField({ id, label, hint, value, onChange, min, max, step, disable
         step={step}
         disabled={disabled}
         className={INPUT}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
+        value={draft ?? value}
+        onChange={(e) => {
+          const t = e.target.value;
+          setDraft(t);
+          if (inRange(t) || (t !== '' && max !== undefined && Number(t) > max)) onChange(t);
+        }}
+        onBlur={() => { if (draft !== null && draft !== '' && !inRange(draft)) onChange(draft); setDraft(null); }}
       />
       {hint && <p className={HINT}>{hint}</p>}
     </div>

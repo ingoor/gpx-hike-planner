@@ -82,10 +82,10 @@ export const MAX_PLAN_DAYS = 30;
 // Plan by max hiking hours or max km per day (#29): defaults and input ranges
 export const MAX_DAY_HOURS_DEFAULT = 8;
 export const MAX_DAY_HOURS_MIN = 1;
-export const MAX_DAY_HOURS_MAX = 16;
+export const MAX_DAY_HOURS_MAX = 24;
 export const MAX_DAY_KM_DEFAULT = 25;
 export const MAX_DAY_KM_MIN = 1;
-export const MAX_DAY_KM_MAX = 100;
+export const MAX_DAY_KM_MAX = 500;
 const MIN_DAY_HOURS = 0.25;
 const FINISH_SLACK_H = 1 / 6; // up to 10 minutes past the stop time to finish the trail // a first day shorter than this is skipped: hiking starts the next morning
 
