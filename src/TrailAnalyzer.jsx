@@ -1292,6 +1292,9 @@ export default function TrailAnalyzer() {
   const [rsHiddenConfidence, setRsHiddenConfidence] = useState(() => loadFilters().rsHiddenConfidence ?? []);
   // Water points as loaded from OpenStreetMap, kept with the saved plan (#59): { fetchedAt, points } | null
   const [waterCache, setWaterCache] = useState(null);
+  // The offline Israel lists can also be chosen while the online search works (#97); not saved, reset per trail
+  const [waterOffline, setWaterOffline] = useState(false);
+  const [resupplyOffline, setResupplyOffline] = useState(false);
   // Countries the trail passes through (#49): { status: 'idle' | 'loading' | 'ok' | 'error', list: [{ code, name }] }
   const [countries, setCountries] = useState({ status: 'idle', list: [] });
   // Water point filters (#25): types shown and maximum distance off the trail
@@ -1767,12 +1770,21 @@ export default function TrailAnalyzer() {
   // Water points on each hiking day (#46): by the km where they meet the trail
   const waterPointsOnDay = (d, i) => shownWaterPoints.filter((wp) => wp.atKm >= d.fromKm && (i === weatherDays.length - 1 ? wp.atKm <= d.toKm + 1e-9 : wp.atKm < d.toKm));
 
+  const israelTrail = useMemo(() => Boolean(fileAnalysis && trailInIsrael(fileAnalysis.points)), [fileAnalysis]);
+  useEffect(() => { setWaterOffline(false); setResupplyOffline(false); }, [fileAnalysis]);
+
   // Water points are loaded once per trail, or taken from the saved plan (#59)
   useEffect(() => {
     if (!map) return undefined;
     const controller = new AbortController();
     const timer = setTimeout(() => {
       const show = (cache, extra = {}) => setWaterPoints({ status: 'ok', points: waterPointsAlongTrail(cache.points, analysis.points), cachedAt: cache.restored ? cache.fetchedAt : null, ...extra });
+      if (waterOffline && israelTrail) {
+        setWaterPoints({ status: 'loading', points: [] });
+        loadIsraelWater(map.bounds).then((fixed) => { if (!controller.signal.aborted) show(fixed, { fixedDate: fixed.date, chosen: true }); })
+          .catch(() => { if (!controller.signal.aborted) setWaterPoints({ status: 'error', points: [] }); });
+        return;
+      }
       if (waterCache && (waterCache.gen ?? 0) >= refreshKey) { show(waterCache); return; }
       setWaterPoints({ status: 'loading', points: [] });
       // In Israel a fixed dataset stands in when the online search fails or takes too long (#93)
@@ -1790,7 +1802,7 @@ export default function TrailAnalyzer() {
         });
     }, 0);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [map, analysis, waterPointsTry, waterCache, refreshKey]);
+  }, [map, analysis, waterPointsTry, waterCache, refreshKey, waterOffline, israelTrail]);
 
   // Resupply points (#57): loaded once per trail along the trail line, or taken from the saved plan
   useEffect(() => {
@@ -1798,6 +1810,12 @@ export default function TrailAnalyzer() {
     const controller = new AbortController();
     const timer = setTimeout(() => {
       const show = (cache, extra = {}) => setResupply({ status: 'ok', points: waterPointsAlongTrail(cache.points, analysis.points, extra.fixedDate ? RESUPPLY_MAX_M : PLACE_MAX_M), cachedAt: cache.restored ? cache.fetchedAt : null, ...extra });
+      if (resupplyOffline && israelTrail) {
+        setResupply({ status: 'loading', points: [] });
+        loadIsraelResupply(fileAnalysis.points).then((fixed) => { if (!controller.signal.aborted) show(fixed, { fixedDate: fixed.date, chosen: true }); })
+          .catch(() => { if (!controller.signal.aborted) setResupply({ status: 'error', points: [] }); });
+        return;
+      }
       if (resupplyCache && (resupplyCache.gen ?? 0) >= refreshKey) { show(resupplyCache); return; }
       setResupply({ status: 'loading', points: [] });
       // In Israel a fixed dataset stands in when the online search fails or takes too long (#97)
@@ -1815,7 +1833,7 @@ export default function TrailAnalyzer() {
         });
     }, 0);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [fileAnalysis, analysis, resupplyTry, resupplyCache, refreshKey]);
+  }, [fileAnalysis, analysis, resupplyTry, resupplyCache, refreshKey, resupplyOffline, israelTrail]);
 
   // Countries along the trail (#49), in walking order
   useEffect(() => {
@@ -3076,10 +3094,17 @@ export default function TrailAnalyzer() {
                   <button type="button" className="text-sky-700 underline" onClick={() => { setWaterCache(null); setWaterPointsTry((n) => n + 1); }}>Try again</button>
                 </p>
               )}
+              {israelTrail && !fixedWater && waterPoints.status !== 'loading' && (
+                <p className="mb-2 text-sm">
+                  <button type="button" className="text-sky-700 underline" onClick={() => setWaterOffline(true)}>Use the offline Israel list instead</button>
+                </p>
+              )}
               {fixedWater && (
                 <p className="mb-3 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 px-3 py-2 text-sm">
-                  The online water search did not answer, so these points come from the fixed Israel dataset of {new Date(`${fixedWater}T12:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}. Springs are not in it.{' '}
-                  <button type="button" className="underline font-medium" onClick={() => { setWaterCache(null); setWaterPointsTry((n) => n + 1); }}>Try online again</button>
+                  {waterPoints.chosen ? 'These points come from the offline Israel list' : 'The online water search did not answer, so these points come from the offline Israel list'} of {new Date(`${fixedWater}T12:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}. Springs are not in it.{' '}
+                  {waterPoints.chosen
+                    ? <button type="button" className="underline font-medium" onClick={() => setWaterOffline(false)}>Use the online search</button>
+                    : <button type="button" className="underline font-medium" onClick={() => { setWaterCache(null); setWaterPointsTry((n) => n + 1); }}>Try online again</button>}
                 </p>
               )}
               {waterPoints.status === 'ok' && waterPoints.points.length > 0 && (
@@ -3189,10 +3214,17 @@ export default function TrailAnalyzer() {
             <button type="button" className="text-sky-700 underline" onClick={() => { setResupplyCache(null); setResupplyTry((n) => n + 1); }}>Try again</button>
           </p>
         )}
+        {israelTrail && !fixedResupply && resupply.status !== 'loading' && (
+          <p className="mb-2 text-sm">
+            <button type="button" className="text-sky-700 underline" onClick={() => setResupplyOffline(true)}>Use the offline Israel list instead</button>
+          </p>
+        )}
         {fixedResupply && (
           <p className="mb-3 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 px-3 py-2 text-sm">
-            The online resupply search did not answer, so these points come from the fixed Israel dataset of {new Date(`${fixedResupply}T12:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}. Cafés, restaurants and villages are not in it.{' '}
-            <button type="button" className="underline font-medium" onClick={() => { setResupplyCache(null); setResupplyTry((n) => n + 1); }}>Try online again</button>
+            {resupply.chosen ? 'These points come from the offline Israel list' : 'The online resupply search did not answer, so these points come from the offline Israel list'} of {new Date(`${fixedResupply}T12:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}. Cafés, restaurants and villages are not in it.{' '}
+            {resupply.chosen
+              ? <button type="button" className="underline font-medium" onClick={() => setResupplyOffline(false)}>Use the online search</button>
+              : <button type="button" className="underline font-medium" onClick={() => { setResupplyCache(null); setResupplyTry((n) => n + 1); }}>Try online again</button>}
           </p>
         )}
         {fixedResupply && resupply.points.length > 0 && (
