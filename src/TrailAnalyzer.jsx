@@ -15,7 +15,7 @@ import { ISRAEL_RESUPPLY_TYPES, loadIsraelResupply } from './israelResupply.js';
 import { useSectionOpen, setSectionOpen, loadFilters, saveFilter } from './viewState.js';
 import { buildPlanGpx, downloadText } from './gpxExport.js';
 import { DEFAULT_SET, loadParamSets, storeParamSets, setNames } from './paramSets.js';
-import { trackOnTrail, compareWithPlan, tilesAlongTrail, downloadTiles } from './onTrail.js';
+import { trackOnTrail, compareWithPlan, tilesAlongTrail, downloadTiles, comparable, ROUGH_ACC_M, FAR_OFF_M } from './onTrail.js';
 import { hikeFromAnalysis, hikeFigures, calibrate, loadHikes, storeHikes } from './calibrate.js';
 import { buildPlanFile, readPlanFile, buildPlanLink, readPlanLink, safeFileName, LINK_PREFIX, browserId } from './planShare.js';
 import {
@@ -2684,7 +2684,7 @@ export default function TrailAnalyzer() {
     setTileDl((d) => ({ ...d, status: r.stopped ? 'stopped' : 'done' }));
   };
   const stopTiles = () => tileAbortRef.current?.abort();
-  const onTrailInfo = gps?.status === 'ok' && timeProfile && weatherDays.length
+  const onTrailInfo = gps?.status === 'ok' && comparable(gps) && timeProfile && weatherDays.length
     ? compareWithPlan({ legs: weatherDays, t: timeProfile.t, index: gps.index, km: gps.km, now: gps.time, water: shownWaterPoints })
     : null;
   const elevationTab = s && (
@@ -3619,15 +3619,34 @@ export default function TrailAnalyzer() {
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-sm">
           <div>
             <div className="text-xs uppercase tracking-wide text-slate-500">Position</div>
-            <div className="font-semibold text-base">km {gps.km.toFixed(1)} of {s.totalDistance.toFixed(1)}</div>
-            <div className={gps.offM > 100 ? 'text-amber-700' : 'text-slate-600'}>
-              {gps.offM > 100 ? `${fmtKm(gps.offM / 1000)} off the trail` : 'On the trail'} · ±{Math.round(gps.acc)} m
-            </div>
+            {gps.offM > 100 ? (
+              <>
+                <div className="font-semibold text-base text-amber-700">You are {fmtKm(gps.offM / 1000)} away from the trail</div>
+                <div className="text-slate-600">Nearest trail point: {gps.km.toFixed(1)} of {s.totalDistance.toFixed(1)} km along the trail</div>
+              </>
+            ) : (
+              <>
+                <div className="font-semibold text-base">You are on the trail</div>
+                <div className="text-slate-600">{gps.km.toFixed(1)} of {s.totalDistance.toFixed(1)} km along the trail</div>
+              </>
+            )}
+            <div className="text-slate-500">Location accuracy ±{fmtKm(gps.acc / 1000)}</div>
           </div>
+          {gps.acc > ROUGH_ACC_M ? (
+            <p className="sm:col-span-1 lg:col-span-3 text-amber-700">
+              Your position is too rough (±{fmtKm(gps.acc / 1000)}) to compare with the plan. This device probably has no GPS and guesses from its internet connection. Use a phone outdoors.
+            </p>
+          ) : gps.offM > FAR_OFF_M && (
+            <p className="sm:col-span-1 lg:col-span-3 text-amber-700">
+              You are more than {FAR_OFF_M / 1000} km from the trail, so there is no comparison with the plan. It starts when you are near the trail.
+            </p>
+          )}
           {onTrailInfo && (
             <div>
               <div className="text-xs uppercase tracking-wide text-slate-500">Against the plan</div>
-              {onTrailInfo.beforeDayStart ? (
+              {onTrailInfo.notStarted ? (
+                <div className="font-semibold text-base">Hike starts {formatDateTime(onTrailInfo.hikeStart)}</div>
+              ) : onTrailInfo.beforeDayStart ? (
                 <div className="font-semibold text-base">Day {onTrailInfo.leg.day} starts {formatDateTime(onTrailInfo.leg.start)}</div>
               ) : (
                 <div className={`font-semibold text-base ${onTrailInfo.aheadMin >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>
@@ -3641,7 +3660,7 @@ export default function TrailAnalyzer() {
             <div>
               <div className="text-xs uppercase tracking-wide text-slate-500">Day {onTrailInfo.leg.day} end</div>
               <div className="font-semibold text-base">{fmtKm(onTrailInfo.dayKmLeft)} · {fmtMin(Math.round(onTrailInfo.dayHoursLeft * 60))}</div>
-              <div className="text-slate-600">At this pace about {formatDateTime(new Date(onTrailInfo.dayEta))}</div>
+              <div className="text-slate-600">At the planned pace about {formatDateTime(new Date(onTrailInfo.dayEta))}</div>
             </div>
           )}
           {onTrailInfo && (
