@@ -888,18 +888,20 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
         {onReset && <button type="button" className="text-sm text-emerald-700 underline" onClick={onReset}>Reset day ends</button>}
       </div>
 
-      {/* Sunrise and sunset at the top (#32) */}
-      <div className="flex gap-2 overflow-x-auto pb-1 mb-3">
-        {rows.map(({ leg, dl }) => (
-          <div key={leg.day} className="shrink-0 rounded-xl bg-amber-50 border border-amber-200 px-3 py-1.5 text-sm">
-            <span className="font-medium">Day {leg.day}</span>{' '}
-            <span className="text-slate-600">{dateLabel(leg.start)}</span>
-            <span className="block text-amber-900">
-              🌅 {dl?.sunrise ? clock(dl.sunrise) : '–'} · 🌇 {dl?.sunset ? clock(dl.sunset) : '–'}
-            </span>
-          </div>
-        ))}
-      </div>
+      {/* Sunrise and sunset once (#32, #79): they hardly change from day to day. When they move by
+          10 minutes or more over the trip, the last day's time is added. */}
+      {(() => {
+        const first = rows[0]?.dl;
+        const last = rows[rows.length - 1]?.dl;
+        if (!first?.sunrise && !first?.sunset) return null;
+        const moved = (a, b) => a && b && Math.abs(clockMinutes(a) - clockMinutes(b)) >= 10;
+        const time = (a, b) => (a ? clock(a) : '–') + (rows.length > 1 && moved(a, b) ? ` (day ${rows.length}: ${clock(b)})` : '');
+        return (
+          <p className="inline-block rounded-xl bg-amber-50 border border-amber-200 px-3 py-1.5 text-sm text-amber-900 mb-3">
+            🌅 Sunrise {time(first.sunrise, last?.sunrise)} · 🌇 Sunset {time(first.sunset, last?.sunset)}
+          </p>
+        );
+      })()}
 
       {/* Wide screens: one table */}
       <div className="hidden lg:block overflow-x-auto">
@@ -965,13 +967,15 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
       <p className="text-xs text-slate-500 mt-3">
         Type where a day ends (km) and press Enter; the days after it are planned again from there. Days you leave alone follow the plan (daylight, and the max hours or km per day).
         Water per person: hiking + ascent + the night after that day. Temperature and rain are for the hiking hours (Weather tab).
-        Click a climb (C) or descent (D) to see it on Elevation &amp; Map. Sunrise and sunset are at the end of each day&apos;s stage.
+        Click a climb (C) or descent (D) to see it on Elevation &amp; Map. Sunrise and sunset are on day 1 at the end of its stage.
       </p>
     </div>
   );
 }
 
 const clock = (d) => d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+// Minutes after midnight of a time, to compare clock times on different days (#79)
+const clockMinutes = (d) => d.getHours() * 60 + d.getMinutes();
 const clock24 = (d) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 
 // ---------- Weather per hiking day (#17, #31) ----------
