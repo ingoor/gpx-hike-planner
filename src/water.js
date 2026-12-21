@@ -1,4 +1,4 @@
-// Water and weather helpers for the GPX Trail Analyzer (no React, so they can be tested on their own)
+// Water and weather helpers for the GPX Hike Planner (no React, so they can be tested on their own)
 
 export const LPH_COOL_TEMP = 10; // °C at or below which the lowest rate applies
 export const LPH_HOT_TEMP = 35; // °C at or above which the highest rate applies

@@ -2,6 +2,7 @@
 // The file is a normal GPX (any map app shows the track); this app also reads the settings from it.
 // The link carries the track and settings in the part after "#", which browsers never send to a server.
 
+// A fixed name, not an address to open: it keeps the app's first address so that older plan files still open
 export const PLAN_NS = 'https://ingoor.github.io/gpx-trail-analyzer/plan/1';
 export const LINK_PREFIX = '#plan=';
 export const LINK_MAX_CHARS = 30000; // longer links are thinned (fewer track points)
