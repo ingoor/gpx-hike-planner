@@ -2809,6 +2809,7 @@ export default function TrailAnalyzer() {
     setGps(null);
   };
   const startOnTrail = () => {
+    setSectionOpen('On trail', true); // shown open, also for someone whose sections start collapsed (#104)
     if (!navigator.geolocation) { setGps({ status: 'error', error: 'This device cannot tell its location.' }); return; }
     setGps({ status: 'waiting' });
     let first = true;
