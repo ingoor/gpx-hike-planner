@@ -1,9 +1,11 @@
 // Pack weight slowdown from the Pandolf load-carriage equation (Pandolf et al. 1977),
 // with the Santee et al. (2003) correction for downhill walking.
 //
-// Idea: without a pack you walk at your normal moving speed V0 on every grade (that is what
-// your Garmin data shows). With a pack, the energy cost at V0 rises. We assume you keep the
+// Idea: without a pack you walk each grade at your speed V0 for that grade (flat speed x
+// gradeSpeedFactor). With a pack, the energy cost at V0 rises. We assume you keep the
 // same energy output as without the pack, and solve for the slower speed that costs the same.
+
+import { gradeSpeedFactor } from './timing.js';
 
 // Ingo's latest Garmin Index S2 weight (16 Dec 2026)
 export const BODY_WEIGHT_DEFAULT_KG = 88.8;
@@ -11,10 +13,9 @@ export const BODY_WEIGHT_MIN = 30;
 export const BODY_WEIGHT_MAX = 200;
 export const PACK_WEIGHT_MAX = 50;
 export const PACK_WEIGHT_DEFAULT_KG = 13;
-// Extra break minutes per moving hour for each kg of pack, fitted on 113 Garmin hikes with a
-// recorded pack weight (May 2025 - Nov 2026). Heavy packs were mostly multi-day stages, so this
-// may partly reflect trip type rather than the pack itself.
-export const PACK_BREAK_MIN_PER_KG_HOUR_DEFAULT = 1.75;
+// Extra break minutes per moving hour for each kg of pack. 0: Ingo's recorded hikes show no longer breaks
+// with a heavier pack once distance, ascent and hike length are counted (fitted Dec 2026).
+export const PACK_BREAK_MIN_PER_KG_HOUR_DEFAULT = 0;
 export const PACK_BREAK_INPUT_MAX = 10;
 
 // Extra break hours for a pack: packKg x minutes per kg per moving hour x moving hours
@@ -57,26 +58,43 @@ export function loadedSpeed(W, L, v0, G, eta = TERRAIN_FACTOR) {
   return Math.max((lo + hi) / 2, v0 * MIN_LOADED_FRACTION);
 }
 
-// Factor (>= 1) by which moving time grows with the pack, over a whole trail.
-// points: [{ distance (km) }], slopes[i]: grade in percent for line i -> i+1, null across gaps.
-// speedKmh: moving speed without pack.
-export function packTimeFactor(points, slopes, speedKmh, packKg, bodyKg, eta = TERRAIN_FACTOR) {
-  if (!(packKg > 0) || !(bodyKg > 0) || !(speedKmh > 0) || !points || points.length < 2) return 1;
-  const v0 = speedKmh / 3.6;
-  let base = 0;
-  let loaded = 0;
-  // Cache by grade rounded to 0.5 %, since the solver is the slow part
+const gradeKey = (g) => Math.round(Math.max(-60, Math.min(60, g)) * 2) / 2;
+
+// Speeds (km/h) per grade, by flat speed without a pack: { walk: without the pack, loaded: with it }.
+// Grades are rounded to 0.5 % and remembered, since the solver is the slow part.
+export function gradeSpeeds(speedKmh, packKg, bodyKg, eta = TERRAIN_FACTOR) {
   const cache = new Map();
-  for (let i = 0; i < points.length - 1; i++) {
-    const g = slopes[i];
-    if (g === null || g === undefined) continue;
-    const d = (points[i + 1].distance - points[i].distance) * 1000;
-    if (!(d > 0)) continue;
-    const key = Math.round(Math.max(-40, Math.min(40, g)) * 2) / 2;
+  return (gradePct) => {
+    const key = gradeKey(gradePct);
     let v = cache.get(key);
-    if (v === undefined) { v = loadedSpeed(bodyKg, packKg, v0, key, eta); cache.set(key, v); }
-    base += d / v0;
-    loaded += d / v;
-  }
-  return base > 0 ? loaded / base : 1;
+    if (!v) {
+      const walk = speedKmh * gradeSpeedFactor(key);
+      v = { walk, loaded: packKg > 0 && bodyKg > 0 ? loadedSpeed(bodyKg, packKg, walk / 3.6, key, eta) * 3.6 : walk };
+      cache.set(key, v);
+    }
+    return v;
+  };
+}
+
+// Moving time over a trail, by the steepness of each piece and the pack.
+// points: [{ distance (km) }], slopes[i]: grade in percent for line i -> i+1, null across gaps.
+// speedKmh: moving speed on flat ground without a pack.
+// Returns { movingAt (hours at each point), hours, gradeFactor and packFactor (>= 1: how much steepness and
+// pack make the moving time longer) }.
+export function movingProfile(points, slopes, speedKmh, packKg, bodyKg) {
+  const speeds = gradeSpeeds(speedKmh, packKg, bodyKg);
+  let flat = 0;
+  let walk = 0;
+  let loaded = 0;
+  const movingAt = points.map((p, i) => {
+    const d = i > 0 ? p.distance - points[i - 1].distance : 0;
+    if (d > 0) {
+      const v = speeds(slopes[i - 1] ?? 0);
+      flat += d / speedKmh;
+      walk += d / v.walk;
+      loaded += d / v.loaded;
+    }
+    return loaded;
+  });
+  return { movingAt, hours: loaded, gradeFactor: flat > 0 ? walk / flat : 1, packFactor: walk > 0 ? loaded / walk : 1 };
 }

@@ -37,7 +37,7 @@ export function describeCode(code) {
 }
 
 // Planned hours, ascent and descent from the start to each point. Hours are scaled so the last point
-// is exactly totalHours. timeAt(distanceKm, ascentM) gives the planned hours up to a point.
+// is exactly totalHours. timeAt(distanceKm, ascentM, index) gives the planned hours up to a point.
 export function trailProfile(points, totalHours, timeAt) {
   let up = 0;
   let down = 0;
@@ -50,7 +50,7 @@ export function trailProfile(points, totalHours, timeAt) {
     }
     ascent.push(up);
     descent.push(down);
-    return timeAt(p.distance, up);
+    return timeAt(p.distance, up, i);
   });
   const scale = raw[raw.length - 1] > 0 ? totalHours / raw[raw.length - 1] : 0;
   const t = raw.map((v) => v * scale);
