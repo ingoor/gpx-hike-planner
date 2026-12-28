@@ -71,6 +71,21 @@ export function buildPlanGpx({ name, points, days, sections, water, fmt }) {
   return out.join('\n');
 }
 
+// A planned route (#107) as a plain GPX track. points: [{ lat, lon, elevation }]
+export function buildRouteGpx(name, points) {
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<gpx version="1.1" creator="GPX Hike Planner" xmlns="http://www.topografix.com/GPX/1/1">',
+    `  <metadata><name>${esc(name)}</name><copyright author="OpenStreetMap contributors"><license>https://www.openstreetmap.org/copyright</license></copyright><time>${new Date().toISOString()}</time></metadata>`,
+    `  <trk><name>${esc(name)}</name>`,
+    '    <trkseg>',
+    ...points.map((p) => `      <trkpt ${coord(p)}>${ele(p)}</trkpt>`),
+    '    </trkseg>',
+    '  </trk>',
+    '</gpx>',
+  ].join('\n');
+}
+
 export function downloadText(text, fileName, type = 'application/gpx+xml') {
   const url = URL.createObjectURL(new Blob([text], { type }));
   const a = document.createElement('a');

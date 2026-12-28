@@ -10,6 +10,9 @@ import {
 import { isFitFile, parseFitRecords, parseFitTotals } from './fit.js';
 import { listPlans, savePlan, deletePlan, planId } from './savedPlans.js';
 import { fetchCountries } from './countries.js';
+import PlanHike from './PlanHike.jsx';
+import { BaseLayers } from './BaseLayers.jsx';
+import { BTN_PRIMARY, BTN_SECONDARY, CARD, HINT, INPUT, LABEL } from './ui.js';
 import { fetchResupply, RESUPPLY_GROUPS, RESUPPLY_COLOR, RESUPPLY_MAX_M, PLACE_MAX_M } from './resupply.js';
 import { ISRAEL_RESUPPLY_TYPES, loadIsraelResupply } from './israelResupply.js';
 import { useSectionOpen, setSectionOpen, loadFilters, saveFilter } from './viewState.js';
@@ -30,6 +33,7 @@ import {
   daylightCheck, planDaylightDays, sunTimes, STOP_BEFORE_SUNSET_MIN_DEFAULT, MORNING_START_DEFAULT,
   MAX_DAY_HOURS_DEFAULT, MAX_DAY_HOURS_MIN, MAX_DAY_HOURS_MAX, MAX_DAY_KM_DEFAULT, MAX_DAY_KM_MIN, MAX_DAY_KM_MAX,
 } from './daylight.js';
+import { calculateDistance, computeSegmentSlopes, SLOPE_WINDOW_M } from './geo.js';
 import { findKeySections } from './climbs.js';
 import { fetchDayWeather, summarizeDay, describeCode, trailProfile } from './weather.js';
 import { dayHeat, heatSuggestion } from './heat.js';
@@ -38,7 +42,6 @@ import { clampRange, zoomAround, panRange, elevationDomain, zoomTicks } from './
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceDot, ReferenceArea, ComposedChart, Bar, BarChart, Cell, Legend } from 'recharts';
 
 // ---------- Constants ----------
-const SLOPE_WINDOW_M = 50; // slopes are measured over at least this distance
 const SLOPE_LEGEND = [
   ['#22c55e', 'Easy (<5%)'],
   ['#eab308', 'Moderate (5-15%)'],
@@ -47,16 +50,6 @@ const SLOPE_LEGEND = [
 ];
 
 // ---------- Pure helpers (exported for testing) ----------
-
-// Haversine distance in km
-export function calculateDistance(lat1, lon1, lat2, lon2) {
-  const R = 6371;
-  const dLat = (lat2 - lat1) * Math.PI / 180;
-  const dLon = (lon2 - lon1) * Math.PI / 180;
-  const a = Math.sin(dLat / 2) ** 2 +
-    Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon / 2) ** 2;
-  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
 
 // Date -> "YYYY-MM-DDTHH:mm" in LOCAL time (value format for <input type="datetime-local">)
 export function toDateTimeLocalValue(date) {
@@ -99,37 +92,6 @@ export function formatDateTime(date) {
 // Finish = start + duration rounded to whole minutes, so it always matches the displayed duration
 export function computeFinish(startDate, estimatedHours) {
   return new Date(startDate.getTime() + hoursToMinutes(estimatedHours) * 60000);
-}
-
-// Slope (%) for every segment i -> i+1, measured over a window of at least `windowM` metres
-// centred on the segment midpoint. Avoids Infinity and spikes from points that are very close.
-// points: [{ distance (km), elevation (m) }]
-export function computeSegmentSlopes(points, windowM = SLOPE_WINDOW_M) {
-  const n = points.length;
-  const slopes = [];
-  if (n < 2) return slopes;
-  const d = points.map((p) => p.distance * 1000);
-  const half = windowM / 2;
-  let a = 0;
-  let b = 1;
-  for (let i = 0; i < n - 1; i++) {
-    const mid = (d[i] + d[i + 1]) / 2;
-    // a: last point at or before mid - half
-    while (a + 1 < n && d[a + 1] <= mid - half) a++;
-    // b: first point at or after mid + half
-    if (b < a + 1) b = a + 1;
-    while (b < n - 1 && d[b] < mid + half) b++;
-    let lo = a;
-    let hi = b;
-    // Near the ends the window is shifted inward to keep its full length
-    while (d[hi] - d[lo] < windowM && (lo > 0 || hi < n - 1)) {
-      if (hi < n - 1) hi++;
-      else lo--;
-    }
-    const span = d[hi] - d[lo];
-    slopes.push(span > 0 ? ((points[hi].elevation - points[lo].elevation) / span) * 100 : 0);
-  }
-  return slopes;
 }
 
 export function slopeColor(slopePercent) {
@@ -1365,6 +1327,7 @@ export default function TrailAnalyzer() {
   };
   // Screens (#28): 1 = choose file, 2 = plan parameters, 3 = results in tabs; Hike Plan Parameters is a sheet on top
   const [step, setStep] = useState(1);
+  const [planning, setPlanning] = useState(false); // step 1 shows the route planner instead of the file field (#107)
   const [tab, setTab] = useState('overview');
   const [showParams, setShowParams] = useState(false);
   // Menu at the top right: the actions that are rarely used, landscape view and dark mode
@@ -2176,7 +2139,17 @@ export default function TrailAnalyzer() {
   const stepFile = (
     <section className="max-w-xl mx-auto">
       <h2 className="text-2xl font-semibold mb-1">Choose your trail</h2>
-      <p className="text-slate-600 mb-4">Open the GPX file you planned in your map app, or a Garmin FIT file.</p>
+      <p className="text-slate-600 mb-4">Plan a new route on the map, or open a GPX file or a Garmin FIT file.</p>
+      <button type="button" onClick={() => setPlanning(true)}
+        className="mb-4 w-full flex items-center gap-4 text-left px-4 py-4 rounded-2xl border border-emerald-600 bg-emerald-50 hover:bg-emerald-100">
+        <svg viewBox="0 0 24 24" className="w-9 h-9 shrink-0 text-emerald-600" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="6" cy="19" r="2.5" /><circle cx="18" cy="5" r="2.5" /><path d="M8.5 19H16a3.5 3.5 0 0 0 0-7H8a3.5 3.5 0 0 1 0-7h7.5" />
+        </svg>
+        <span>
+          <span className="block text-lg font-medium text-slate-900">Plan a new hike</span>
+          <span className="block text-sm text-slate-600">Loop or A to B, by length or by the time you have</span>
+        </span>
+      </button>
       <label
         className={`flex flex-col items-center justify-center text-center px-4 py-12 rounded-2xl border-2 border-dashed cursor-pointer transition-colors ${dragOver ? 'bg-emerald-50 border-emerald-500' : 'bg-white border-slate-300 hover:border-emerald-400 hover:bg-emerald-50/40'}`}
         onDragOver={handleDragOver}
@@ -2394,7 +2367,7 @@ export default function TrailAnalyzer() {
           </button>
         </div>
       </div>
-      <button type="button" className="mt-3 text-sm text-slate-600 underline" onClick={() => setStep(1)}>← Choose another file</button>
+      <button type="button" className="mt-3 text-sm text-slate-600 underline" onClick={() => setStep(1)}>{planning ? '← Back to the route planner' : '← Choose another file'}</button>
     </section>
   );
 
@@ -3094,22 +3067,7 @@ export default function TrailAnalyzer() {
                   {/* Water points sit above the day bands and the trail, so a click on one reaches it (#63) */}
                   <Pane name="waterPoints" style={{ zIndex: 450 }} />
                   <LayersControl position="topright">
-                    <LayersControl.BaseLayer checked={baseLayer === 'OpenTopoMap (topographic)'} name="OpenTopoMap (topographic)">
-                      <TileLayer
-                        url="https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png"
-                        maxZoom={17}
-                        crossOrigin="anonymous"
-                        attribution='Map data: &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, SRTM | Map style: &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (<a href="https://creativecommons.org/licenses/by-sa/3.0/">CC-BY-SA</a>)'
-                      />
-                    </LayersControl.BaseLayer>
-                    <LayersControl.BaseLayer checked={baseLayer === 'OpenStreetMap'} name="OpenStreetMap">
-                      <TileLayer
-                        url="https://tile.openstreetmap.org/{z}/{x}/{y}.png"
-                        maxZoom={19}
-                        crossOrigin="anonymous"
-                        attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-                      />
-                    </LayersControl.BaseLayer>
+                    <BaseLayers shown={baseLayer} />
                     <LayersControl.Overlay checked={!hiddenOverlays.includes('Water pts')} name="Water pts">
                       <LayerGroup>
                         {shownWaterPoints.map((wp) => (
@@ -4403,7 +4361,21 @@ export default function TrailAnalyzer() {
         </div>
       </header>
       <main className="max-w-6xl mx-auto px-3 sm:px-4 py-4 sm:py-6">
-        {step === 1 && stepFile}
+        {step === 1 && !planning && stepFile}
+        {step === 1 && planning && (
+          <PlanHike
+            pace={{ movingSpeed, packWeight, bodyWeight, breakPerKm, breakPer100m, packBreakRate }}
+            startDateTime={startDateTime}
+            onStartDateTime={setStartDateTime}
+            stopBeforeSunset={stopBeforeSunset}
+            times={QUARTER_TIMES}
+            baseLayer={baseLayer}
+            onBaseLayer={(name) => changeFilter('baseLayer', name)}
+            online={online}
+            onOpen={(file, { oneDay }) => { if (oneDay) setPlanMode('daylight'); loadFile(file); }}
+            onBack={() => setPlanning(false)}
+          />
+        )}
         {step === 2 && stepPlan}
         {step === 3 && stepResults}
       </main>
@@ -4446,12 +4418,6 @@ function MenuItem({ icon, checked, disabled = false, title, onClick, children })
   );
 }
 
-const INPUT = 'border border-slate-300 rounded-lg w-full py-2 px-3 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:bg-slate-100';
-const LABEL = 'block text-sm font-medium text-slate-700 mb-1';
-const HINT = 'text-xs text-slate-500 mt-1';
-const BTN_PRIMARY = 'px-5 py-2.5 rounded-xl bg-emerald-600 text-white font-semibold hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed';
-const BTN_SECONDARY = 'px-5 py-2.5 rounded-xl border border-slate-300 bg-white font-medium text-slate-700 hover:bg-slate-100';
-
 // A titled part of a tab that collapses with the arrow next to its title (#85). The state is kept in this
 // browser under `id`. `force` shows the content without the title (the maximised map).
 function Section({ title, id = title, className = '', titleClass = 'font-semibold text-slate-900', gap = 'mb-3', actions = null, force = false, children }) {
@@ -4475,7 +4441,6 @@ function Section({ title, id = title, className = '', titleClass = 'font-semibol
   );
 }
 
-const CARD = 'bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5';
 const PROFILE_SECTION = 'Elevation Profile';
 const MAP_SECTION = 'Trail Map with Slope Difficulty';
 

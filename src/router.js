@@ -1,0 +1,509 @@
+// Route engine for planning a hike in the app (#107, #110): a walking network from OpenStreetMap data,
+// routes from A to B, and loops. Runs in the planner's worker. No network access in here.
+//
+// Every way gets a class: T trail or dirt, U probably paved track, F pavement, R quiet road, B larger road,
+// P private, X not for walking. Each class and option turns into a cost factor: 1 is wanted, more is avoided.
+// Private ways, locked or private gates and mapped military areas are never used.
+
+const M_PER_DEG = 111195;
+const RAD = Math.PI / 180;
+const CROSSING_M = 30; // a road touched for no more than this is a crossing, not walking along it
+
+// ---------- Collected map data ----------
+
+export function createStore() {
+  return { index: new Map(), lat: [], lon: [], nodeTags: new Map(), ways: new Map(), hiking: new Map(), relations: new Set(), military: new Map() };
+}
+
+const MILITARY = /^(danger_area|training_area|range|base|naval_base|airfield|barracks|ammunition|nuclear_explosion_site)$/;
+const isMilitary = (t) => t?.landuse === 'military' || MILITARY.test(t?.military || '');
+
+// Adds the elements of one Overpass answer; what is there already is kept
+export function addElements(store, elements) {
+  for (const el of elements) {
+    if (el.type !== 'node') continue;
+    let i = store.index.get(el.id);
+    if (i === undefined) {
+      i = store.lat.length;
+      store.index.set(el.id, i);
+      store.lat.push(el.lat);
+      store.lon.push(el.lon);
+    }
+    if (el.tags) store.nodeTags.set(i, el.tags);
+  }
+  for (const el of elements) {
+    const tags = el.tags || {};
+    if (el.type === 'relation' && /^(hiking|foot)$/.test(tags.route || '')) {
+      if (store.relations.has(el.id)) continue;
+      store.relations.add(el.id);
+      const name = tags['name:en'] || tags.name || tags.ref || 'Marked trail';
+      for (const m of el.members || []) {
+        if (m.type !== 'way') continue;
+        if (store.hiking.has(m.ref)) store.hiking.get(m.ref).push(name); else store.hiking.set(m.ref, [name]);
+      }
+    } else if (isMilitary(tags) && !tags.highway && el.type !== 'node') {
+      const key = `${el.type}/${el.id}`;
+      const lines = el.type === 'way' ? [el.geometry] : (el.members || []).map((m) => m.geometry);
+      const segs = [];
+      const box = [90, 180, -90, -180];
+      for (const line of lines) {
+        const pts = (line || []).filter(Boolean);
+        for (let k = 0; k < pts.length; k++) {
+          const p = pts[k];
+          box[0] = Math.min(box[0], p.lat); box[1] = Math.min(box[1], p.lon);
+          box[2] = Math.max(box[2], p.lat); box[3] = Math.max(box[3], p.lon);
+          if (k > 0) segs.push(pts[k - 1].lat, pts[k - 1].lon, p.lat, p.lon);
+        }
+      }
+      if (segs.length) store.military.set(key, { segs, box });
+    } else if (el.type === 'way' && tags.highway && el.nodes && !store.ways.has(el.id)) {
+      const nodes = el.nodes.map((id) => store.index.get(id));
+      if (nodes.length > 1 && !nodes.includes(undefined)) store.ways.set(el.id, { id: el.id, nodes: Int32Array.from(nodes), tags });
+    }
+  }
+}
+
+// Even-odd rule over all the outline's lines, so outlines cut into several ways and holes work too
+function insideArea({ segs, box }, lat, lon) {
+  if (lat < box[0] || lat > box[2] || lon < box[1] || lon > box[3]) return false;
+  let inside = false;
+  for (let k = 0; k < segs.length; k += 4) {
+    const aLat = segs[k]; const bLat = segs[k + 2];
+    if ((aLat > lat) !== (bLat > lat) && lon < ((segs[k + 3] - segs[k + 1]) * (lat - aLat)) / (bLat - aLat) + segs[k + 1]) inside = !inside;
+  }
+  return inside;
+}
+export const inMilitaryArea = (store, lat, lon) => [...store.military.values()].some((a) => insideArea(a, lat, lon));
+
+// ---------- Network ----------
+
+const FOOT_OK = /^(yes|designated|permissive)$/;
+const PAVED = /^(asphalt|paved|concrete.*|paving_stones.*|sett|cobblestone.*|bricks|metal)$/;
+const SOFT = /^(unpaved|dirt|ground|gravel|fine_gravel|compacted|earth|rock|stone|sand|grass|pebblestone|mud|soil|woodchips)/;
+
+export function wayClass(tags, marked) {
+  const h = tags.highway;
+  const s = tags.surface || '';
+  if (tags.foot === 'no' || tags.access === 'military' || /^(motorway|motorway_link|construction|proposed|raceway|abandoned|razed|platform|elevator|corridor|via_ferrata)$/.test(h)) return 'X';
+  if (/^(private|no)$/.test(tags.access || '') && !FOOT_OK.test(tags.foot || '')) return 'P';
+  if (tags.foot === 'private') return 'P';
+  if (/^(trunk|primary|secondary|tertiary)/.test(h)) return 'B';
+  if (PAVED.test(s)) return 'R';
+  if (/^(path|track|bridleway)$/.test(h)) return h === 'track' && tags.tracktype === 'grade1' && !SOFT.test(s) ? 'U' : 'T';
+  if (SOFT.test(s)) return 'T';
+  if (/^(footway|steps|pedestrian|cycleway)$/.test(h)) return marked ? 'T' : 'F';
+  return 'R';
+}
+
+const closedNode = (t) => t.foot === 'no' || t.foot === 'private'
+  || ((/^(no|private|military)$/.test(t.access || '') || t.locked === 'yes') && !FOOT_OK.test(t.foot || ''));
+
+// Junctions become vertices; the pieces of way between them become edges
+export function buildGraph(store) {
+  const nNodes = store.lat.length;
+  const lat = Float64Array.from(store.lat);
+  const lon = Float64Array.from(store.lon);
+  const ways = [];
+  const use = new Uint8Array(nNodes);
+  const touch = (i) => { if (use[i] < 2) use[i]++; };
+  for (const w of store.ways.values()) {
+    const c = wayClass(w.tags, store.hiking.has(w.id));
+    if (c === 'X') continue;
+    ways.push({ ...w, c, trails: store.hiking.get(w.id) || null });
+    w.nodes.forEach(touch);
+    use[w.nodes[0]] = 2;
+    use[w.nodes[w.nodes.length - 1]] = 2;
+  }
+  const closed = new Uint8Array(nNodes);
+  for (const [i, t] of store.nodeTags) if (closedNode(t)) closed[i] = 1;
+  const areas = [...store.military.values()];
+  if (areas.length) for (let i = 0; i < nNodes; i++) if (use[i] && areas.some((a) => insideArea(a, lat[i], lon[i]))) closed[i] = 1;
+
+  const cosLat = Math.cos((nNodes ? lat.reduce((s, v) => s + v, 0) / nNodes : 0) * RAD);
+  const vOf = new Int32Array(nNodes).fill(-1);
+  const vNode = [];
+  const vertex = (i) => { if (vOf[i] < 0) { vOf[i] = vNode.length; vNode.push(i); } return vOf[i]; };
+  const v1 = []; const v2 = []; const eWay = []; const eA = []; const eB = []; const eLen = []; const eShut = [];
+  const bigNodes = new Map(); // node on a larger road -> its name
+  ways.forEach((w, wi) => {
+    const n = w.nodes;
+    const cum = new Float32Array(n.length); // metres along the way
+    let a = 0;
+    let shut = closed[n[0]];
+    for (let k = 1; k < n.length; k++) {
+      cum[k] = cum[k - 1] + metres(lat[n[k - 1]], lon[n[k - 1]], lat[n[k]], lon[n[k]]);
+      if (closed[n[k]]) shut = 1;
+      if (use[n[k]] < 2) continue;
+      v1.push(vertex(n[a])); v2.push(vertex(n[k])); eWay.push(wi); eA.push(a); eB.push(k); eLen.push(cum[k] - cum[a]);
+      eShut.push(w.c === 'P' || shut ? 1 : 0);
+      a = k;
+      shut = closed[n[k]];
+    }
+    w.cum = cum;
+    if (w.c === 'B') {
+      const name = [w.tags.ref, w.tags['name:en'] || w.tags.name].filter(Boolean).join(' ') || w.tags.highway;
+      n.forEach((i) => bigNodes.set(i, name));
+    }
+  });
+  const nV = vNode.length;
+  const nE = v1.length;
+  // Edges at each vertex: adj[first[v] .. first[v + 1]] = edge * 2 + (1 when leaving from its far end)
+  const first = new Int32Array(nV + 1);
+  for (let e = 0; e < nE; e++) { first[v1[e] + 1]++; first[v2[e] + 1]++; }
+  for (let v = 0; v < nV; v++) first[v + 1] += first[v];
+  const at = first.slice();
+  const adj = new Int32Array(nE * 2);
+  for (let e = 0; e < nE; e++) { adj[at[v1[e]]++] = e * 2; adj[at[v2[e]]++] = e * 2 + 1; }
+  // Connected parts of the open network, with their length: a stray path cannot be a start
+  const part = new Int32Array(nV).fill(-1);
+  const partLen = [];
+  const stack = [];
+  for (let v = 0; v < nV; v++) {
+    if (part[v] >= 0) continue;
+    const id = partLen.length;
+    let sum = 0;
+    part[v] = id;
+    stack.push(v);
+    while (stack.length) {
+      const u = stack.pop();
+      for (let k = first[u]; k < first[u + 1]; k++) {
+        const e = adj[k] >> 1;
+        if (eShut[e]) continue;
+        sum += eLen[e] / 2;
+        const t = adj[k] & 1 ? v1[e] : v2[e];
+        if (part[t] < 0) { part[t] = id; stack.push(t); }
+      }
+    }
+    partLen.push(sum);
+  }
+  return {
+    store, ways, lat, lon, cosLat, closed, bigNodes, nV, nE, vNode: Int32Array.from(vNode), first, adj, part, partLen,
+    v1: Int32Array.from(v1), v2: Int32Array.from(v2), eWay: Int32Array.from(eWay), eA: Int32Array.from(eA), eB: Int32Array.from(eB),
+    eLen: Float32Array.from(eLen), eShut: Uint8Array.from(eShut),
+    dist: new Float64Array(nV + 1), prev: new Int32Array(nV + 1), seen: new Uint32Array(nV + 1), done: new Uint32Array(nV + 1), round: 0,
+  };
+}
+
+export function metres(aLat, aLon, bLat, bLon) {
+  return Math.hypot((bLon - aLon) * Math.cos(((aLat + bLat) / 2) * RAD), bLat - aLat) * M_PER_DEG;
+}
+
+// ---------- Costs ----------
+
+// What the choices on the planner screen mean for the route
+export const SURFACES = {
+  any: {},
+  track: { track: 1, path: 4 },
+  path: { path: 1, track: 2 },
+  marked: { marked: 0.7 },
+  markedOnly: { marked: 1, unmarked: 6 },
+};
+export const DIFFICULTIES = { any: 0, noDifficult: 1, easy: 2 };
+
+function factor(w, o) {
+  const t = w.tags;
+  let f;
+  if (w.c === 'T') f = (t.highway === 'track' ? o.track || 1 : o.path || 1) * (w.trails ? o.marked || 0.9 : o.unmarked || 1);
+  else if (w.c === 'U') f = Math.min(o.road, 3);
+  else if (w.c === 'B') f = o.big;
+  else f = o.road;
+  if (o.easy) {
+    const sac = t.sac_scale || '';
+    const seen = t.trail_visibility || '';
+    if (/alpine|demanding/.test(sac) || /bad|horrible|no/.test(seen)
+      || (o.easy === 2 && (sac === 'mountain_hiking' || t.highway === 'steps'))) f *= 20;
+  }
+  return f;
+}
+
+// Cost of each whole edge, and the smallest factor (for the search's distance estimate)
+export function edgeCosts(g, o) {
+  const perWay = g.ways.map((w) => factor(w, o));
+  const cost = new Float32Array(g.nE);
+  for (let e = 0; e < g.nE; e++) cost[e] = g.eLen[e] * perWay[g.eWay[e]];
+  return { cost, min: perWay.reduce((m, v) => Math.min(m, v), Infinity) };
+}
+
+// ---------- Places on the network ----------
+// A place is { e, p }: edge e at position p, counted in the way's nodes (2.5 = halfway between node 2 and 3).
+
+const along = (g, e, p) => {
+  const { cum } = g.ways[g.eWay[e]];
+  const k = Math.floor(p);
+  return k >= cum.length - 1 ? cum[cum.length - 1] : cum[k] + (p - k) * (cum[k + 1] - cum[k]);
+};
+
+function pointAt(g, e, p) {
+  const n = g.ways[g.eWay[e]].nodes;
+  const k = Math.floor(p);
+  const f = p - k;
+  if (f < 1e-9 || k >= n.length - 1) { const i = n[Math.min(k, n.length - 1)]; return [g.lat[i], g.lon[i]]; }
+  return [g.lat[n[k]] + f * (g.lat[n[k + 1]] - g.lat[n[k]]), g.lon[n[k]] + f * (g.lon[n[k + 1]] - g.lon[n[k]])];
+}
+
+// The nearest place on every connected part: Map part -> { e, p, m (metres away) }
+function nearestByPart(g, lat, lon) {
+  const best = new Map();
+  for (let e = 0; e < g.nE; e++) {
+    if (g.eShut[e] && g.ways[g.eWay[e]].c === 'P') continue;
+    const n = g.ways[g.eWay[e]].nodes;
+    let hit = null;
+    for (let k = g.eA[e]; k < g.eB[e]; k++) {
+      const i = n[k]; const j = n[k + 1];
+      if (g.closed[i] || g.closed[j]) continue;
+      const ax = (g.lon[i] - lon) * g.cosLat; const ay = g.lat[i] - lat;
+      const dx = (g.lon[j] - g.lon[i]) * g.cosLat; const dy = g.lat[j] - g.lat[i];
+      const l2 = dx * dx + dy * dy;
+      const f = l2 > 0 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / l2)) : 0;
+      const d = Math.hypot(ax + f * dx, ay + f * dy);
+      if (!hit || d < hit.d) hit = { e, p: k + f, d };
+    }
+    if (!hit) continue;
+    // An edge cut by a closed gate belongs to the part on this side of the gate
+    let id = g.part[g.v1[e]];
+    if (g.eShut[e]) {
+      if (openBetween(g, e, hit.p, g.eA[e])) id = g.part[g.v1[e]];
+      else if (openBetween(g, e, hit.p, g.eB[e])) id = g.part[g.v2[e]];
+      else continue;
+    }
+    const old = best.get(id);
+    if (!old || hit.d < old.m) best.set(id, { e, p: hit.p, m: hit.d });
+  }
+  for (const b of best.values()) b.m *= M_PER_DEG;
+  return best;
+}
+
+// Places for all the given points on one connected part of the network, moved as little as possible.
+// minLen: the part needs at least this many metres of ways, if there is such a part nearby.
+export function snap(g, points, minLen = 0) {
+  const near = points.map(([lat, lon]) => nearestByPart(g, lat, lon));
+  let best = null;
+  for (const [id] of near[0] ?? []) {
+    if (near.some((m) => !m.has(id))) continue;
+    const places = near.map((m) => m.get(id));
+    const score = places.reduce((s, x) => s + x.m, 0) + (g.partLen[id] < minLen ? 5000 : 0);
+    if (!best || score < best.score) best = { places, score, part: id };
+  }
+  return best;
+}
+
+// The place at a vertex
+export function vertexPlace(g, v) {
+  for (let k = g.first[v]; k < g.first[v + 1]; k++) {
+    const e = g.adj[k] >> 1;
+    if (!g.eShut[e]) return { e, p: g.adj[k] & 1 ? g.eB[e] : g.eA[e], m: 0 };
+  }
+  return null;
+}
+
+// No closed gate or area strictly between position `from` and position `to` (inclusive)
+function openBetween(g, e, from, to) {
+  if (!g.eShut[e]) return true;
+  const w = g.ways[g.eWay[e]];
+  if (w.c === 'P') return false;
+  const lo = Math.ceil(Math.min(from, to));
+  const hi = Math.floor(Math.max(from, to));
+  for (let k = lo; k <= hi; k++) if (g.closed[w.nodes[k]]) return false;
+  return true;
+}
+
+// ---------- Search ----------
+
+// Cheapest way from place s to place t (A*). used: edges to avoid if possible (1 = costs usedFactor times more).
+// Returns pieces [{ e, from, to }] in walking order, or null.
+export function route(g, s, t, { cost, min }, used = null, usedFactor = 5) {
+  const { dist, prev, seen, done, first, adj, v1, v2, eShut, lat, lon, vNode, cosLat } = g;
+  const round = ++g.round;
+  const END = g.nV;
+  const [tLat, tLon] = pointAt(g, t.e, t.p);
+  const scale = M_PER_DEG * min * 0.98;
+  const h = (v) => (v === END ? 0 : Math.hypot((lon[vNode[v]] - tLon) * cosLat, lat[vNode[v]] - tLat) * scale);
+  const part = (e, from, to) => {
+    const whole = g.eLen[e];
+    return (whole > 0 ? (Math.abs(along(g, e, from) - along(g, e, to)) / whole) * cost[e] : 0) * (used?.[e] ? usedFactor : 1);
+  };
+
+  const heapK = []; const heapV = [];
+  const push = (k, v) => {
+    let i = heapK.length;
+    heapK.push(k); heapV.push(v);
+    while (i) {
+      const q = (i - 1) >> 1;
+      if (heapK[q] <= k) break;
+      heapK[i] = heapK[q]; heapV[i] = heapV[q]; i = q;
+    }
+    heapK[i] = k; heapV[i] = v;
+  };
+  const pop = () => {
+    const v = heapV[0];
+    const k = heapK.pop(); const x = heapV.pop();
+    const n = heapK.length;
+    if (n) {
+      let i = 0;
+      for (;;) {
+        let c = 2 * i + 1;
+        if (c >= n) break;
+        if (c + 1 < n && heapK[c + 1] < heapK[c]) c++;
+        if (heapK[c] >= k) break;
+        heapK[i] = heapK[c]; heapV[i] = heapV[c]; i = c;
+      }
+      heapK[i] = k; heapV[i] = x;
+    }
+    return v;
+  };
+  const reach = (v, d, from) => {
+    if (seen[v] === round && dist[v] <= d) return;
+    seen[v] = round; dist[v] = d; prev[v] = from;
+    push(d + h(v), v);
+  };
+  // prev: edge * 2 + direction, or one of these
+  const DIRECT = -1; const START = -2; const VIA1 = -3; const VIA2 = -4;
+  if (openBetween(g, s.e, s.p, g.eA[s.e])) reach(v1[s.e], part(s.e, s.p, g.eA[s.e]), START);
+  let startEnd2 = false;
+  if (openBetween(g, s.e, s.p, g.eB[s.e])) {
+    const v = v2[s.e]; const d = part(s.e, s.p, g.eB[s.e]);
+    if (seen[v] !== round || d < dist[v]) { if (v === v1[s.e]) startEnd2 = true; reach(v, d, START); }
+  }
+  if (s.e === t.e && openBetween(g, s.e, s.p, t.p)) reach(END, part(s.e, s.p, t.p), DIRECT);
+  const tOpen1 = openBetween(g, t.e, t.p, g.eA[t.e]);
+  const tOpen2 = openBetween(g, t.e, t.p, g.eB[t.e]);
+  while (heapK.length) {
+    const u = pop();
+    if (u === END) break;
+    if (done[u] === round) continue;
+    done[u] = round;
+    const d = dist[u];
+    if (tOpen1 && u === v1[t.e]) reach(END, d + part(t.e, g.eA[t.e], t.p), VIA1);
+    if (tOpen2 && u === v2[t.e]) reach(END, d + part(t.e, g.eB[t.e], t.p), VIA2);
+    for (let k = first[u]; k < first[u + 1]; k++) {
+      const a = adj[k];
+      const e = a >> 1;
+      if (eShut[e]) continue;
+      reach(a & 1 ? v1[e] : v2[e], d + cost[e] * (used?.[e] ? usedFactor : 1), a);
+    }
+  }
+  if (seen[END] !== round) return null;
+  if (prev[END] === DIRECT) return [{ e: s.e, from: s.p, to: t.p }];
+  const out = [{ e: t.e, from: prev[END] === VIA1 ? g.eA[t.e] : g.eB[t.e], to: t.p }];
+  let v = prev[END] === VIA1 ? v1[t.e] : v2[t.e];
+  while (prev[v] !== START) {
+    const e = prev[v] >> 1;
+    const back = prev[v] & 1;
+    out.push({ e, from: back ? g.eB[e] : g.eA[e], to: back ? g.eA[e] : g.eB[e] });
+    v = back ? v2[e] : v1[e];
+  }
+  out.push({ e: s.e, from: s.p, to: v === v1[s.e] && !startEnd2 ? g.eA[s.e] : g.eB[s.e] });
+  return out.reverse().filter((x) => x.from !== x.to);
+}
+
+// Joins pieces that go on along the same edge; cuts spurs walked in and straight back out
+export function trimSpurs(pieces) {
+  const out = [];
+  for (const x of pieces) {
+    let cur = x;
+    for (;;) {
+      const last = out[out.length - 1];
+      if (!last || last.e !== cur.e || last.to !== cur.from) break;
+      out.pop();
+      cur = { e: cur.e, from: last.from, to: cur.to };
+      if (cur.from === cur.to) { cur = null; break; }
+    }
+    if (cur) out.push(cur);
+  }
+  return out;
+}
+
+export const pieceLength = (g, x) => Math.abs(along(g, x.e, x.to) - along(g, x.e, x.from));
+
+// ---------- What a route is like ----------
+
+// Metres by kind. Runs of road up to CROSSING_M count as crossings.
+export function measure(g, pieces) {
+  const m = { length: 0, road: 0, crossing: 0, big: 0, path: 0, marked: 0, unknown: 0, repeat: 0 };
+  let run = 0;
+  const flush = () => { if (run > CROSSING_M) m.road += run; else m.crossing += run; run = 0; };
+  const walked = new Map();
+  for (const x of pieces) {
+    const l = pieceLength(g, x);
+    const w = g.ways[g.eWay[x.e]];
+    m.length += l;
+    if (w.c === 'T') flush(); else run += l;
+    if (w.c === 'B') m.big += l;
+    if (w.tags.highway === 'path') m.path += l;
+    if (w.trails) m.marked += l;
+    if (!w.tags.surface) m.unknown += l;
+    const a = along(g, x.e, Math.min(x.from, x.to));
+    const b = along(g, x.e, Math.max(x.from, x.to));
+    const before = walked.get(x.e) || [];
+    for (const [c, d] of before) m.repeat += Math.max(0, Math.min(b, d) - Math.max(a, c));
+    walked.set(x.e, [...before, [a, b]]);
+  }
+  flush();
+  return m;
+}
+
+// Metres of route a that route b walks too
+export function sharedLength(g, a, b) {
+  const edges = new Set(b.map((x) => x.e));
+  return a.reduce((s, x) => s + (edges.has(x.e) ? pieceLength(g, x) : 0), 0);
+}
+
+// The line, with a point at least every maxStep metres: [{ lat, lon, m (metres from the start) }]
+export function routeLine(g, pieces, maxStep = 50) {
+  const line = [];
+  const add = (lat, lon) => {
+    const last = line[line.length - 1];
+    if (!last) { line.push({ lat, lon, m: 0 }); return; }
+    const d = metres(last.lat, last.lon, lat, lon);
+    if (d < 0.05) return;
+    const n = Math.ceil(d / maxStep);
+    const { lat: aLat, lon: aLon, m } = last;
+    for (let k = 1; k <= n; k++) line.push({ lat: aLat + ((lat - aLat) * k) / n, lon: aLon + ((lon - aLon) * k) / n, m: m + (d * k) / n });
+  };
+  for (const { e, from, to } of pieces) {
+    add(...pointAt(g, e, from));
+    const n = g.ways[g.eWay[e]].nodes;
+    if (to > from) for (let k = Math.floor(from) + 1; k < to; k++) add(g.lat[n[k]], g.lon[n[k]]);
+    else for (let k = Math.ceil(from) - 1; k > to; k--) add(g.lat[n[k]], g.lon[n[k]]);
+    add(...pointAt(g, e, to));
+  }
+  return line;
+}
+
+// Things to know before walking it, with the km where they are:
+// larger roads crossed, gates whose access is not mapped, fords, tunnels, difficult or hardly visible trails
+export function routeNotes(g, pieces) {
+  const notes = [];
+  const trails = new Map();
+  let at = 0;
+  let lastRoad = null;
+  let lastRoadAt = -Infinity;
+  let lastWay = null;
+  for (const x of pieces) {
+    const w = g.ways[g.eWay[x.e]];
+    const n = w.nodes;
+    const start = along(g, x.e, x.from);
+    const step = x.to > x.from ? 1 : -1;
+    for (let k = step > 0 ? Math.floor(x.from) + 1 : Math.ceil(x.from) - 1; step > 0 ? k <= x.to : k >= x.to; k += step) {
+      const km = (at + Math.abs(w.cum[k] - start)) / 1000;
+      const road = g.bigNodes.get(n[k]);
+      if (road && w.c !== 'B' && (road !== lastRoad || km - lastRoadAt > 0.15)) notes.push({ km, kind: 'crossing', text: road });
+      if (road) { lastRoad = road; lastRoadAt = km; }
+      const b = g.store.nodeTags.get(n[k]);
+      if (b && /gate/.test(b.barrier || '') && !b.access && !b.foot) notes.push({ km, kind: 'gate', text: 'gate, access not mapped' });
+    }
+    if (w !== lastWay) {
+      const t = w.tags;
+      const km = at / 1000;
+      if (t.ford && t.ford !== 'no') notes.push({ km, kind: 'ford', text: 'ford' });
+      if (t.tunnel && t.tunnel !== 'no') notes.push({ km, kind: 'tunnel', text: 'tunnel or underpass' });
+      if (/alpine|demanding/.test(t.sac_scale || '')) notes.push({ km, kind: 'hard', text: 'difficult trail' });
+      if (/bad|horrible|no/.test(t.trail_visibility || '')) notes.push({ km, kind: 'hard', text: 'trail hardly visible' });
+      lastWay = w;
+    }
+    const l = pieceLength(g, x);
+    for (const name of w.trails || []) trails.set(name, (trails.get(name) || 0) + l);
+    at += l;
+  }
+  return { notes, trails: [...trails].filter(([, l]) => l >= 300).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([name, l]) => ({ name, km: l / 1000 })) };
+}
