@@ -9,6 +9,7 @@ import { profile, samplePlaces } from './elevation.js';
 export const ROUTES_SHOWN = 3;
 const LOOP_SEARCH_MS = 25000;
 const LOOP_ENOUGH = 120; // good loops found: stop searching
+const LOOP_FEW = 15;
 const BEARINGS = 18;
 const LOOP_SHAPES = [1.05, 0.7, 1.5]; // angle (rad) between the loop's two far corners, seen from the start
 
@@ -30,12 +31,16 @@ const finish = (g, pieces, ctx) => {
 // Metres on roads above what the person allows (roads: metres, or null = roads do not matter)
 const overRoad = (r, req) => (req.roads === null ? 0 : Math.max(0, r.road - req.roads));
 
-// Keeps the best routes that differ enough: no more than `share` of one is also part of a better one
-function distinct(g, list, share) {
+// Up to ROUTES_SHOWN of the best routes that differ enough. steps: [{ share, only }], tried in turn until
+// there are enough routes: no more than `share` of a route is also part of a better one; `only(route, chosen so far)` limits the choice.
+function distinct(g, list, steps) {
   const out = [];
-  for (const r of list) {
-    if (out.every((x) => sharedLength(g, r.pieces, x.pieces) < share * Math.min(r.length, x.length))) out.push(r);
-    if (out.length === ROUTES_SHOWN) break;
+  for (const { share, only = () => true } of steps) {
+    for (const r of list) {
+      if (out.length === ROUTES_SHOWN) return out;
+      if (!out.includes(r) && only(r, out)
+        && out.every((x) => sharedLength(g, r.pieces, x.pieces) < share * Math.min(r.length, x.length))) out.push(r);
+    }
   }
   return out;
 }
@@ -71,7 +76,7 @@ export async function findDirect(g, req, ctx) {
   const size = (r) => (req.limit.hours ? r.hours : r.km);
   const over = (r) => Math.max(0, used(r, req.limit) - 1);
   all.sort((a, b) => overRoad(a, req) - overRoad(b, req) || over(a) - over(b) || size(a) - size(b));
-  return { routes: distinct(g, all, 0.85), places: at.places };
+  return { routes: distinct(g, all, [{ share: 0.85 }]), places: at.places };
 }
 
 // Loops from the start, up to the length or time given. Corners are tried in every direction, and
@@ -116,10 +121,11 @@ export async function findLoops(g, req, ctx) {
   let reach = 0.25; // distance to the corners as a share of the loop's length; learned on the way
   let good = 0;
   search:
-  for (const shape of LOOP_SHAPES) {
+  for (const [shape, turn] of [...LOOP_SHAPES.map((x) => [x, 0]), ...LOOP_SHAPES.map((x) => [x, 0.5])]) {
+    if (turn && good >= LOOP_FEW) break; // a second round, with bearings in between, only when little was found
     for (const costs of roadCosts) {
       for (let i = 0; i < BEARINGS; i++) {
-        const bearing = (((i * 7) % BEARINGS) * 2 * Math.PI) / BEARINGS;
+        const bearing = ((((i * 7) % BEARINGS) + turn) * 2 * Math.PI) / BEARINGS;
         let d = reach;
         for (let tries = 0; tries < 4; tries++) {
           if (Date.now() > until || good >= LOOP_ENOUGH) break search;
@@ -155,7 +161,15 @@ export async function findLoops(g, req, ctx) {
   }
   if (!all.length) throw new PlanError('noLoop');
   all.sort((a, b) => a.score - b.score);
-  return { routes: distinct(g, all, 0.6), places: at.places };
+  // Rather a second loop that shares more of the first one than one much shorter than wanted
+  // and at least one that keeps the road limit, if there is any
+  const full = (r) => used(r, req.limit) > 0.8;
+  const fits = (r) => overRoad(r, req) === 0;
+  const routes = distinct(g, all, [
+    { share: 0.6, only: (r) => full(r) && fits(r) }, { share: 0.75, only: (r) => full(r) && fits(r) },
+    { share: 0.6, only: (r, out) => fits(r) && !out.length }, { share: 0.6, only: full }, { share: 0.6 },
+  ]);
+  return { routes, places: at.places };
 }
 
 // What the planner screen needs of a route

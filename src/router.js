@@ -474,6 +474,8 @@ export function routeLine(g, pieces, maxStep = 50) {
 // larger roads crossed, gates whose access is not mapped, fords, tunnels, difficult or hardly visible trails
 export function routeNotes(g, pieces) {
   const notes = [];
+  // The same kind of thing again within 100 m (a tunnel mapped in pieces) is one note
+  const note = (km, kind, text) => { if (!notes.some((n) => n.kind === kind && n.text === text && km - n.km < 0.1)) notes.push({ km, kind, text }); };
   const trails = new Map();
   let at = 0;
   let lastRoad = null;
@@ -487,18 +489,18 @@ export function routeNotes(g, pieces) {
     for (let k = step > 0 ? Math.floor(x.from) + 1 : Math.ceil(x.from) - 1; step > 0 ? k <= x.to : k >= x.to; k += step) {
       const km = (at + Math.abs(w.cum[k] - start)) / 1000;
       const road = g.bigNodes.get(n[k]);
-      if (road && w.c !== 'B' && (road !== lastRoad || km - lastRoadAt > 0.15)) notes.push({ km, kind: 'crossing', text: road });
+      if (road && w.c !== 'B' && (road !== lastRoad || km - lastRoadAt > 0.15)) note(km, 'crossing', road);
       if (road) { lastRoad = road; lastRoadAt = km; }
       const b = g.store.nodeTags.get(n[k]);
-      if (b && /gate/.test(b.barrier || '') && !b.access && !b.foot) notes.push({ km, kind: 'gate', text: 'gate, access not mapped' });
+      if (b && /gate/.test(b.barrier || '') && !b.access && !b.foot) note(km, 'gate', 'gate, access not mapped');
     }
     if (w !== lastWay) {
       const t = w.tags;
       const km = at / 1000;
-      if (t.ford && t.ford !== 'no') notes.push({ km, kind: 'ford', text: 'ford' });
-      if (t.tunnel && t.tunnel !== 'no') notes.push({ km, kind: 'tunnel', text: 'tunnel or underpass' });
-      if (/alpine|demanding/.test(t.sac_scale || '')) notes.push({ km, kind: 'hard', text: 'difficult trail' });
-      if (/bad|horrible|no/.test(t.trail_visibility || '')) notes.push({ km, kind: 'hard', text: 'trail hardly visible' });
+      if (t.ford && t.ford !== 'no') note(km, 'ford', 'ford');
+      if (t.tunnel && t.tunnel !== 'no') note(km, 'tunnel', 'tunnel or underpass');
+      if (/alpine|demanding/.test(t.sac_scale || '')) note(km, 'hard', 'difficult trail');
+      if (/bad|horrible|no/.test(t.trail_visibility || '')) note(km, 'hard', 'trail hardly visible');
       lastWay = w;
     }
     const l = pieceLength(g, x);
