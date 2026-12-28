@@ -1,26 +1,29 @@
 // Hiking time: moving time, break time and total time.
 // Moving time depends on steepness, up and down (gradeSpeedFactor). Breaks grow with distance and ascent,
 // and are shorter per km on short hikes (breakScale).
+// The defaults are fitted on 361 of Ingo's recorded Garmin hikes (2020 - 2026, Dec 2026): speed by slope within
+// each hike, breaks as standing still (recordedKinds).
 
-export const MOVING_SPEED_DEFAULT = 5.3; // km/h while moving on flat ground
+export const MOVING_SPEED_DEFAULT = 4.8; // km/h while moving on flat ground
 export const MOVING_SPEED_MIN = 2;
 export const MOVING_SPEED_MAX = 8;
-export const BREAK_MIN_PER_KM_DEFAULT = 0.9; // break minutes per km
-export const BREAK_MIN_PER_100M_DEFAULT = 18; // break minutes per 100 m of ascent
+export const BREAK_MIN_PER_KM_DEFAULT = 2.1; // break minutes per km
+export const BREAK_MIN_PER_100M_DEFAULT = 9; // break minutes per 100 m of ascent
 export const BREAK_INPUT_MAX = 60;
 
 // Slopes up to FLAT_GRADE % are walked at the flat speed. Beyond it, each further % (up or down) makes
-// walking GRADE_SLOW_PER_PCT slower: 10 % -> 0.91, 20 % -> 0.76, 30 % -> 0.63, 40 % -> 0.52 of the flat speed.
-export const FLAT_GRADE = 5;
-export const GRADE_SLOW_PER_PCT = 0.0186;
+// walking GRADE_SLOW_PER_PCT slower: 10 % -> 0.90, 20 % -> 0.61, 30 % -> 0.41, 40 % -> 0.27 of the flat speed.
+// Going down slows as much as going up.
+export const FLAT_GRADE = 7.5;
+export const GRADE_SLOW_PER_PCT = 0.04;
 export function gradeSpeedFactor(gradePct) {
   return Math.exp(-GRADE_SLOW_PER_PCT * Math.max(0, Math.abs(gradePct) - FLAT_GRADE));
 }
 
 // On a short hike you rest less per km than on a full day: the break minutes count in full from
-// BREAK_FULL_HOURS of moving time, and in proportion below that.
-export const BREAK_FULL_HOURS = 5;
-export const breakScale = (movingHours) => Math.min(1, Math.max(0, movingHours) / BREAK_FULL_HOURS);
+// BREAK_FULL_HOURS of moving time, and fall quickly below that (2 hours: a quarter).
+export const BREAK_FULL_HOURS = 4;
+export const breakScale = (movingHours) => Math.min(1, (Math.max(0, movingHours) / BREAK_FULL_HOURS) ** 2);
 
 // Planned timing, in hours. movingHours: from movingProfile (steepness and pack included).
 // packBreakHours: breaks for the pack on a full day. scaleHours: moving hours of the whole trail, when
