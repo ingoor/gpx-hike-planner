@@ -16,14 +16,14 @@ import { useSectionOpen, setSectionOpen, loadFilters, saveFilter } from './viewS
 import { buildPlanGpx, downloadText } from './gpxExport.js';
 import { DEFAULT_SET, loadParamSets, storeParamSets, setNames } from './paramSets.js';
 import { trackOnTrail, compareWithPlan, tilesAlongTrail, downloadTiles, deleteTrailTiles, comparable, ROUGH_ACC_M, FAR_OFF_M } from './onTrail.js';
-import { hikeFromAnalysis, hikeFigures, calibrate, loadHikes, storeHikes } from './calibrate.js';
+import { hikeFromAnalysis, hikeFigures, calibrate, usableHikes, oldHikeCount, loadHikes, storeHikes } from './calibrate.js';
 import { buildPlanFile, readPlanFile, buildPlanLink, readPlanLink, safeFileName, LINK_PREFIX, browserId } from './planShare.js';
 import {
   MOVING_SPEED_DEFAULT, MOVING_SPEED_MIN, MOVING_SPEED_MAX, BREAK_MIN_PER_KM_DEFAULT, BREAK_MIN_PER_100M_DEFAULT,
-  BREAK_INPUT_MAX, RECORDED_MOVING_KMH, estimateTiming, recordedTiming, recordedSpeedByGrade,
+  BREAK_INPUT_MAX, STOP_MIN_S, STOP_RADIUS_M, BREAK_FULL_HOURS, estimateTiming, recordedTiming, recordedSpeedByGrade, plannedSpeedByGrade,
 } from './timing.js';
 import {
-  BODY_WEIGHT_DEFAULT_KG, BODY_WEIGHT_MIN, BODY_WEIGHT_MAX, PACK_WEIGHT_MAX, PACK_WEIGHT_DEFAULT_KG, packTimeFactor,
+  BODY_WEIGHT_DEFAULT_KG, BODY_WEIGHT_MIN, BODY_WEIGHT_MAX, PACK_WEIGHT_MAX, PACK_WEIGHT_DEFAULT_KG, movingProfile,
   PACK_BREAK_MIN_PER_KG_HOUR_DEFAULT, PACK_BREAK_INPUT_MAX, packBreakHours,
 } from './pack.js';
 import {
@@ -341,7 +341,7 @@ export function analyzePointGroups(inputGroups) {
     stats: {
       totalDistance, totalAscent, totalDescent, maxElevation, minElevation, elevationRange,
       maxAscentSlope, maxDescentSlope, averageSlope, difficulty, recorded,
-      gradeSpeeds: recorded ? recordedSpeedByGrade(points, slopes) : null,
+      gradeSpeeds: recorded ? recordedSpeedByGrade(points, slopes, recorded.kinds) : null,
     },
   };
 }
@@ -667,7 +667,10 @@ function CompareCard({ label, planned, actual, plannedText, actualText, opts }) 
   );
 }
 
-function ActualVsPlanned({ s, timing, recorded, onUseSpeed }) {
+function ActualVsPlanned({ analysis, s, timing, recorded, onUseSpeed }) {
+  // Your speed on flat ground without the pack, if this hike is typical
+  const flatKmh = recorded.movingKmh ? recorded.movingKmh * timing.gradeFactor * timing.packFactor : null;
+  const plannedGrades = plannedSpeedByGrade(analysis.points, analysis.slopes, timing.movingAt);
   const watch = s.watchTotals;
   const actualAscent = watch?.ascent ?? s.totalAscent;
   const actualDescent = watch?.descent ?? s.totalDescent;
@@ -679,12 +682,12 @@ function ActualVsPlanned({ s, timing, recorded, onUseSpeed }) {
     ['Ascent', s.totalAscent, actualAscent, `${Math.round(s.totalAscent)} m`, `${Math.round(actualAscent)} m`, { unit: 'm' }],
     ['Descent', s.totalDescent, actualDescent, `${Math.round(s.totalDescent)} m`, `${Math.round(actualDescent)} m`, { unit: 'm' }],
   ];
-  const grades = (s.gradeSpeeds ?? []).map((g) => ({
+  const grades = (s.gradeSpeeds ?? []).map((g, k) => ({
     name: g.label.replace(/ \(.*\)$/, ''),
     range: (g.label.match(/\((.*)\)/) ?? [])[1] ?? '',
     km: g.km,
     actual: g.kmh === null ? null : Math.round(g.kmh * 10) / 10,
-    planned: Math.round(timing.packSpeed * 10) / 10,
+    planned: plannedGrades[k].kmh === null ? null : Math.round(plannedGrades[k].kmh * 10) / 10,
   }));
   return (
     <div>
@@ -725,7 +728,7 @@ function ActualVsPlanned({ s, timing, recorded, onUseSpeed }) {
               </thead>
               <tbody>
                 {grades.map((g) => {
-                  const d = g.actual === null ? null : diffParts(timing.packSpeed, g.actual, { unit: 'km/h', digits: 1 });
+                  const d = g.actual === null || g.planned === null ? null : diffParts(g.planned, g.actual, { unit: 'km/h', digits: 1 });
                   return (
                     <tr key={g.name} className="border-t">
                       <td>{g.name} <span className="text-xs text-slate-500">{g.range}</span></td>
@@ -741,15 +744,15 @@ function ActualVsPlanned({ s, timing, recorded, onUseSpeed }) {
         </Section>
       )}
 
-      {recorded.movingKmh && Math.abs(recorded.movingKmh - timing.packSpeed) >= 0.05 && (
-        <button type="button" className={BTN_PRIMARY + ' mt-4'} onClick={() => onUseSpeed(recorded.movingKmh)}>
-          Use {recorded.movingKmh.toFixed(1)} km/h as my moving speed
+      {flatKmh && Math.abs(flatKmh - timing.flatSpeed) >= 0.05 && (
+        <button type="button" className={BTN_PRIMARY + ' mt-4'} onClick={() => onUseSpeed(flatKmh)}>
+          Use {flatKmh.toFixed(1)} km/h as my flat moving speed
         </button>
       )}
       <p className="text-xs text-slate-500 mt-3">
-        Planned = this app's estimate for the same track. Moving = walking at {RECORDED_MOVING_KMH} km/h or more; pauses over 10 minutes and nights are left out.
+        Planned = this app's estimate for the same track. Break = standing still for {STOP_MIN_S} seconds or more (within {STOP_RADIUS_M} m), or a paused watch. Slow walking counts as moving. Stops over 3 hours and nights are left out.
         Actual ascent and descent: {watch ? 'as the watch recorded them (FIT session totals)' : 'from the recorded elevation (the file has no watch totals), so they match the plan'}.
-        Slopes are measured over at least {SLOPE_WINDOW_M} m; a slope needs 0.2 km of walking to get a speed. The button sets the moving speed; with a pack, the pack slowdown still applies on top.
+        Slopes are measured over at least {SLOPE_WINDOW_M} m; a slope needs 0.2 km of walking to get a speed. The button sets your speed on flat ground without a pack, worked out from this hike with the planned pack; steepness and pack still slow it.
       </p>
     </div>
   );
@@ -1701,15 +1704,19 @@ export default function TrailAnalyzer() {
   // Total time = moving time + breaks; the finish and the water estimate use the total.
   const timing = useMemo(() => {
     if (!s) return null;
-    // With a pack, moving speed drops by the Pandolf factor for this trail's grades
-    const packFactor = packTimeFactor(analysis.points, analysis.slopes, movingSpeed, packWeight, bodyWeight);
-    const t = estimateTiming(s.totalDistance, s.totalAscent, {
-      movingSpeed: movingSpeed / packFactor, breakMinPerKm: breakPerKm, breakMinPer100m: breakPer100m,
+    // Steep pieces, up or down, and a pack (Pandolf) slow the moving speed
+    const { movingAt, hours: movingHours, gradeFactor, packFactor } = movingProfile(analysis.points, analysis.slopes, movingSpeed, packWeight, bodyWeight);
+    // Hours from the start up to a trail point, breaks included
+    const partTiming = (km, ascentM, i) => estimateTiming(movingAt[i], km, ascentM, {
+      breakMinPerKm: breakPerKm, breakMinPer100m: breakPer100m, scaleHours: movingHours,
+      packBreakHours: packBreakHours(packWeight, packBreakRate, movingAt[i]),
     });
+    const timeAt = (km, ascentM, i) => partTiming(km, ascentM, i).totalHours;
+    const t = partTiming(s.totalDistance, s.totalAscent, movingAt.length - 1);
     // Moving and break minutes are rounded on their own; the total is their sum, so the lines always add up
     const movingMinutes = hoursToMinutes(t.movingHours);
-    const packBreakMinutes = hoursToMinutes(packBreakHours(packWeight, packBreakRate, t.movingHours));
-    const breakMinutes = hoursToMinutes(t.breakHours) + packBreakMinutes;
+    const packBreakMinutes = hoursToMinutes(t.packBreakHours);
+    const breakMinutes = hoursToMinutes(t.breakHours);
     const minutes = movingMinutes + breakMinutes;
     const hours = minutes / 60;
     const start = parseDateTimeLocal(startDateTime);
@@ -1718,7 +1725,11 @@ export default function TrailAnalyzer() {
       hours,
       minutes,
       packFactor,
-      packSpeed: movingSpeed / packFactor,
+      gradeFactor,
+      timeAt,
+      movingAt,
+      flatSpeed: movingSpeed,
+      packSpeed: movingSpeed / (gradeFactor * packFactor), // average over the trail, steepness and pack included
       movingMinutes,
       breakMinutes,
       distanceBreakMinutes: hoursToMinutes(t.distanceBreakHours),
@@ -1768,17 +1779,14 @@ export default function TrailAnalyzer() {
   // those modes), next days start in the morning. A typed end km overrides where that day ends.
   const dayPlan = useMemo(() => {
     if (!timing?.start) return NO_PLAN;
-    const timeAt = (km, ascentM) => estimateTiming(km, ascentM, {
-      movingSpeed: timing.packSpeed, breakMinPerKm: breakPerKm, breakMinPer100m: breakPer100m,
-    }).totalHours;
-    return planDaylightDays(analysis.points, timing.hours, timing.start, timeAt, {
+    return planDaylightDays(analysis.points, timing.hours, timing.start, timing.timeAt, {
       stopBeforeSunsetMin: stopBeforeSunset,
       morning: morningStart,
       endsKm: dayEnds,
       maxHours: planMode === 'hours' ? dayHours : null,
       maxKm: planMode === 'km' ? dayKm : null,
     });
-  }, [analysis, timing, breakPerKm, breakPer100m, planMode, dayHours, dayKm, stopBeforeSunset, morningStart, dayEnds]);
+  }, [analysis, timing, planMode, dayHours, dayKm, stopBeforeSunset, morningStart, dayEnds]);
   const weatherDays = dayPlan.legs;
   // Number of days in use, from the plan
   const effectiveDays = Math.max(1, weatherDays.length);
@@ -2400,7 +2408,7 @@ export default function TrailAnalyzer() {
         const buffer = await file.arrayBuffer();
         const fit = isFitFile(buffer) || /\.fit$/i.test(file.name);
         const a = fit ? analyzeFit(buffer) : analyzeGpx(new TextDecoder().decode(buffer));
-        const h = hikeFromAnalysis(a, file.name.replace(/\.[^/.]+$/, ''), packWeight);
+        const h = hikeFromAnalysis(a, file.name.replace(/\.[^/.]+$/, ''));
         if (h) added.push(h); else skipped.push(file.name);
       } catch {
         skipped.push(file.name);
@@ -2419,7 +2427,7 @@ export default function TrailAnalyzer() {
     setBreakPerKm(calResult.breakPerKm);
     setBreakPer100m(calResult.breakPer100m);
     setCalibration({
-      at: new Date().toISOString(), hikes: calHikes.filter((h) => h.use).length,
+      at: new Date().toISOString(), hikes: usableHikes(calHikes).length,
       movingSpeed: calResult.movingSpeed, breakPerKm: calResult.breakPerKm, breakPer100m: calResult.breakPer100m,
     });
     setShowCal(false);
@@ -2443,6 +2451,12 @@ export default function TrailAnalyzer() {
             {calBusy ? 'Reading…' : 'Add recorded hikes'}
           </label>
           {calMsg && <p className="text-amber-800">{calMsg}</p>}
+          {calHikes.length === 0 && oldHikeCount() > 0 && (
+            <p className="text-amber-800">Breaks are now measured differently (standing still, not slow walking). Please add your hikes again.</p>
+          )}
+          {calHikes.some((h) => h.use && !Number.isFinite(h.packKg)) && (
+            <p className="text-amber-800">Enter the pack weight of each hike (0 if you carried none). A hike counts once its pack weight is filled in.</p>
+          )}
           {calHikes.length > 0 && (
             <div className="overflow-x-auto">
               <table className="w-full whitespace-nowrap [&_td]:px-2 [&_th]:px-2 [&_td]:py-1">
@@ -2470,11 +2484,11 @@ export default function TrailAnalyzer() {
                         <td className="text-right">{h.km.toFixed(1)}</td>
                         <td className="text-right">{Math.round(h.ascent)} m</td>
                         <td className="text-right">{f.recordedKmh.toFixed(1)} km/h</td>
-                        <td className="text-right">{hm(Math.round(f.breakMin + f.packBreakMin))}</td>
+                        <td className="text-right">{hm(Math.round(f.recordedBreakMin))}</td>
                         <td className="text-right">{hm(Math.round(h.totalH * 60))}</td>
                         <td>
-                          <input type="number" min={0} max={PACK_WEIGHT_MAX} step={0.5} className="w-16 border rounded px-1 py-0.5" value={h.packKg} aria-label={`Pack on ${h.name}`}
-                            onChange={(e) => { const n = parseFloat(e.target.value); writeHikes(calHikes.map((x) => (x.id === h.id ? { ...x, packKg: Number.isFinite(n) ? Math.min(PACK_WEIGHT_MAX, Math.max(0, n)) : 0 } : x))); }} />
+                          <input type="number" min={0} max={PACK_WEIGHT_MAX} step={0.5} className={`w-16 border rounded px-1 py-0.5 ${Number.isFinite(h.packKg) ? '' : 'border-amber-500 bg-amber-50'}`} value={h.packKg ?? ''} placeholder="kg" aria-label={`Pack on ${h.name}`}
+                            onChange={(e) => { const n = parseFloat(e.target.value); writeHikes(calHikes.map((x) => (x.id === h.id ? { ...x, packKg: Number.isFinite(n) ? Math.min(PACK_WEIGHT_MAX, Math.max(0, n)) : null } : x))); }} />
                         </td>
                         <td className="text-right">{chk ? `${hm(Math.round(chk.plannedH * 60))} (${diff > 0 ? '+' : diff < 0 ? '−' : '±'}${hm(Math.abs(diff))})` : '–'}</td>
                         <td><button type="button" className="text-slate-400 hover:text-red-600 px-1" aria-label={`Remove ${h.name}`} onClick={() => writeHikes(calHikes.filter((x) => x.id !== h.id))}>×</button></td>
@@ -2483,22 +2497,22 @@ export default function TrailAnalyzer() {
                   })}
                 </tbody>
               </table>
-              <p className="text-xs text-slate-500 mt-1">Moving: the speed while walking (from 3 km/h). Breaks: everything else, also slow walking. Hikes are kept in this browser.</p>
+              <p className="text-xs text-slate-500 mt-1">Moving: the speed while walking, also when slow. Breaks: standing still or a paused watch. Stops over 3 hours and nights are left out. Hikes are kept in this browser.</p>
             </div>
           )}
           {calResult && (
             <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
-              <div className="font-semibold mb-2">Your values from {calHikes.filter((h) => h.use).length} {calHikes.filter((h) => h.use).length === 1 ? 'hike' : 'hikes'}</div>
+              <div className="font-semibold mb-2">Your values from {usableHikes(calHikes).length} {usableHikes(calHikes).length === 1 ? 'hike' : 'hikes'}</div>
               <table className="[&_td]:pr-4 [&_td]:py-0.5">
                 <tbody>
-                  <tr><td>Moving speed (without pack)</td><td className="font-semibold">{calResult.movingSpeed.toFixed(1)} km/h</td><td className="text-slate-500">now {movingSpeed.toFixed(1)}</td></tr>
+                  <tr><td>Moving speed (flat, without pack)</td><td className="font-semibold">{calResult.movingSpeed.toFixed(1)} km/h</td><td className="text-slate-500">now {movingSpeed.toFixed(1)}</td></tr>
                   <tr><td>Break minutes per km</td><td className="font-semibold">{calResult.breakPerKm}</td><td className="text-slate-500">now {breakPerKm}</td></tr>
                   <tr><td>Break minutes per 100 m ascent</td><td className="font-semibold">{calResult.breakPer100m}</td><td className="text-slate-500">now {breakPer100m}</td></tr>
                 </tbody>
               </table>
               {calResult.proportional && (
                 <p className="text-xs text-slate-600 mt-2">
-                  {calHikes.filter((h) => h.use).length === 1 ? 'With one hike' : 'With these hikes (too alike in climbing per km)'} the break time cannot be split into per km and per climb, so both keep their current ratio. Add hikes with more and with less climbing to split them.
+                  {usableHikes(calHikes).length === 1 ? 'With one hike' : 'With these hikes (too alike in climbing per km)'} the break time cannot be split into per km and per climb, so both keep their current ratio. Add hikes with more and with less climbing to split them.
                 </p>
               )}
             </div>
@@ -2578,11 +2592,11 @@ export default function TrailAnalyzer() {
                 value={movingSpeed}
                 onChange={(e) => setMovingSpeed(parseFloat(e.target.value))}
               />
-              <div className="flex justify-between text-xs text-slate-500"><span>{MOVING_SPEED_MIN} km/h</span><span>Speed while walking, without breaks</span><span>{MOVING_SPEED_MAX} km/h</span></div>
+              <div className="flex justify-between text-xs text-slate-500"><span>{MOVING_SPEED_MIN} km/h</span><span>On flat ground, without breaks. Slopes slow it</span><span>{MOVING_SPEED_MAX} km/h</span></div>
             </div>
-            <NumberField id="breakPerKm" label="Break minutes per km" hint={`Default ${BREAK_MIN_PER_KM_DEFAULT}`} min={0} max={BREAK_INPUT_MAX} step={0.1}
+            <NumberField id="breakPerKm" label="Break minutes per km" hint={`Default ${BREAK_MIN_PER_KM_DEFAULT}. Shorter breaks on hikes under ${BREAK_FULL_HOURS} moving hours`} min={0} max={BREAK_INPUT_MAX} step={0.1}
               value={breakPerKm} onChange={(v) => setBreakPerKm(clampNumber(v, 0, BREAK_INPUT_MAX))} />
-            <NumberField id="breakPer100m" label="Break minutes per 100 m ascent" hint={`Default ${BREAK_MIN_PER_100M_DEFAULT}`} min={0} max={BREAK_INPUT_MAX} step={1}
+            <NumberField id="breakPer100m" label="Break minutes per 100 m ascent" hint={`Default ${BREAK_MIN_PER_100M_DEFAULT}. Shorter breaks on hikes under ${BREAK_FULL_HOURS} moving hours`} min={0} max={BREAK_INPUT_MAX} step={1}
               value={breakPer100m} onChange={(v) => setBreakPer100m(clampNumber(v, 0, BREAK_INPUT_MAX))} />
             <NumberField id="packBreakRate" label="Pack break minutes per moving hour per kg" hint={`Default ${PACK_BREAK_MIN_PER_KG_HOUR_DEFAULT} (from your Garmin hikes)`} min={0} max={PACK_BREAK_INPUT_MAX} step={0.05}
               value={packBreakRate} onChange={(v) => setPackBreakRate(clampNumber(v, 0, PACK_BREAK_INPUT_MAX))} />
@@ -2722,7 +2736,7 @@ export default function TrailAnalyzer() {
       <Card title="Duration">
         <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
           <Stat label="Moving speed" value={`${timing.packSpeed.toFixed(1)} km/h`}
-            note={packWeight > 0 ? `${movingSpeed.toFixed(1)} km/h slowed ${Math.round((timing.packFactor - 1) * 100)} % by a ${packWeight} kg pack` : null} />
+            note={`${movingSpeed.toFixed(1)} km/h on flat ground; slopes add ${Math.round((timing.gradeFactor - 1) * 100)} %${packWeight > 0 ? ` and a ${packWeight} kg pack ${Math.round((timing.packFactor - 1) * 100)} %` : ''} to the moving time`} />
           <Stat label="Moving time" value={formatDuration(timing.movingMinutes)} />
           <Stat label="Break time" value={formatDuration(timing.breakMinutes)}
             note={`Distance ${formatDuration(timing.distanceBreakMinutes)}, climbing ${formatDuration(timing.climbBreakMinutes)}${packWeight > 0 ? `, pack ${formatDuration(timing.packBreakMinutes)}` : ''}`} />
@@ -2748,11 +2762,8 @@ export default function TrailAnalyzer() {
   // Heat and sun risk per hiking day (#45): sun feel along the hike, hot climbs, and a better start time
   const timeProfile = useMemo(() => {
     if (!analysis || !timing) return null;
-    const timeAt = (km, ascentM) => estimateTiming(km, ascentM, {
-      movingSpeed: timing.packSpeed, breakMinPerKm: breakPerKm, breakMinPer100m: breakPer100m,
-    }).totalHours;
-    return trailProfile(analysis.points, timing.hours, timeAt);
-  }, [analysis, timing, breakPerKm, breakPer100m]);
+    return trailProfile(analysis.points, timing.hours, timing.timeAt);
+  }, [analysis, timing]);
   const heatDays = useMemo(() => {
     if (dayWeather.status !== 'ok' || !timeProfile) return [];
     const { t } = timeProfile;
@@ -3969,6 +3980,7 @@ export default function TrailAnalyzer() {
       {activeTab === 'actual' && recorded && (
         <Card title="Planned vs Actual">
           <ActualVsPlanned
+            analysis={analysis}
             s={s}
             timing={timing}
             recorded={recorded}
@@ -4030,7 +4042,7 @@ export default function TrailAnalyzer() {
               ['Days', `${effectiveDays} (${effectiveDays - 1} ${effectiveDays - 1 === 1 ? 'night' : 'nights'})`],
               ['Total hiking time', formatDuration(timing.minutes)],
               ['Difficulty', difficultyLevel],
-              ['Moving speed (with pack)', `${timing.packSpeed.toFixed(1)} km/h`],
+              ['Average moving speed', `${timing.packSpeed.toFixed(1)} km/h`],
               ...(solo ? [['Water needed', `${waterL(water.perPerson)}`]]
                 : [['Water per person', `${waterL(water.perPerson)}`], [`Water for ${groupSize} people`, `${waterL(water.group)}`]]),
               ...(countries.status === 'ok' && countries.list.length ? [[countries.list.length > 1 ? 'Countries' : 'Country', countries.list.map((c) => c.name).join(' → ')]] : []),
