@@ -5,14 +5,24 @@ import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import {
   LPH_FALLBACK, LPH_MIN, LPH_MAX, LPH_COOL_TEMP, LPH_HOT_TEMP,
-  WATER_TYPES, litresPerHourFromTemp, meanTemperature, hikingWater, ascentWater, ASCENT_ML_DEFAULT, ASCENT_ML_MAX, fetchWaterPoints,
+  WATER_TYPES, ASCENT_ML_DEFAULT, ASCENT_ML_MAX, fetchWaterPoints,
 } from './water.js';
-import { isFitFile, parseFitRecords, parseFitTotals } from './fit.js';
+import {
+  SLOPE_WINDOW_M, SLOPE_LEGEND, QUARTER_TIMES, WATER_POINT_MAX_M, toDateTimeLocalValue, parseDateTimeLocal, hoursToMinutes,
+  formatDuration, waterL, hm, clock24, formatDateTime, computeFinish, buildTrailLines, buildSlopeGradientStops, readTrailFile, reverseAnalysis,
+  trimAnalysis, nearestOnTrail, nextQuarter, directionArrows, waterPointsAlongTrail,
+} from './trail.js';
+import {
+  NO_PLAN, pruneCache, netKey, planTiming, recordedMinutes, planDays, planDaylight, planFinish, loadPlanWeather, planWater, planHeat, planDifficulty, isLoopTrail,
+} from './routePlan.js';
+import CompareTab from './CompareTab.jsx';
+import { useSecondRoute } from './useSecondRoute.js';
+import { HINT, BTN_PRIMARY, BTN_SECONDARY, CARD, Section, Card, Stat, DifficultyBadge } from './ui.jsx';
 import { listPlans, savePlan, deletePlan, planId } from './savedPlans.js';
 import { fetchCountries } from './countries.js';
 import { fetchResupply, RESUPPLY_GROUPS, RESUPPLY_COLOR, RESUPPLY_MAX_M, PLACE_MAX_M } from './resupply.js';
 import { ISRAEL_RESUPPLY_TYPES, loadIsraelResupply } from './israelResupply.js';
-import { useSectionOpen, setSectionOpen, loadFilters, saveFilter } from './viewState.js';
+import { setSectionOpen, loadFilters, saveFilter } from './viewState.js';
 import { buildPlanGpx, downloadText } from './gpxExport.js';
 import { DEFAULT_SET, loadParamSets, storeParamSets, setNames } from './paramSets.js';
 import { trackOnTrail, compareWithPlan, tilesAlongTrail, downloadTiles, deleteTrailTiles, comparable, ROUGH_ACC_M, FAR_OFF_M } from './onTrail.js';
@@ -20,331 +30,21 @@ import { hikeFromAnalysis, hikeFigures, calibrate, usableHikes, oldHikeCount, lo
 import { buildPlanFile, readPlanFile, buildPlanLink, readPlanLink, safeFileName, LINK_PREFIX, browserId } from './planShare.js';
 import {
   MOVING_SPEED_DEFAULT, MOVING_SPEED_MIN, MOVING_SPEED_MAX, BREAK_MIN_PER_KM_DEFAULT, BREAK_MIN_PER_100M_DEFAULT,
-  BREAK_INPUT_MAX, STOP_MIN_S, STOP_RADIUS_M, BREAK_FULL_HOURS, estimateTiming, recordedTiming, recordedSpeedByGrade, plannedSpeedByGrade,
+  BREAK_INPUT_MAX, STOP_MIN_S, STOP_RADIUS_M, BREAK_FULL_HOURS, plannedSpeedByGrade,
 } from './timing.js';
 import {
-  BODY_WEIGHT_DEFAULT_KG, BODY_WEIGHT_MIN, BODY_WEIGHT_MAX, PACK_WEIGHT_MAX, PACK_WEIGHT_DEFAULT_KG, movingProfile,
-  PACK_BREAK_MIN_PER_KG_HOUR_DEFAULT, PACK_BREAK_INPUT_MAX, packBreakHours,
+  BODY_WEIGHT_DEFAULT_KG, BODY_WEIGHT_MIN, BODY_WEIGHT_MAX, PACK_WEIGHT_MAX, PACK_WEIGHT_DEFAULT_KG,
+  PACK_BREAK_MIN_PER_KG_HOUR_DEFAULT, PACK_BREAK_INPUT_MAX,
 } from './pack.js';
 import {
-  daylightCheck, planDaylightDays, sunTimes, STOP_BEFORE_SUNSET_MIN_DEFAULT, MORNING_START_DEFAULT,
+  sunTimes, STOP_BEFORE_SUNSET_MIN_DEFAULT, MORNING_START_DEFAULT,
   MAX_DAY_HOURS_DEFAULT, MAX_DAY_HOURS_MIN, MAX_DAY_HOURS_MAX, MAX_DAY_KM_DEFAULT, MAX_DAY_KM_MIN, MAX_DAY_KM_MAX,
 } from './daylight.js';
 import { findKeySections } from './climbs.js';
-import { fetchDayWeather, summarizeDay, describeCode, trailProfile } from './weather.js';
-import { dayHeat, heatSuggestion } from './heat.js';
+import { describeCode, trailProfile } from './weather.js';
 import { loadDark, applyDark, enterLandscape, leaveLandscape } from './theme.js';
 import { clampRange, zoomAround, panRange, elevationDomain, zoomTicks } from './profileZoom.js';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceDot, ReferenceArea, ComposedChart, Bar, BarChart, Cell, Legend } from 'recharts';
-
-// ---------- Constants ----------
-const SLOPE_WINDOW_M = 50; // slopes are measured over at least this distance
-const SLOPE_LEGEND = [
-  ['#22c55e', 'Easy (<5%)'],
-  ['#eab308', 'Moderate (5-15%)'],
-  ['#f97316', 'Challenging (15-30%)'],
-  ['#ef4444', 'Difficult (>30%)'],
-];
-
-// ---------- Pure helpers (exported for testing) ----------
-
-// Haversine distance in km
-export function calculateDistance(lat1, lon1, lat2, lon2) {
-  const R = 6371;
-  const dLat = (lat2 - lat1) * Math.PI / 180;
-  const dLon = (lon2 - lon1) * Math.PI / 180;
-  const a = Math.sin(dLat / 2) ** 2 +
-    Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon / 2) ** 2;
-  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
-
-// Date -> "YYYY-MM-DDTHH:mm" in LOCAL time (value format for <input type="datetime-local">)
-export function toDateTimeLocalValue(date) {
-  const p = (n) => String(n).padStart(2, '0');
-  return `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())}T${p(date.getHours())}:${p(date.getMinutes())}`;
-}
-
-// "YYYY-MM-DDTHH:mm" -> Date in LOCAL time (parsed explicitly, no browser guessing)
-export function parseDateTimeLocal(value) {
-  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(value || '');
-  if (!m) return null;
-  return new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
-}
-
-// Hours (decimal) -> whole minutes. Everything time-related is shown from this one value.
-export function hoursToMinutes(hours) {
-  return Math.round(Number(hours) * 60);
-}
-
-// Whole minutes -> "3 hours 1 minute"; minutes never reach 60
-export function formatDuration(totalMinutes) {
-  const h = Math.floor(totalMinutes / 60);
-  const m = totalMinutes % 60;
-  return `${h} ${h === 1 ? 'hour' : 'hours'} ${m} ${m === 1 ? 'minute' : 'minutes'}`;
-}
-
-// Water amounts are rounded up to the next half or whole litre, never down (#68): 4.1 → 4.5 L, 4.9 → 5 L
-export const roundUpHalf = (v) => Math.ceil(v * 2 - 1e-9) / 2;
-export const waterL = (v) => { const r = roundUpHalf(v); return `${Number.isInteger(r) ? r : r.toFixed(1)} L`; };
-
-// Short hours and minutes: "45 min", "2 h", "10 h 15 min" (#66)
-export const hm = (min) => (min < 60 ? `${min} min` : `${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ''}`);
-
-export function formatDateTime(date) {
-  const d = date.toLocaleDateString(undefined, { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' });
-  const t = date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
-  return `${d} at ${t}`;
-}
-
-// Finish = start + duration rounded to whole minutes, so it always matches the displayed duration
-export function computeFinish(startDate, estimatedHours) {
-  return new Date(startDate.getTime() + hoursToMinutes(estimatedHours) * 60000);
-}
-
-// Slope (%) for every segment i -> i+1, measured over a window of at least `windowM` metres
-// centred on the segment midpoint. Avoids Infinity and spikes from points that are very close.
-// points: [{ distance (km), elevation (m) }]
-export function computeSegmentSlopes(points, windowM = SLOPE_WINDOW_M) {
-  const n = points.length;
-  const slopes = [];
-  if (n < 2) return slopes;
-  const d = points.map((p) => p.distance * 1000);
-  const half = windowM / 2;
-  let a = 0;
-  let b = 1;
-  for (let i = 0; i < n - 1; i++) {
-    const mid = (d[i] + d[i + 1]) / 2;
-    // a: last point at or before mid - half
-    while (a + 1 < n && d[a + 1] <= mid - half) a++;
-    // b: first point at or after mid + half
-    if (b < a + 1) b = a + 1;
-    while (b < n - 1 && d[b] < mid + half) b++;
-    let lo = a;
-    let hi = b;
-    // Near the ends the window is shifted inward to keep its full length
-    while (d[hi] - d[lo] < windowM && (lo > 0 || hi < n - 1)) {
-      if (hi < n - 1) hi++;
-      else lo--;
-    }
-    const span = d[hi] - d[lo];
-    slopes.push(span > 0 ? ((points[hi].elevation - points[lo].elevation) / span) * 100 : 0);
-  }
-  return slopes;
-}
-
-export function slopeColor(slopePercent) {
-  const s = Math.abs(slopePercent);
-  if (s < 5) return '#22c55e';
-  if (s < 15) return '#eab308';
-  if (s < 30) return '#f97316';
-  return '#ef4444';
-}
-
-// Groups consecutive points into polylines of one colour. A gap between segments (slope null) starts a new line.
-export function buildTrailLines(points, slopes) {
-  const lines = [];
-  let current = null;
-  slopes.forEach((slope, i) => {
-    if (slope === null) { current = null; return; }
-    const color = slopeColor(slope);
-    if (!current || current.color !== color) {
-      current = { color, positions: [[points[i].lat, points[i].lon]] };
-      lines.push(current);
-    }
-    current.positions.push([points[i + 1].lat, points[i + 1].lon]);
-  });
-  return lines;
-}
-
-// Colour stops for the elevation graph line, coloured by slope like the map track.
-// Offsets are fractions of the total distance; each colour change gets two stops so the colours do not blend.
-// A gap between segments (slope null) is grey.
-export function buildSlopeGradientStops(points, slopes) {
-  const total = points.length ? points[points.length - 1].distance : 0;
-  if (!(total > 0)) return [];
-  const stops = [];
-  let prevColor = null;
-  slopes.forEach((slope, i) => {
-    const color = slope === null ? '#9ca3af' : slopeColor(slope);
-    if (color === prevColor) return;
-    const offset = points[i].distance / total;
-    if (prevColor !== null) stops.push({ offset, color: prevColor });
-    stops.push({ offset, color });
-    prevColor = color;
-  });
-  if (prevColor !== null) stops.push({ offset: 1, color: prevColor });
-  return stops;
-}
-
-export function analyzeGpx(gpxText) {
-  const xmlDoc = new DOMParser().parseFromString(gpxText, 'text/xml');
-  // Groups of points in file order: every <rte> if the file has routes, otherwise every <trkseg> of every <trk>
-  let groups = Array.from(xmlDoc.getElementsByTagName('rte'))
-    .map((rte) => Array.from(rte.getElementsByTagName('rtept')));
-  if (!groups.some((g) => g.length > 0)) {
-    groups = Array.from(xmlDoc.getElementsByTagName('trkseg'))
-      .map((seg) => Array.from(seg.getElementsByTagName('trkpt')));
-  }
-  return analyzePointGroups(groups.map((nodes) => nodes.map((node) => {
-    const eleNode = node.getElementsByTagName('ele')[0];
-    const timeNode = node.getElementsByTagName('time')[0];
-    const time = timeNode ? new Date(timeNode.textContent || '') : null;
-    return {
-      lat: parseFloat(node.getAttribute('lat') || '0'),
-      lon: parseFloat(node.getAttribute('lon') || '0'),
-      elevation: parseFloat(eleNode ? eleNode.textContent || '0' : '0'),
-      time: time && !Number.isNaN(time.getTime()) ? time : null,
-    };
-  })));
-}
-
-// Garmin FIT course or activity file (ArrayBuffer). All points form one segment.
-// Points without altitude take the nearest known altitude (0 m if the file has none at all).
-export function analyzeFit(buffer) {
-  const records = parseFitRecords(buffer);
-  let last = records.find((r) => r.elevation !== null)?.elevation ?? 0;
-  const points = records.map((r) => {
-    if (r.elevation !== null) last = r.elevation;
-    return { lat: r.lat, lon: r.lon, elevation: last, time: r.time };
-  });
-  const result = analyzePointGroups([points]);
-  // Ascent and descent as the watch recorded them, for the actual vs. planned comparison (#22)
-  if (result) result.stats.watchTotals = parseFitTotals(buffer);
-  return result;
-}
-
-// Groups of { lat, lon, elevation } in file order -> analysis. A gap between groups adds nothing.
-// Trail difficulty from the elevation range and total ascent (m); also used per hiking day (#49)
-export function difficultyRating(elevationRange, totalAscent) {
-  if (elevationRange > 500 || totalAscent > 800) return 'Hard - Significant elevation gain and challenging terrain';
-  if (elevationRange > 300 || totalAscent > 500) return 'Moderate - Notable elevation changes with some challenging sections';
-  return 'Easy to Moderate - Manageable elevation changes suitable for most hikers';
-}
-
-// The same trail walked the other way (#49): points in reverse order, segments too.
-// Time stamps are dropped, so a reversed recording is treated as a planned route.
-export function reverseAnalysis(analysis) {
-  const groups = [];
-  analysis.points.forEach((p) => {
-    (groups[p.segment] ??= []).push({ lat: p.lat, lon: p.lon, elevation: p.elevation, time: null });
-  });
-  return analyzePointGroups(groups.filter(Boolean).reverse().map((g) => g.reverse()));
-}
-
-// The trail from `fromKm` on (#63, start from the current location): the points from there, as a new analysis
-export function trimAnalysis(analysis, fromKm) {
-  const groups = [];
-  analysis.points.forEach((p) => {
-    if (p.distance >= fromKm) (groups[p.segment] ??= []).push({ lat: p.lat, lon: p.lon, elevation: p.elevation, time: p.time });
-  });
-  return analyzePointGroups(groups.filter(Boolean));
-}
-
-// The trail point nearest to a position: { index, km, offM }
-export function nearestOnTrail(points, lat, lon) {
-  let best = { index: 0, d: Infinity };
-  points.forEach((p, i) => {
-    const d = calculateDistance(lat, lon, p.lat, p.lon);
-    if (d < best.d) best = { index: i, d };
-  });
-  return { index: best.index, km: points[best.index]?.distance ?? 0, offM: best.d * 1000 };
-}
-
-// "HH:MM" choices every 15 minutes (#63)
-export const QUARTER_TIMES = Array.from({ length: 96 }, (_, i) => `${String(Math.floor(i / 4)).padStart(2, '0')}:${String((i % 4) * 15).padStart(2, '0')}`);
-// A Date rounded up to the next quarter hour
-export function nextQuarter(date) {
-  const d = new Date(date);
-  d.setSeconds(0, 0);
-  d.setMinutes(Math.ceil(d.getMinutes() / 15) * 15);
-  return d;
-}
-
-// Compass bearing (degrees, 0 = north, clockwise) from a to b
-export function bearing(a, b) {
-  const toRad = (d) => (d * Math.PI) / 180;
-  const y = Math.sin(toRad(b.lon - a.lon)) * Math.cos(toRad(b.lat));
-  const x = Math.cos(toRad(a.lat)) * Math.sin(toRad(b.lat)) - Math.sin(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.cos(toRad(b.lon - a.lon));
-  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
-}
-
-// Arrows along the trail showing the walking direction (#49): about `count` arrows, evenly spaced,
-// each pointing along the next ~100 m. Returns [{ lat, lon, angle }]
-export function directionArrows(points, count = 14) {
-  if (points.length < 2) return [];
-  const total = points[points.length - 1].distance;
-  const step = total / (count + 1);
-  const out = [];
-  let i = 0;
-  for (let k = 1; k <= count; k++) {
-    const target = step * k;
-    while (i < points.length - 1 && points[i].distance < target) i++;
-    let j = i;
-    while (j < points.length - 1 && points[j].distance - points[i].distance < 0.1 && points[j + 1].segment === points[i].segment) j++;
-    if (j === i) continue;
-    out.push({ lat: points[i].lat, lon: points[i].lon, angle: bearing(points[i], points[j]) });
-  }
-  return out;
-}
-
-export function analyzePointGroups(inputGroups) {
-  const groups = inputGroups.filter((g) => g.length > 0);
-  if (groups.length === 0) return null;
-  // Actual moving and break time, when the file has time stamps (a recorded hike)
-  const recorded = recordedTiming(groups, (a, b) => calculateDistance(a.lat, a.lon, b.lat, b.lon));
-
-  const points = [];
-  let totalDistance = 0;
-  let totalAscent = 0;
-  let totalDescent = 0;
-  let maxElevation = -Infinity;
-  let minElevation = Infinity;
-
-  groups.forEach((nodes, segment) => {
-    nodes.forEach(({ lat, lon, elevation, time }, k) => {
-      maxElevation = Math.max(maxElevation, elevation);
-      minElevation = Math.min(minElevation, elevation);
-      // The gap between two segments adds no distance, ascent or descent
-      if (k > 0) {
-        const prev = points[points.length - 1];
-        totalDistance += calculateDistance(prev.lat, prev.lon, lat, lon);
-        const diff = elevation - prev.elevation;
-        if (diff > 0) totalAscent += diff;
-        else totalDescent -= diff;
-      }
-      points.push({ index: points.length, segment, lat, lon, elevation, distance: totalDistance, time: time ?? null });
-    });
-  });
-
-  // slopes[i] is for the line from point i to i+1; null across a gap between segments.
-  // Slope windows never span a gap.
-  const slopes = [];
-  let start = 0;
-  for (let i = 1; i <= points.length; i++) {
-    if (i === points.length || points[i].segment !== points[start].segment) {
-      slopes.push(...computeSegmentSlopes(points.slice(start, i)));
-      if (i < points.length) slopes.push(null);
-      start = i;
-    }
-  }
-  const real = slopes.filter((v) => v !== null);
-  const maxAscentSlope = Math.max(0, ...real);
-  const maxDescentSlope = Math.max(0, ...real.map((v) => -v));
-  const elevationRange = maxElevation - minElevation;
-  const averageSlope = totalDistance > 0 ? ((totalAscent + totalDescent) / (totalDistance * 1000)) * 100 : 0;
-
-  const difficulty = difficultyRating(elevationRange, totalAscent);
-
-  return {
-    points,
-    slopes,
-    stats: {
-      totalDistance, totalAscent, totalDescent, maxElevation, minElevation, elevationRange,
-      maxAscentSlope, maxDescentSlope, averageSlope, difficulty, recorded,
-      gradeSpeeds: recorded ? recordedSpeedByGrade(points, slopes, recorded.kinds) : null,
-    },
-  };
-}
 
 // Pans the map to a picked water point (#46)
 function PanTo({ point }) {
@@ -374,8 +74,14 @@ function LayerWatch({ onBase, onOverlay }) {
   return null;
 }
 const TILE_LAYERS = {
-  OpenStreetMap: { url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', maxZoom: 16 },
-  'OpenTopoMap (topographic)': { url: 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', maxZoom: 15 },
+  OpenStreetMap: {
+    url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', maxZoom: 16,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+  },
+  'OpenTopoMap (topographic)': {
+    url: 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', maxZoom: 15,
+    attribution: 'Map data: &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, SRTM | Map style: &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (<a href="https://creativecommons.org/licenses/by-sa/3.0/">CC-BY-SA</a>)',
+  },
 };
 
 // Zooms the map to fit the trail whenever a new trail is loaded
@@ -420,25 +126,10 @@ function MapResize({ bounds, fitKey }) {
 }
 
 const WATER_CACHE_DAYS = 30; // saved water points older than this are loaded again (#59)
-const WATER_POINT_MAX_M = 2000; // water points farther than this from the trail are not loaded
 // Off-trail filter choices (m) and the default (#25)
 const WATER_POINT_FILTER_M = [100, 250, 500, 1000, 2000];
 const WATER_POINT_FILTER_DEFAULT_M = 500;
 const SPRING = 'Spring'; // water point type hidden by the "Hide springs" setting (#29)
-
-// For each water point: distance along the trail (km) of the nearest trail point and how far off the trail it is (m).
-// Points more than maxM from the trail are dropped. Sorted by distance along the trail.
-export function waterPointsAlongTrail(waterPoints, trailPoints, maxM = WATER_POINT_MAX_M) {
-  return waterPoints.map((wp) => {
-    let best = Infinity;
-    let atIndex = 0;
-    trailPoints.forEach((p, i) => {
-      const d = calculateDistance(wp.lat, wp.lon, p.lat, p.lon);
-      if (d < best) { best = d; atIndex = i; }
-    });
-    return { ...wp, offTrailM: best * 1000, atIndex, atKm: trailPoints[atIndex]?.distance ?? 0 };
-  }).filter((wp) => wp.offTrailM <= maxM).sort((a, b) => a.atKm - b.atKm);
-}
 
 const WATER_POINT_COLOR = { true: '#0284c7', false: '#9ca3af', null: '#38bdf8' };
 // Points of the fixed Israel dataset (#93) are coloured by confidence instead
@@ -586,13 +277,11 @@ const FACTORY_PARAMS = {
   packWeight: PACK_WEIGHT_DEFAULT_KG, bodyWeightText: String(BODY_WEIGHT_DEFAULT_KG),
   groupSize: 1, overnightLitres: 1, lphOverride: null, ascentMl: ASCENT_ML_DEFAULT, hideSprings: true,
 };
-// Keeps the newest `max` entries of a cache object (#63)
-const pruneCache = (obj, max = 12) => Object.fromEntries(Object.entries(obj || {}).slice(-max));
-const netKey = (...parts) => parts.map((v) => (typeof v === 'number' ? v.toFixed(4) : v instanceof Date ? v.toISOString() : String(v))).join('|');
+// A trail name from its file name
+const nameOfFile = (fileName) => fileName.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' ');
 
 const GROUP_MIN = 1;
 const GROUP_MAX = 30;
-const NO_PLAN = { legs: [], startMoved: false, tooLong: false };
 const NO_DAY_ENDS = [];
 
 // Whole number from an input value, kept within min..max (min when empty or not a number)
@@ -867,12 +556,6 @@ function HeatBadge({ level, title }) {
   return <span className={`inline-block px-2 py-0.5 rounded-full text-xs font-medium ${HEAT_STYLE[level.key]}`} title={title}>☀ {level.label}</span>;
 }
 
-const DIFFICULTY_STYLE = { Hard: 'bg-red-100 text-red-800', Moderate: 'bg-amber-100 text-amber-800', 'Easy to Moderate': 'bg-emerald-100 text-emerald-800' };
-function DifficultyBadge({ level }) {
-  if (!level) return '–';
-  return <span className={`inline-block px-2 py-0.5 rounded-full text-xs font-medium ${DIFFICULTY_STYLE[level] ?? 'bg-slate-100'}`}>{level === 'Easy to Moderate' ? 'Easy–moderate' : level}</span>;
-}
-
 function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm, onReset, fixedEnds = [], daylight, difficulty = [], heat = [], resupply = [], waterPoints = [], weatherDays, sections, onOpenSection, only = null, onClose }) {
   const fmtTime = (d) => d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
   const litres = waterL;
@@ -1038,7 +721,6 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
 const clock = (d) => d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
 // Minutes after midnight of a time, to compare clock times on different days (#79)
 const clockMinutes = (d) => d.getHours() * 60 + d.getMinutes();
-const clock24 = (d) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 
 // ---------- Weather per hiking day (#17, #31) ----------
 const SOURCE_NOTE = {
@@ -1431,6 +1113,11 @@ export default function TrailAnalyzer() {
   const [savedPlans, setSavedPlans] = useState([]);
   useEffect(() => { listPlans().then(setSavedPlans); }, []);
   const [sharedFile, setSharedFile] = useState(null);
+  // Compare tab: the second trail, { file, plan (the saved plan it came from, or null), name, analysis, reversed,
+  // water, resupply } or null. Kept until another trail is opened; not saved with the plan.
+  const [second, setSecond] = useState(null);
+  const [secondBusy, setSecondBusy] = useState(false);
+  const [secondError, setSecondError] = useState('');
   // A plan opened from a shared link is read-only (#68): everything can be looked at, no setting changed.
   // It stays read-only when opened again from Recent plans.
   const [readOnly, setReadOnly] = useState(false);
@@ -1454,15 +1141,12 @@ export default function TrailAnalyzer() {
     setShowParams(false);
     setLoadedFile(file);
     setFileName(file.name);
-    setTrailName(file.name.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' '));
+    setTrailName(nameOfFile(file.name));
     setLoading(true);
     setError('');
     setHover(null);
     try {
-      const buffer = await file.arrayBuffer();
-      const fit = isFitFile(buffer) || /\.fit$/i.test(file.name);
-      const text = fit ? '' : new TextDecoder().decode(buffer);
-      const result = fit ? analyzeFit(buffer) : analyzeGpx(text);
+      const { analysis: result, fit, text } = await readTrailFile(file, file.name);
       // A plan file shared from this app (#58) carries its settings: open it like a saved plan
       if (!restore && !fit) {
         const shared = readPlanFile(text);
@@ -1499,6 +1183,8 @@ export default function TrailAnalyzer() {
       const rsCached = restore?.resupply;
       setResupplyCache(rsCached?.points && Date.now() - rsCached.fetchedAt < WATER_CACHE_DAYS * 86400000 ? { ...rsCached, restored: true } : null);
       setReverseDraft(null);
+      setSecond(null);
+      setSecondError('');
       setAnalysis(result);
       if (result && restore) {
         applySettings(restore.settings, restore.dayEnds, result);
@@ -1510,6 +1196,29 @@ export default function TrailAnalyzer() {
       setAnalysis(null);
     } finally {
       setLoading(false);
+    }
+  };
+
+  // Reads the second trail of the Compare tab, from a file or a saved plan. Returns whether it worked.
+  const loadSecond = async (file, plan = null) => {
+    setSecondBusy(true);
+    setSecondError('');
+    try {
+      const { analysis: result, text } = await readTrailFile(file, file.name);
+      if (!(result?.points.length > 1)) { setSecondError('No route or track points found in this file.'); return false; }
+      const saved = plan ?? (text ? readPlanFile(text) : null);
+      const fresh = (cache) => (cache?.points && Date.now() - cache.fetchedAt < WATER_CACHE_DAYS * 86400000 ? cache : null);
+      setSecond({
+        file, plan, analysis: result,
+        name: saved?.settings?.trailName || nameOfFile(file.name),
+        reversed: Boolean(saved?.settings?.reversed), water: fresh(saved?.water), resupply: fresh(saved?.resupply),
+      });
+      return true;
+    } catch {
+      setSecondError('Could not read this file. Use a GPX file or a Garmin FIT course or activity file.');
+      return false;
+    } finally {
+      setSecondBusy(false);
     }
   };
 
@@ -1549,9 +1258,7 @@ export default function TrailAnalyzer() {
   // Deleting a plan also deletes its map tiles, except those another saved plan uses (#101)
   const planPoints = async (plan) => {
     try {
-      const buffer = await new Blob([plan.file]).arrayBuffer();
-      const fit = isFitFile(buffer) || /\.fit$/i.test(plan.fileName);
-      return (fit ? analyzeFit(buffer) : analyzeGpx(new TextDecoder().decode(buffer)))?.points ?? [];
+      return (await readTrailFile(new Blob([plan.file]), plan.fileName)).analysis?.points ?? [];
     } catch {
       return [];
     }
@@ -1701,50 +1408,10 @@ export default function TrailAnalyzer() {
   const coarsePointer = typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches;
 
   // Everything that depends on speed, breaks or start time is derived, so it updates on any trail.
-  // Total time = moving time + breaks; the finish and the water estimate use the total.
-  const timing = useMemo(() => {
-    if (!s) return null;
-    // Steep pieces, up or down, and a pack (Pandolf) slow the moving speed
-    const { movingAt, hours: movingHours, gradeFactor, packFactor } = movingProfile(analysis.points, analysis.slopes, movingSpeed, packWeight, bodyWeight);
-    // Hours from the start up to a trail point, breaks included
-    const partTiming = (km, ascentM, i) => estimateTiming(movingAt[i], km, ascentM, {
-      breakMinPerKm: breakPerKm, breakMinPer100m: breakPer100m, scaleHours: movingHours,
-      packBreakHours: packBreakHours(packWeight, packBreakRate, movingAt[i]),
-    });
-    const timeAt = (km, ascentM, i) => partTiming(km, ascentM, i).totalHours;
-    const t = partTiming(s.totalDistance, s.totalAscent, movingAt.length - 1);
-    // Moving and break minutes are rounded on their own; the total is their sum, so the lines always add up
-    const movingMinutes = hoursToMinutes(t.movingHours);
-    const packBreakMinutes = hoursToMinutes(t.packBreakHours);
-    const breakMinutes = hoursToMinutes(t.breakHours);
-    const minutes = movingMinutes + breakMinutes;
-    const hours = minutes / 60;
-    const start = parseDateTimeLocal(startDateTime);
-    const finish = start ? computeFinish(start, hours) : null;
-    return {
-      hours,
-      minutes,
-      packFactor,
-      gradeFactor,
-      timeAt,
-      movingAt,
-      flatSpeed: movingSpeed,
-      packSpeed: movingSpeed / (gradeFactor * packFactor), // average over the trail, steepness and pack included
-      movingMinutes,
-      breakMinutes,
-      distanceBreakMinutes: hoursToMinutes(t.distanceBreakHours),
-      climbBreakMinutes: breakMinutes - packBreakMinutes - hoursToMinutes(t.distanceBreakHours),
-      packBreakMinutes,
-      start,
-      finish,
-    };
-  }, [s, analysis, movingSpeed, packWeight, bodyWeight, packBreakRate, breakPerKm, breakPer100m, startDateTime]);
-  const recorded = s?.recorded ? {
-    movingMinutes: hoursToMinutes(s.recorded.movingHours),
-    breakMinutes: hoursToMinutes(s.recorded.totalHours) - hoursToMinutes(s.recorded.movingHours),
-    minutes: hoursToMinutes(s.recorded.totalHours),
-    movingKmh: s.recorded.movingHours > 0 ? s.recorded.movingKm / s.recorded.movingHours : null,
-  } : null;
+  const pace = useMemo(() => ({ movingSpeed, packWeight, bodyWeight, packBreakRate, breakPerKm, breakPer100m, startDateTime }),
+    [movingSpeed, packWeight, bodyWeight, packBreakRate, breakPerKm, breakPer100m, startDateTime]);
+  const timing = useMemo(() => (analysis ? planTiming(analysis, pace) : null), [analysis, pace]);
+  const recorded = recordedMinutes(s);
 
   // Day ends the user typed (#20, km; null = automatic) and the selected day. Both are kept with the file
   // and the plan mode they belong to, so a new file or a new plan mode or limit starts again.
@@ -1775,18 +1442,8 @@ export default function TrailAnalyzer() {
   const dayEnds = dayEndsState.for === splitKey ? dayEndsState.ends : NO_DAY_ENDS;
   const selectedDay = selectedDayState.for === splitKey ? selectedDayState.day : null;
   const setSelectedDay = (day) => setSelectedDayState({ for: splitKey, day });
-  // Hiking days (#17, #19, #20, #29): each day ends before sunset (and at the max hours or km per day in
-  // those modes), next days start in the morning. A typed end km overrides where that day ends.
-  const dayPlan = useMemo(() => {
-    if (!timing?.start) return NO_PLAN;
-    return planDaylightDays(analysis.points, timing.hours, timing.start, timing.timeAt, {
-      stopBeforeSunsetMin: stopBeforeSunset,
-      morning: morningStart,
-      endsKm: dayEnds,
-      maxHours: planMode === 'hours' ? dayHours : null,
-      maxKm: planMode === 'km' ? dayKm : null,
-    });
-  }, [analysis, timing, planMode, dayHours, dayKm, stopBeforeSunset, morningStart, dayEnds]);
+  const dayRules = useMemo(() => ({ planMode, maxDayHours, maxDayKm, stopBeforeSunset, morningStart }), [planMode, maxDayHours, maxDayKm, stopBeforeSunset, morningStart]);
+  const dayPlan = useMemo(() => (timing ? planDays(analysis, timing, dayRules, dayEnds) : NO_PLAN), [analysis, timing, dayRules, dayEnds]);
   const weatherDays = dayPlan.legs;
   // Number of days in use, from the plan
   const effectiveDays = Math.max(1, weatherDays.length);
@@ -1820,8 +1477,7 @@ export default function TrailAnalyzer() {
   // The selected key section is highlighted on the profile and map; days have their own bands (#30)
   const highlight = selectedSection ? { ...selectedSection, label: selectedSection.id, color: SECTION_COLOR[selectedSection.kind] } : null;
   const multiDay = effectiveDays > 1 && weatherDays.length > 1;
-  // Trail ends within 200 m of where it starts
-  const isLoop = data.length > 1 && calculateDistance(data[0].lat, data[0].lon, data[data.length - 1].lat, data[data.length - 1].lon) < 0.2;
+  const isLoop = isLoopTrail(data);
   // A click on the elevation profile (#51): a water point within 250 m of it, else the key climb or
   // descent under it, else the hiking day under it. Selected everywhere on the screen.
   // What the elevation profile shows (#70): climbs, descents, water and resupply points can be hidden from the
@@ -1866,71 +1522,26 @@ export default function TrailAnalyzer() {
   const mapFocus = selectedSection
     ? { key: `s-${selectedSection.id}`, fromIndex: selectedSection.fromIndex, toIndex: selectedSection.toIndex }
     : selectedLeg ? { key: `d-${selectedLeg.day}-${selectedLeg.fromIndex}-${selectedLeg.toIndex}`, fromIndex: selectedLeg.fromIndex, toIndex: selectedLeg.toIndex } : null;
-  // Daylight at each day's finish (#19), computed locally from the sun's position at the day's end point
-  const daylight = useMemo(() => weatherDays.map((d) => {
-    const finish = computeFinish(d.start, d.hours);
-    const greenH = stopBeforeSunset / 60;
-    return { day: d.day, start: d.start, finish, ...daylightCheck(d.start, finish, d.hours, d.endLat, d.endLon, greenH) };
-  }), [weatherDays, stopBeforeSunset]);
-  // Multi-day hikes finish at the end of the last hiking day, not start + total time without nights
-  const finishAt = weatherDays.length > 1 ? daylight[daylight.length - 1].finish : timing?.finish ?? null;
+  const daylight = useMemo(() => planDaylight(weatherDays, stopBeforeSunset), [weatherDays, stopBeforeSunset]);
+  const finishAt = planFinish(daylight, timing);
   const [dayWeather, setDayWeather] = useState({ status: 'idle', days: [] });
   useEffect(() => {
     const controller = new AbortController();
     const timer = setTimeout(() => {
       if (weatherDays.length === 0) { setDayWeather({ status: 'idle', days: [] }); return; }
       setDayWeather((w) => ({ ...w, status: 'loading' }));
-      Promise.all(weatherDays.map((d) => {
-        const key = netKey(d.lat, d.lon, d.start, d.hours);
-        const cached = netCacheRef.current.weather?.[key];
-        return (cached && (cached.gen ?? 0) >= refreshKey ? Promise.resolve(cached) : fetchDayWeather(d.lat, d.lon, d.start, d.hours, controller.signal).then((r) => {
-          netCacheRef.current.weather = pruneCache({ ...netCacheRef.current.weather, [key]: { ...r, gen: refreshKey } }, 30);
-          return r;
-        }, (e) => { if (e.name === 'AbortError' || !cached) throw e; return cached; }))
-          .then((r) => ({ ...d, weather: r, summary: summarizeDay(r.hours, { maxElevation: d.maxElevation, gridElevation: r.gridElevation }) }))
-          .catch((e) => { if (e.name === 'AbortError') throw e; return { ...d, error: true }; });
-      }))
+      loadPlanWeather(weatherDays, netCacheRef, refreshKey, controller.signal)
         .then((list) => setDayWeather({ status: 'ok', days: list }))
         .catch((e) => { if (e.name !== 'AbortError') setDayWeather({ status: 'error', days: [] }); });
     }, 800);
     return () => { clearTimeout(timer); controller.abort(); };
   }, [weatherDays, refreshKey]);
 
-  // Water rate of each hiking day from the mean temperature of that day's own hiking hours (#87).
-  // A day without a temperature takes the mean of the other days, or the fallback rate.
-  const dayTemps = weatherDays.map((d) => {
-    const w = dayWeather.days.find((x) => x.day === d.day && !x.error && x.start.getTime() === d.start.getTime() && x.hours === d.hours && x.lat === d.lat && x.lon === d.lon);
-    return w ? meanTemperature(w.weather.hours) : null;
-  });
-  const knownTemps = dayTemps.filter((t) => t !== null);
-  const otherDaysTemp = knownTemps.length ? knownTemps.reduce((a, b) => a + b, 0) / knownTemps.length : NaN;
-  const dayLphFromTemp = dayTemps.map((t) => litresPerHourFromTemp(t ?? otherDaysTemp));
-  const plannedHours = weatherDays.reduce((t, d) => t + d.hours, 0);
-  // Average over all hiking hours; the day-by-day rates are the ones used
-  const lphFromTemp = plannedHours > 0
-    ? Math.round((weatherDays.reduce((t, d, i) => t + d.hours * dayLphFromTemp[i], 0) / plannedHours) * 100) / 100 : LPH_FALLBACK;
-  const litresPerHour = lphOverride ?? lphFromTemp;
+  const { knownTemps, dayLphFromTemp, lphFromTemp, litresPerHour, dayWater, water } = planWater(analysis, timing, weatherDays, dayWeather, { lphOverride, overnightLitres, ascentMl, groupSize });
   const tempText = !knownTemps.length ? null
     : Math.max(...knownTemps) - Math.min(...knownTemps) < 0.1 ? `${knownTemps[0].toFixed(1)} °C`
       : `${Math.min(...knownTemps).toFixed(1)} to ${Math.max(...knownTemps).toFixed(1)} °C`;
   const ratesDiffer = lphOverride === null && new Set(dayLphFromTemp).size > 1;
-
-  // Water per hiking day (#20): hiking + ascent + the night after it (not after the last day)
-  const dayWater = timing ? weatherDays.map((d, i) => {
-    const lph = lphOverride ?? dayLphFromTemp[i];
-    const hiking = hikingWater(lph, d.hours);
-    const night = d.day < effectiveDays ? overnightLitres : 0;
-    return { day: d.day, temp: dayTemps[i], lph, hiking, perPerson: hiking + ascentWater(d.ascent, ascentMl) + night };
-  }) : [];
-  const water = timing ? (() => {
-    // Without a start time there are no hiking days yet: all hours at one rate
-    const hiking = dayWater.length ? dayWater.reduce((t, d) => t + d.hiking, 0) : hikingWater(litresPerHour, timing.hours);
-    const nights = effectiveDays - 1;
-    const ascent = ascentWater(s.totalAscent, ascentMl);
-    const overnight = nights * overnightLitres;
-    const perPerson = hiking + ascent + overnight;
-    return { hiking, ascent, nights, overnight, perPerson, group: perPerson * groupSize };
-  })() : null;
 
   // Map geometry is computed once per file
   const map = useMemo(() => {
@@ -1947,7 +1558,8 @@ export default function TrailAnalyzer() {
 
   // Springs follow the "Hide springs" setting (#29); the other types their tick boxes (#25)
   const isTypeShown = (type) => (type === SPRING ? !hideSprings : !wpHiddenTypes.includes(type));
-  const shownWaterPoints = waterPoints.points.filter((wp) => wp.offTrailM <= wpMaxM && isTypeShown(wp.type) && !wpHiddenConfidence.includes(wp.confidence));
+  const waterShown = (points) => points.filter((wp) => wp.offTrailM <= wpMaxM && isTypeShown(wp.type) && !wpHiddenConfidence.includes(wp.confidence));
+  const shownWaterPoints = waterShown(waterPoints.points);
   const fixedWater = waterPoints.status === 'ok' && waterPoints.fixedDate; // the fixed Israel dataset is shown (#93)
   const countOfType = (label) => waterPoints.points.filter((wp) => wp.type === label).length;
   // The fixed dataset has many types: only those near this trail are listed
@@ -1955,11 +1567,11 @@ export default function TrailAnalyzer() {
   // Resupply points shown (#57): same shape as water points (type = kind), with their group colour
   // The fixed Israel dataset (#97) is filtered by its own types and by confidence instead of by group
   const fixedResupply = resupply.status === 'ok' && resupply.fixedDate;
-  const isResupplyShown = (r) => (fixedResupply
+  const resupplyShown = (points, fixed) => points.filter((r) => (fixed
     ? !rsHiddenTypes.includes(r.kind) && !rsHiddenConfidence.includes(r.confidence)
-    : !rsHiddenGroups.includes(r.group));
-  const shownResupply = resupply.points
-    .filter((r) => isResupplyShown(r) && r.offTrailM <= (r.group === 'Village / town' ? PLACE_MAX_M : RESUPPLY_MAX_M))
+    : !rsHiddenGroups.includes(r.group))
+    && r.offTrailM <= (r.group === 'Village / town' ? PLACE_MAX_M : RESUPPLY_MAX_M));
+  const shownResupply = resupplyShown(resupply.points, fixedResupply)
     .map((r) => ({ ...r, id: `r:${r.id}`, type: r.kind, color: r.confidence ? RESUPPLY_CONFIDENCE_COLOR[r.confidence] : RESUPPLY_COLOR[r.group] }));
   const countOfKind = (label) => resupply.points.filter((r) => r.kind === label).length;
   // Only the types of the fixed dataset found near this trail are listed
@@ -2147,6 +1759,7 @@ export default function TrailAnalyzer() {
     ['water', 'Water'],
     ['days', 'Day by Day Plan'],
     ...(recorded ? [['actual', 'Planned vs Actual']] : []),
+    ...(analysis?.points.length > 1 ? [['compare', 'Compare']] : []),
   ];
   const activeTab = tabs.some(([id]) => id === tab) ? tab : 'overview';
   const goToStep = (n) => {
@@ -2405,9 +2018,7 @@ export default function TrailAnalyzer() {
     const skipped = [];
     for (const file of files) {
       try {
-        const buffer = await file.arrayBuffer();
-        const fit = isFitFile(buffer) || /\.fit$/i.test(file.name);
-        const a = fit ? analyzeFit(buffer) : analyzeGpx(new TextDecoder().decode(buffer));
+        const { analysis: a } = await readTrailFile(file, file.name);
         const h = hikeFromAnalysis(a, file.name.replace(/\.[^/.]+$/, ''));
         if (h) added.push(h); else skipped.push(file.name);
       } catch {
@@ -2764,32 +2375,47 @@ export default function TrailAnalyzer() {
     if (!analysis || !timing) return null;
     return trailProfile(analysis.points, timing.hours, timing.timeAt);
   }, [analysis, timing]);
-  const heatDays = useMemo(() => {
-    if (dayWeather.status !== 'ok' || !timeProfile) return [];
-    const { t } = timeProfile;
-    return dayWeather.days.filter((d) => !d.error && d.weather?.allHours).map((d) => {
-      const i = weatherDays.findIndex((w) => w.day === d.day);
-      const climbs = keySections.climbs
-        .filter((x) => x.toIndex > d.fromIndex && x.fromIndex < d.toIndex)
-        .map((x) => ({ id: x.id, fromH: t[Math.max(x.fromIndex, d.fromIndex)] - t[d.fromIndex], toH: t[Math.min(x.toIndex, d.toIndex)] - t[d.fromIndex] }));
-      const args = { allHours: d.weather.allHours, start: d.start, hours: d.hours, climbs };
-      const dl = daylight[i];
-      const earliest = dl?.sunrise ? new Date(dl.sunrise.getTime() - 30 * 60000) : null;
-      const latest = dl?.sunset ? new Date(dl.sunset.getTime() - (stopBeforeSunset / 60 + d.hours) * 3600000) : null;
-      return { day: d.day, start: d.start, heat: dayHeat(args), suggestion: heatSuggestion({ ...args, earliest, latest }) };
-    });
-  }, [dayWeather, timeProfile, keySections, weatherDays, daylight, stopBeforeSunset]);
+  const heatDays = useMemo(() => planHeat({ dayWeather, t: timeProfile?.t, keySections, legs: weatherDays, daylight, stopBeforeSunset }),
+    [dayWeather, timeProfile, keySections, weatherDays, daylight, stopBeforeSunset]);
+  // ---------- Compare tab: the open trail (A) and the second one (B), planned with the same settings ----------
+  const secondRoute = useSecondRoute(second, { pace, dayRules, refreshKey, waterOffline, resupplyOffline, limitMs: ISRAEL_ONLINE_LIMIT_MS });
+  const compareRoute = (r) => ({
+    ...r,
+    recorded: recordedMinutes(r.analysis.stats),
+    heat: planHeat({ dayWeather: r.dayWeather, t: r.t, keySections: r.keySections, legs: r.dayPlan.legs, daylight: r.daylight, stopBeforeSunset }),
+    ...planWater(r.analysis, r.timing, r.dayPlan.legs, r.dayWeather, { lphOverride, overnightLitres, ascentMl, groupSize }),
+    waterPoints: { status: r.waterPoints.status, points: waterShown(r.waterPoints.points), source: r.waterPoints.fixedDate ? 'israel' : 'osm' },
+    resupply: { status: r.resupply.status, points: resupplyShown(r.resupply.points, r.resupply.fixedDate), source: r.resupply.fixedDate ? 'israel' : 'osm' },
+  });
+  const compareRoutes = step === 3 && tab === 'compare' && analysis && timing ? {
+    a: compareRoute({ analysis, timing, dayPlan, daylight, finishAt, dayWeather, keySections, countries, waterPoints, resupply, t: timeProfile.t }),
+    b: secondRoute && compareRoute(secondRoute),
+  } : null;
+  const compareTab = compareRoutes && (
+    <CompareTab
+      routes={compareRoutes}
+      names={{ a: trailName, b: second?.name ?? '' }}
+      tiles={TILE_LAYERS[baseLayer] ?? TILE_LAYERS.OpenStreetMap}
+      plans={savedPlans.filter((p) => !loadedFile || p.id !== planId(loadedFile.name, loadedFile.size))}
+      busy={secondBusy}
+      error={secondError}
+      reversed={Boolean(second?.reversed)}
+      onFile={(file) => loadSecond(file)}
+      onPlan={(p) => loadSecond(new File([p.file], p.fileName), p)}
+      onReverse={() => setSecond((x) => ({ ...x, reversed: !x.reversed }))}
+      onRemove={() => { setSecond(null); setSecondError(''); }}
+      onOpenSecond={async () => {
+        await (second.plan ? openSavedPlan(second.plan) : loadFile(second.file));
+        window.scrollTo({ top: 0 });
+      }}
+    />
+  );
   const applyHeatStart = (h) => {
     if (h.day === 1) setStartDateTime(toDateTimeLocalValue(h.suggestion.start));
     else setMorningStart(clock24(h.suggestion.start));
   };
 
-  // Difficulty of each hiking day (#49), with the same rule as the whole trail
-  const dayDifficulty = weatherDays.map((d) => {
-    const pts = data.slice(d.fromIndex, d.toIndex + 1);
-    const elev = pts.map((p) => p.elevation);
-    return difficultyRating(pts.length ? Math.max(...elev) - Math.min(...elev) : 0, d.ascent).split(' - ')[0];
-  });
+  const dayDifficulty = analysis ? planDifficulty(analysis, weatherDays) : [];
   const daysTab = weatherDays.length > 0 && s && (
     <DaySplit
       legs={weatherDays}
@@ -3099,7 +2725,7 @@ export default function TrailAnalyzer() {
                         url="https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png"
                         maxZoom={17}
                         crossOrigin="anonymous"
-                        attribution='Map data: &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, SRTM | Map style: &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (<a href="https://creativecommons.org/licenses/by-sa/3.0/">CC-BY-SA</a>)'
+                        attribution={TILE_LAYERS['OpenTopoMap (topographic)'].attribution}
                       />
                     </LayersControl.BaseLayer>
                     <LayersControl.BaseLayer checked={baseLayer === 'OpenStreetMap'} name="OpenStreetMap">
@@ -3107,7 +2733,7 @@ export default function TrailAnalyzer() {
                         url="https://tile.openstreetmap.org/{z}/{x}/{y}.png"
                         maxZoom={19}
                         crossOrigin="anonymous"
-                        attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+                        attribution={TILE_LAYERS.OpenStreetMap.attribution}
                       />
                     </LayersControl.BaseLayer>
                     <LayersControl.Overlay checked={!hiddenOverlays.includes('Water pts')} name="Water pts">
@@ -3977,6 +3603,7 @@ export default function TrailAnalyzer() {
       {activeTab === 'weather' && <Card title="Weather Forecast"><WeatherSection state={dayWeather} /></Card>}
       {activeTab === 'water' && waterTab}
       {activeTab === 'days' && daysTab}
+      {activeTab === 'compare' && compareTab}
       {activeTab === 'actual' && recorded && (
         <Card title="Planned vs Actual">
           <ActualVsPlanned
@@ -4448,54 +4075,9 @@ function MenuItem({ icon, checked, disabled = false, title, onClick, children })
 
 const INPUT = 'border border-slate-300 rounded-lg w-full py-2 px-3 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:bg-slate-100';
 const LABEL = 'block text-sm font-medium text-slate-700 mb-1';
-const HINT = 'text-xs text-slate-500 mt-1';
-const BTN_PRIMARY = 'px-5 py-2.5 rounded-xl bg-emerald-600 text-white font-semibold hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed';
-const BTN_SECONDARY = 'px-5 py-2.5 rounded-xl border border-slate-300 bg-white font-medium text-slate-700 hover:bg-slate-100';
 
-// A titled part of a tab that collapses with the arrow next to its title (#85). The state is kept in this
-// browser under `id`. `force` shows the content without the title (the maximised map).
-function Section({ title, id = title, className = '', titleClass = 'font-semibold text-slate-900', gap = 'mb-3', actions = null, force = false, children }) {
-  const open = useSectionOpen(id);
-  return (
-    <div className={`${className} ${open || force ? '' : 'self-start'}`}>
-      {!force && (
-        <div className={`flex flex-wrap items-baseline justify-between gap-2 ${open ? gap : ''}`}>
-          <h3 className={titleClass}>
-            <button type="button" className="inline-flex items-center gap-1.5 text-left hover:text-emerald-700" aria-expanded={open}
-              title={open ? 'Collapse this section' : 'Open this section'} onClick={() => setSectionOpen(id, !open)}>
-              {title}
-              <svg viewBox="0 0 16 16" className={`w-4 h-4 shrink-0 text-slate-500 transition-transform ${open ? '' : '-rotate-90'}`} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
-            </button>
-          </h3>
-          {open && actions}
-        </div>
-      )}
-      {open || force ? children : null}
-    </div>
-  );
-}
-
-const CARD = 'bg-white rounded-2xl border border-slate-200 shadow-sm p-4 sm:p-5';
 const PROFILE_SECTION = 'Elevation Profile';
 const MAP_SECTION = 'Trail Map with Slope Difficulty';
-
-function Card({ title, className = '', children }) {
-  return (
-    <Section title={title} className={`${CARD} mb-4 md:mb-0 ${className}`}>
-      {children}
-    </Section>
-  );
-}
-
-function Stat({ label, value, note }) {
-  return (
-    <div className="min-w-0">
-      <dt className="text-xs uppercase tracking-wide text-slate-500">{label}</dt>
-      <dd className="font-semibold text-slate-900 break-words">{value}</dd>
-      {note && <dd className="text-xs text-slate-500">{note}</dd>}
-    </div>
-  );
-}
 
 function ParamGroup({ title, children }) {
   return (
