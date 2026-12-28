@@ -2147,7 +2147,7 @@ export default function TrailAnalyzer() {
         </svg>
         <span>
           <span className="block text-lg font-medium text-slate-900">Plan a new hike</span>
-          <span className="block text-sm text-slate-600">Loop or A to B, by length or by the time you have</span>
+          <span className="block text-sm text-slate-600">Loop, A to B, or out and back; by length or by the time you have</span>
         </span>
       </button>
       <label

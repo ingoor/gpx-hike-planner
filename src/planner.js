@@ -24,15 +24,15 @@ function start() {
   worker.onerror = (e) => { worker.terminate(); worker = null; stopWaiting({ code: 'crash', detail: e.message }); };
 }
 
-// Resolves with { routes, moved }; rejects with { code, detail }. One search at a time: a new one ends the old one.
-export function planRoutes(req, onProgress) {
+// Resolves with { routes, moved }, or with { route } for a change by hand (edit); rejects with { code, detail }. One search at a time: a new one ends the old one.
+export function planRoutes(req, onProgress, edit = null) {
   if (!worker) start();
   stopWaiting({ code: 'cancelled' });
   lastId += 1;
   const id = lastId;
   return new Promise((resolve, reject) => {
     waiting = { id, onProgress, resolve, reject };
-    worker.postMessage({ type: 'plan', id, req });
+    worker.postMessage({ type: 'plan', id, req, edit });
   });
 }
 

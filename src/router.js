@@ -117,7 +117,13 @@ export function buildGraph(store) {
   const closed = new Uint8Array(nNodes);
   for (const [i, t] of store.nodeTags) if (closedNode(t)) closed[i] = 1;
   const areas = [...store.military.values()];
-  if (areas.length) for (let i = 0; i < nNodes; i++) if (use[i] && areas.some((a) => insideArea(a, lat[i], lon[i]))) closed[i] = 1;
+  let military = 0;
+  let walked = 0;
+  for (let i = 0; i < nNodes; i++) {
+    if (!use[i]) continue;
+    walked++;
+    if (areas.some((a) => insideArea(a, lat[i], lon[i]))) { closed[i] = 1; military++; }
+  }
 
   const cosLat = Math.cos((nNodes ? lat.reduce((s, v) => s + v, 0) / nNodes : 0) * RAD);
   const vOf = new Int32Array(nNodes).fill(-1);
@@ -177,6 +183,7 @@ export function buildGraph(store) {
     partLen.push(sum);
   }
   return {
+    militaryShare: walked ? military / walked : 0, wayIndex: new Map(ways.map((w, i) => [w.id, i])),
     store, ways, lat, lon, cosLat, closed, bigNodes, nV, nE, vNode: Int32Array.from(vNode), first, adj, part, partLen,
     v1: Int32Array.from(v1), v2: Int32Array.from(v2), eWay: Int32Array.from(eWay), eA: Int32Array.from(eA), eB: Int32Array.from(eB),
     eLen: Float32Array.from(eLen), eShut: Uint8Array.from(eShut),
@@ -233,7 +240,7 @@ const along = (g, e, p) => {
   return k >= cum.length - 1 ? cum[cum.length - 1] : cum[k] + (p - k) * (cum[k + 1] - cum[k]);
 };
 
-function pointAt(g, e, p) {
+export function pointAt(g, e, p) {
   const n = g.ways[g.eWay[e]].nodes;
   const k = Math.floor(p);
   const f = p - k;
@@ -287,6 +294,13 @@ export function snap(g, points, minLen = 0) {
   return best;
 }
 
+// The place nearest to a point on the part of the network that place `like` is on, or null
+export function snapNear(g, [lat, lon], like) {
+  const e = like.e;
+  const part = openBetween(g, e, like.p, g.eA[e]) ? g.part[g.v1[e]] : g.part[g.v2[e]];
+  return nearestByPart(g, lat, lon).get(part) ?? null;
+}
+
 // The place at a vertex
 export function vertexPlace(g, v) {
   for (let k = g.first[v]; k < g.first[v + 1]; k++) {
@@ -305,6 +319,33 @@ function openBetween(g, e, from, to) {
   const hi = Math.floor(Math.max(from, to));
   for (let k = lo; k <= hi; k++) if (g.closed[w.nodes[k]]) return false;
   return true;
+}
+
+// Good starts within `radius` metres of a point (#109): where a trail meets a road, best near a car park and on a
+// marked trail, and spread out. parking: [[lat, lon]]. Only on parts of the network with at least minLen metres of ways.
+export function trailheads(g, [lat, lon], radius, parking, minLen, n = 8) {
+  const list = [];
+  for (let v = 0; v < g.nV; v++) {
+    const i = g.vNode[v];
+    if (g.closed[i] || g.partLen[g.part[v]] < minLen || metres(g.lat[i], g.lon[i], lat, lon) > radius) continue;
+    let trail = false; let road = false; let marked = false;
+    for (let k = g.first[v]; k < g.first[v + 1]; k++) {
+      const e = g.adj[k] >> 1;
+      if (g.eShut[e]) continue;
+      const w = g.ways[g.eWay[e]];
+      if (w.c === 'T') trail = true; else road = true;
+      if (w.trails) marked = true;
+    }
+    if (!trail || !road) continue;
+    const park = parking.reduce((m, p) => Math.min(m, metres(g.lat[i], g.lon[i], ...p)), Infinity);
+    list.push({ v, lat: g.lat[i], lon: g.lon[i], part: g.part[v], parkingM: park <= 500 ? park : null, score: Math.min(park, 400) / 400 + (marked ? 0 : 0.5) });
+  }
+  list.sort((a, b) => a.score - b.score);
+  const out = [];
+  for (const gap of [radius / 2, radius / 4]) {
+    for (const x of list) if (out.length < n && out.every((y) => metres(x.lat, x.lon, y.lat, y.lon) > gap)) out.push(x);
+  }
+  return out.map((x) => ({ ...x, place: vertexPlace(g, x.v) }));
 }
 
 // ---------- Search ----------
@@ -411,6 +452,130 @@ export function trimSpurs(pieces) {
     if (cur) out.push(cur);
   }
   return out;
+}
+
+// ---------- Editing a route ----------
+
+// Pieces named by way and position. Unlike edges they stay the same when more of the map is loaded.
+export const toTrack = (g, pieces) => pieces.map((x) => [g.ways[g.eWay[x.e]].id, x.from, x.to]);
+
+// Back to pieces of this network; null when a way is not loaded
+export function fromTrack(g, track) {
+  if (!g.wayEdges) {
+    g.wayEdges = g.ways.map(() => []);
+    for (let e = 0; e < g.nE; e++) g.wayEdges[g.eWay[e]].push(e); // in order along the way
+  }
+  const out = [];
+  for (const [id, from, to] of track) {
+    const wi = g.wayIndex.get(id);
+    if (wi === undefined) return null;
+    const lo = Math.min(from, to); const hi = Math.max(from, to);
+    const cut = g.wayEdges[wi].filter((e) => g.eB[e] > lo && g.eA[e] < hi)
+      .map((e) => { const a = Math.max(lo, g.eA[e]); const b = Math.min(hi, g.eB[e]); return to > from ? { e, from: a, to: b } : { e, from: b, to: a }; });
+    out.push(...(to > from ? cut : cut.reverse()));
+  }
+  return out;
+}
+
+export const reversePieces = (pieces) => pieces.map(({ e, from, to }) => ({ e, from: to, to: from })).reverse();
+const lengthOf = (g, pieces) => pieces.reduce((s, x) => s + pieceLength(g, x), 0);
+
+// The pieces before and after `m` metres
+function splitAt(g, pieces, m) {
+  let at = 0;
+  for (let i = 0; i < pieces.length; i++) {
+    const x = pieces[i];
+    const l = pieceLength(g, x);
+    if (at + l >= m) {
+      const { cum } = g.ways[g.eWay[x.e]];
+      const want = along(g, x.e, x.from) + (x.to > x.from ? 1 : -1) * Math.max(0, m - at);
+      let k = Math.floor(Math.min(x.from, x.to));
+      while (k + 1 < cum.length - 1 && cum[k + 1] < want) k++;
+      const step = cum[k + 1] - cum[k];
+      const p = Math.max(Math.min(x.from, x.to), Math.min(Math.max(x.from, x.to), k + (step > 0 ? Math.min(1, Math.max(0, (want - cum[k]) / step)) : 0)));
+      return [
+        [...pieces.slice(0, i), { e: x.e, from: x.from, to: p }].filter((y) => y.from !== y.to),
+        [{ e: x.e, from: p, to: x.to }, ...pieces.slice(i + 1)].filter((y) => y.from !== y.to),
+        { e: x.e, p, m: 0 },
+      ];
+    }
+    at += l;
+  }
+  const last = pieces[pieces.length - 1];
+  return [pieces, [], { e: last.e, p: last.to, m: 0 }];
+}
+
+// Where b goes back over the end of a, both are shortened. Changes the two lists.
+function cutTurnBack(a, b) {
+  while (a.length && b.length) {
+    const x = a[a.length - 1]; const y = b[0];
+    if (x.e !== y.e || Math.abs(x.to - y.from) > 1e-9 || (x.to > x.from) === (y.to > y.from)) return;
+    a.pop(); b.shift();
+    const rest = { e: x.e, from: x.from, to: y.to };
+    if (Math.abs(rest.from - rest.to) < 1e-9) continue;
+    if ((rest.to > rest.from) === (x.to > x.from)) a.push(rest); else b.unshift(rest);
+  }
+}
+
+const EDIT_REACH_M = 400; // at least this much of the route on each side of a dragged point is searched again
+
+// Leads the route through a point (`to`), or lets go of one. Only the stretch around it changes.
+// vias: [{ m, lo, hi }] points added before, in walking order: metres along the route, and of the stretch each one changed.
+// at: metres along the route where it was taken hold of; or index: the via that is moved, or removed when `to` is null.
+// Returns { pieces, vias, via (index of the point just set) } or null when there is no way.
+export function editRoute(g, pieces, vias, { at, index = null, to }, costs) {
+  const old = index === null ? null : vias[index];
+  const others = vias.filter((v) => v !== old);
+  const total = lengthOf(g, pieces);
+  const hold = old ? old.m : Math.max(0, Math.min(total, at));
+  const place = splitAt(g, pieces, hold)[2];
+  let via = null;
+  let reach = EDIT_REACH_M;
+  if (to) {
+    via = snapNear(g, to, place);
+    if (!via) return null;
+    reach = Math.max(reach, 1.2 * metres(...pointAt(g, place.e, place.p), ...pointAt(g, via.e, via.p)));
+  }
+  const before = others.filter((v) => v.m <= hold);
+  const after = others.filter((v) => v.m > hold);
+  const prev = before.length ? before[before.length - 1].m : 0;
+  const next = after.length ? after[0].m : total;
+  const lo = Math.max(prev, Math.min(hold - (to ? reach : 0), old?.lo ?? hold));
+  const hi = Math.min(next, Math.max(hold + (to ? reach : 0), old?.hi ?? hold));
+  // kept | near | (searched again) | far | rest: the points set before are at the ends of kept and rest
+  const [head, , from] = splitAt(g, pieces, lo);
+  const [, tail, until] = splitAt(g, pieces, hi);
+  const [kept, near] = prev > 0 ? splitAt(g, head, prev) : [[], head];
+  const tailLen = lengthOf(g, tail);
+  const [far, rest] = next < total ? splitAt(g, tail, tailLen - (total - next)) : [tail, []];
+  const avoid = new Uint8Array(g.nE);
+  [...head, ...tail].forEach((x) => { avoid[x.e] = 1; });
+  let one; let two;
+  if (via) {
+    one = route(g, from, via, costs, avoid, 3);
+    if (!one) return null;
+    one.forEach((x) => { avoid[x.e] = 1; });
+    two = route(g, via, until, costs, avoid, 3);
+  } else {
+    one = route(g, from, until, costs, avoid, 3);
+    two = [];
+  }
+  if (!one || !two) return null;
+  if (via) {
+    cutTurnBack(near, one);
+    cutTurnBack(two, far);
+  } else {
+    cutTurnBack(near, one);
+    cutTurnBack(one.length ? one : near, far);
+  }
+  const a = lengthOf(g, kept) + lengthOf(g, near);
+  const m = a + lengthOf(g, one);
+  const b = m + lengthOf(g, two);
+  const out = [...kept, ...near, ...one, ...two, ...far, ...rest];
+  if (!out.length) return null;
+  const shift = lengthOf(g, out) - total;
+  const move = (v) => ({ m: v.m + shift, lo: Math.max(v.lo + shift, 0), hi: v.hi + shift });
+  return { pieces: out, vias: [...before, ...(via ? [{ m, lo: a, hi: b }] : []), ...after.map(move)], via: via ? before.length : null };
 }
 
 export const pieceLength = (g, x) => Math.abs(along(g, x.e, x.to) - along(g, x.e, x.from));

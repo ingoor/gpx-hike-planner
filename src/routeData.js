@@ -24,26 +24,38 @@ function offLine(p, a, b) {
 }
 
 // Cells needed: Map "y/x" -> 'full' | 'rough'. widen: 1, or more after nothing was found.
-// req: { type: 'loop' | 'direct', start, finish, maxKm }
+// req: { type: 'loop' | 'direct' | 'back', start, finish, maxKm, startWithin (km, 0 = exactly at the start) }
 export function cellsFor(req, widen = 1) {
-  const ends = req.type === 'direct' ? [req.start, req.finish] : [req.start];
+  const ends = req.type === 'loop' ? [req.start] : [req.start, req.finish];
   const [a, b] = [ends[0], ends[ends.length - 1]];
   const direct = metres(...a, ...b);
+  const within = (req.startWithin || 0) * 1000;
   // Loop: the far corners are at about a quarter of its length. A to B: a band around the straight line.
-  const radius = (req.type === 'direct' ? Math.min(10000, Math.max(2500, direct * 0.2)) : req.maxKm * 1000 * 0.3 + 1000) * widen;
-  const dLat = radius / 111195;
+  const radius = (req.type === 'loop' ? req.maxKm * 1000 * 0.3 + 1000 + within : Math.min(10000, Math.max(2500, direct * 0.2))) * widen;
+  const dLat = Math.max(radius, within + 1000) / 111195;
   const dLon = dLat / Math.cos((Math.max(Math.abs(a[0]), Math.abs(b[0])) * Math.PI) / 180);
   const cells = [];
   const half = metres(a[0], a[1], a[0] + CELL / 2, a[1] + CELL / 2); // half a cell's diagonal
   for (let y = Math.floor((Math.min(a[0], b[0]) - dLat) / CELL); y <= Math.floor((Math.max(a[0], b[0]) + dLat) / CELL); y++) {
     for (let x = Math.floor((Math.min(a[1], b[1]) - dLon) / CELL); x <= Math.floor((Math.max(a[1], b[1]) + dLon) / CELL); x++) {
       const mid = [(y + 0.5) * CELL, (x + 0.5) * CELL];
-      if (offLine(mid, a, b) > radius + half) continue;
+      if (offLine(mid, a, b) > radius + half && metres(...a, ...mid) > within + 1000 + half) continue;
       const near = ends.some((p) => metres(...p, ...mid) < NEAR_M + half);
       cells.push([`${y}/${x}`, near]);
     }
   }
   return new Map(cells.map(([key, near]) => [key, near || cells.length <= FULL_CELLS ? 'full' : 'rough']));
+}
+
+// Cells for changing a route by hand: those the route runs through, and all around the points given
+export function cellsAlong(points, around, have) {
+  const key = ([lat, lon]) => `${Math.floor(lat / CELL)}/${Math.floor(lon / CELL)}`;
+  const cells = new Map(points.map((p) => { const k = key(p); return [k, have.get(k) ?? 'full']; }));
+  const d = NEAR_M / 2 / 111195;
+  for (const [lat, lon] of around) {
+    for (const y of [-1, 0, 1]) for (const x of [-1, 0, 1]) cells.set(key([lat + y * d, lon + (x * d) / Math.cos((lat * Math.PI) / 180)]), 'full');
+  }
+  return cells;
 }
 
 // Groups cells into rectangles, one request each: [{ box, cells, detail }]
@@ -119,6 +131,12 @@ async function ask(query, signal, onBytes) {
   }
   signal.throwIfAborted();
   throw new Error(errors.join('; '));
+}
+
+// Car parks open to everyone around a point: [[lat, lon]]
+export async function loadParking([lat, lon], radiusM, signal) {
+  const query = `[out:json][timeout:60];nwr["amenity"="parking"]["access"!~"^(private|no|customers|permit)$"](around:${Math.round(radiusM + 500)},${lat.toFixed(5)},${lon.toFixed(5)});out center qt;`;
+  return (await ask(query, signal, () => {})).map((el) => [el.lat ?? el.center?.lat, el.lon ?? el.center?.lon]).filter((p) => p.every(Number.isFinite));
 }
 
 // Loads what is missing of `cells`. have: Map cell -> detail already loaded (updated here).
