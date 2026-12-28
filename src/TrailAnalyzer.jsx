@@ -2598,7 +2598,7 @@ export default function TrailAnalyzer() {
               value={breakPerKm} onChange={(v) => setBreakPerKm(clampNumber(v, 0, BREAK_INPUT_MAX))} />
             <NumberField id="breakPer100m" label="Break minutes per 100 m ascent" hint={`Default ${BREAK_MIN_PER_100M_DEFAULT}. Shorter breaks on hikes under ${BREAK_FULL_HOURS} moving hours`} min={0} max={BREAK_INPUT_MAX} step={1}
               value={breakPer100m} onChange={(v) => setBreakPer100m(clampNumber(v, 0, BREAK_INPUT_MAX))} />
-            <NumberField id="packBreakRate" label="Pack break minutes per moving hour per kg" hint={`Default ${PACK_BREAK_MIN_PER_KG_HOUR_DEFAULT} (from your Garmin hikes)`} min={0} max={PACK_BREAK_INPUT_MAX} step={0.05}
+            <NumberField id="packBreakRate" label="Pack break minutes per moving hour per kg" hint={`Default ${PACK_BREAK_MIN_PER_KG_HOUR_DEFAULT}: your Garmin hikes show no extra breaks with a heavier pack`} min={0} max={PACK_BREAK_INPUT_MAX} step={0.05}
               value={packBreakRate} onChange={(v) => setPackBreakRate(clampNumber(v, 0, PACK_BREAK_INPUT_MAX))} />
             <div className="sm:col-span-2 flex flex-wrap items-center gap-x-3 gap-y-1">
               <button type="button" className={BTN_SECONDARY + ' !py-2 !px-3 text-sm'} onClick={() => setShowCal(true)}>Calibrate from my hikes…</button>
@@ -2739,7 +2739,7 @@ export default function TrailAnalyzer() {
             note={`${movingSpeed.toFixed(1)} km/h on flat ground; slopes add ${Math.round((timing.gradeFactor - 1) * 100)} %${packWeight > 0 ? ` and a ${packWeight} kg pack ${Math.round((timing.packFactor - 1) * 100)} %` : ''} to the moving time`} />
           <Stat label="Moving time" value={formatDuration(timing.movingMinutes)} />
           <Stat label="Break time" value={formatDuration(timing.breakMinutes)}
-            note={`Distance ${formatDuration(timing.distanceBreakMinutes)}, climbing ${formatDuration(timing.climbBreakMinutes)}${packWeight > 0 ? `, pack ${formatDuration(timing.packBreakMinutes)}` : ''}`} />
+            note={`Distance ${formatDuration(timing.distanceBreakMinutes)}, climbing ${formatDuration(timing.climbBreakMinutes)}${timing.packBreakMinutes > 0 ? `, pack ${formatDuration(timing.packBreakMinutes)}` : ''}`} />
           <Stat label="Total time" value={formatDuration(timing.minutes)} />
         </dl>
       </Card>
