@@ -1,7 +1,7 @@
 // Heights for planned routes (#107). Source: Terrain Tiles on AWS (open data, no key), about 30 m resolution;
 // Open-Meteo's elevation API (90 m) when those cannot be loaded. Runs in the planner's worker.
 
-import { computeSegmentSlopes } from './geo.js';
+import { computeSegmentSlopes } from './trail.js';
 import { movingProfile, packBreakHours } from './pack.js';
 import { estimateTiming } from './timing.js';
 

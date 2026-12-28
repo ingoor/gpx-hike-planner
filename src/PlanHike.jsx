@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Circle, LayersControl, MapContainer, Marker, Polyline, Popup, ScaleControl, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import { BaseLayers } from './BaseLayers.jsx';
-import { BTN_PRIMARY, BTN_SECONDARY, CARD, HINT, INPUT, LABEL } from './ui.js';
+import { BTN_PRIMARY, BTN_SECONDARY, CARD, HINT, INPUT, LABEL } from './ui.jsx';
 import { sunTimes } from './daylight.js';
 import { buildRouteGpx, downloadText } from './gpxExport.js';
 import { safeFileName } from './planShare.js';
