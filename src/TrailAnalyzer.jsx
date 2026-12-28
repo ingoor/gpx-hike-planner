@@ -2391,6 +2391,8 @@ export default function TrailAnalyzer() {
     a: compareRoute({ analysis, timing, dayPlan, daylight, finishAt, dayWeather, keySections, countries, waterPoints, resupply, t: timeProfile.t }),
     b: secondRoute && compareRoute(secondRoute),
   } : null;
+  // For the best-of-both route: what it is planned with, and how far a water point may be off the trail
+  const mixRules = useMemo(() => ({ pace, dayRules, waterMaxM: wpMaxM }), [pace, dayRules, wpMaxM]);
   const compareTab = compareRoutes && (
     <CompareTab
       routes={compareRoutes}
@@ -2400,9 +2402,11 @@ export default function TrailAnalyzer() {
       busy={secondBusy}
       error={secondError}
       reversed={Boolean(second?.reversed)}
+      rules={mixRules}
       onFile={(file) => loadSecond(file)}
       onPlan={(p) => loadSecond(new File([p.file], p.fileName), p)}
       onReverse={() => setSecond((x) => ({ ...x, reversed: !x.reversed }))}
+      onOpenMix={async (file) => { await loadFile(file); window.scrollTo({ top: 0 }); }}
       onRemove={() => { setSecond(null); setSecondError(''); }}
       onOpenSecond={async () => {
         await (second.plan ? openSavedPlan(second.plan) : loadFile(second.file));

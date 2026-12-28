@@ -4,9 +4,10 @@ import { calculateDistance, computeFinish, difficultyRating, hoursToMinutes, par
 import { estimateTiming } from './timing.js';
 import { movingProfile, packBreakHours } from './pack.js';
 import { daylightCheck, planDaylightDays } from './daylight.js';
-import { fetchDayWeather, summarizeDay } from './weather.js';
+import { fetchDayWeather, summarizeDay, trailProfile } from './weather.js';
 import { ascentWater, hikingWater, litresPerHourFromTemp, LPH_FALLBACK, meanTemperature } from './water.js';
 import { dayHeat, heatSuggestion } from './heat.js';
+import { findKeySections } from './climbs.js';
 
 // Keeps the newest `max` entries of a cache object (#63)
 export const pruneCache = (obj, max = 12) => Object.fromEntries(Object.entries(obj || {}).slice(-max));
@@ -166,3 +167,16 @@ export function planDifficulty(analysis, legs) {
 
 // Trail ends within 200 m of where it starts
 export const isLoopTrail = (pts) => pts.length > 1 && calculateDistance(pts[0].lat, pts[0].lon, pts[pts.length - 1].lat, pts[pts.length - 1].lon) < 0.2;
+
+// Everything about a trail that needs no online data. t: planned hours at each point.
+export function planRoute(analysis, { pace, dayRules }) {
+  const timing = planTiming(analysis, pace);
+  const dayPlan = planDays(analysis, timing, dayRules);
+  const daylight = planDaylight(dayPlan.legs, dayRules.stopBeforeSunset);
+  return {
+    analysis, timing, dayPlan, daylight,
+    finishAt: planFinish(daylight, timing),
+    keySections: findKeySections(analysis.points, analysis.slopes),
+    t: trailProfile(analysis.points, timing.hours, timing.timeAt).t,
+  };
+}

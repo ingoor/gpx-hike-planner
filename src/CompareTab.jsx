@@ -1,26 +1,15 @@
 // Compare tab: the open trail (A) against a second one (B). Which route to hike and why, all results side by
 // side, both on one map and one elevation profile, and a ghost race: two hikers walking both routes at once.
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { CircleMarker, MapContainer, Marker, Polyline, ScaleControl, TileLayer, Tooltip as MapTooltip, useMap } from 'react-leaflet';
+import { CircleMarker, MapContainer, Marker, Polyline, ScaleControl, TileLayer, Tooltip as MapTooltip } from 'react-leaflet';
 import L from 'leaflet';
 import {
   CRITERIA, HIKER_STATE, cautions, compareRows, hikerAt, indexFrom, judge, plannedHiker, raceTimes, recordedHiker, routeSummary, sharedPath,
 } from './compare.js';
 import { SLOPE_LEGEND, formatDateTime, hm, waterL } from './trail.js';
 import { BTN_SECONDARY, CARD, DifficultyBadge, Section } from './ui.jsx';
-
-// Route colours: told apart with every kind of colour blindness, on light and dark backgrounds
-const COLOR = { a: '#2563eb', b: '#ea580c' };
-const LETTER = { a: 'A', b: 'B' };
-const SIDES = ['a', 'b'];
-
-function RouteBadge({ side, className = '' }) {
-  return (
-    <span className={`inline-flex shrink-0 items-center justify-center w-5 h-5 rounded-full text-xs font-bold ${className}`} style={{ background: COLOR[side], color: '#fff' }}>
-      {LETTER[side]}
-    </span>
-  );
-}
+import { COLOR, FitBoth, LETTER, RouteBadge, SIDES, segmentLines } from './compareParts.jsx';
+import BestOfBoth from './BestOfBoth.jsx';
 
 // ---------- Choosing the second trail ----------
 function ChooseSecond({ plans, busy, error, onFile, onPlan, onCancel }) {
@@ -236,27 +225,6 @@ const hikerIcon = (side, beside) => L.divIcon({
   html: `<div style="width:26px;height:26px;border-radius:9999px;background:${COLOR[side]};color:#fff;border:3px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;font:700 12px system-ui,sans-serif">${LETTER[side]}</div>`,
 });
 const HIKER_ICONS = Object.fromEntries(SIDES.map((side) => [side, { alone: hikerIcon(side, false), beside: hikerIcon(side, true) }]));
-
-function FitBoth({ bounds }) {
-  const map = useMap();
-  useEffect(() => { map.fitBounds(bounds, { padding: [24, 24], animate: false }); }, [map, bounds]);
-  useEffect(() => {
-    const observer = new ResizeObserver(() => map.invalidateSize());
-    observer.observe(map.getContainer());
-    return () => observer.disconnect();
-  }, [map]);
-  return null;
-}
-
-// One line for each recorded segment, so gaps stay open
-function segmentLines(points) {
-  const lines = [];
-  points.forEach((p, i) => {
-    if (i === 0 || p.segment !== points[i - 1].segment) lines.push([]);
-    lines[lines.length - 1].push([p.lat, p.lon]);
-  });
-  return lines;
-}
 
 const CompareMap = React.memo(function CompareMap({ routes, names, tiles, hikers, hover }) {
   const pointsA = routes.a.analysis.points;
@@ -549,7 +517,7 @@ function MapAndRace({ routes, names, tiles }) {
 
 // ---------- The tab ----------
 // routes: { a, b } as routeSummary needs them (b null until a second trail is chosen), with t for the race
-export default function CompareTab({ routes, names, tiles, plans, busy, error, reversed, onFile, onPlan, onReverse, onRemove, onOpenSecond }) {
+export default function CompareTab({ routes, names, tiles, plans, busy, error, reversed, rules, onFile, onPlan, onReverse, onRemove, onOpenSecond, onOpenMix }) {
   const [keys, setKeys] = useState([]);
   const [changing, setChanging] = useState(false);
   const { a, b } = routes;
@@ -584,6 +552,7 @@ export default function CompareTab({ routes, names, tiles, plans, busy, error, r
       <Section title="Map, Profile and Ghost Race" className={CARD}>
         {a.dayPlan.legs.length > 0 && b.dayPlan.legs.length > 0 ? <MapAndRace routes={routes} names={names} tiles={tiles} /> : <p>Set a start date and time first.</p>}
       </Section>
+      <Section title="Best of Both Route" className={CARD}><BestOfBoth routes={routes} sums={sums} names={names} tiles={tiles} keys={keys} rules={rules} onReverse={onReverse} onOpen={onOpenMix} /></Section>
       <Section title="Steepness" className={CARD}><Steepness sums={sums} names={names} /></Section>
       {(sums.a.days > 1 || sums.b.days > 1) && <Section title="Days Side by Side" className={CARD}><DayByDay routes={routes} /></Section>}
       <div className="text-sm text-slate-600">
