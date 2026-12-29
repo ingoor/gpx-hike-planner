@@ -220,7 +220,7 @@ export async function findDirect(g, req, ctx) {
 }
 
 // ---------- Waypoints in the order the person set them ----------
-// The route goes from one to the next by the most direct ways, whatever kind they are: whoever sets many waypoints
+// The route goes from one to the next by the shortest way, whatever kind it is, also where it was walked before: whoever sets many waypoints
 // traces a hike they know. Limits are only checked, they do not lead to detours.
 const DIRECT = { road: 1.2, big: 2 }; // hardly any preference: a path instead of a street next to it
 const SET_BESIDE_M = 25; // a waypoint may be meant for a way this much farther away than the nearest one
@@ -284,9 +284,10 @@ export async function findInOrder(g, req, ctx) {
   }
   if (!set) throw new PlanError('noRoute');
 
-  // The route through the chosen places. A way walked already is avoided, but not at the price of a long way round,
-  // and not where the person set waypoints along it
-  const through = (costs, factors) => {
+  // The route through the chosen places: always the shortest way to the next one, also where it was walked before.
+  // With factors, for "Show other routes": it keeps off its own way, but not at the price of a long way round, and
+  // not where the person set waypoints along it
+  const through = (costs, factors = []) => {
     const walked = createWalked(g);
     const parts = [];
     let onWalked = true; // whether the place the leg starts from had been passed before
@@ -296,7 +297,7 @@ export async function findInOrder(g, req, ctx) {
       if (!short) return null;
       let leg = short.filter((x) => x.from !== x.to);
       const passed = walked.has(b) || (loop && i === set.places.length - 1);
-      if (!(onWalked && passed)) {
+      if (factors.length && !(onWalked && passed)) {
         const l = piecesLength(g, leg);
         const longest = 50 + l * (1.3 + 1.2 * Math.max(0, Math.min(1, (l - 300) / 700)));
         for (const factor of factors) {
@@ -323,7 +324,7 @@ export async function findInOrder(g, req, ctx) {
   const list = [];
   // Keeping off the own way early on can cost more later, so it is tried more and less strictly
   const cost = (r) => r.length + 2 * r.repeat;
-  const add = async (costs) => {
+  const addClean = async (costs) => {
     let best = null;
     for (const factors of loop ? [[TWICE_FACTOR, 4], [8, 3], [3, 2], [2]] : [[3]]) {
       await ctx.tick();
@@ -332,8 +333,10 @@ export async function findInOrder(g, req, ctx) {
     }
     list.push(best);
   };
-  if (!ctx.seen?.length) await add(direct);
-  for (const road of roadFactors(req)) await add(costsOf(g, req, ctx, road));
+  const add = async (costs) => { await ctx.tick(); list.push(through(costs)); };
+  const more = Boolean(ctx.seen?.length);
+  if (more) await addClean(direct); else await add(direct);
+  for (const road of roadFactors(req)) await (more ? addClean : add)(costsOf(g, req, ctx, road));
   const all = unseen(g, list.filter(Boolean), ctx);
   const [main] = all;
   // Another one only if it has clearly less road, or more of the footpaths wanted, and is no long way round
@@ -653,7 +656,7 @@ export function changeRoute(g, req, edit, ctx) {
   const back = req.type === 'back';
   const half = back ? pieces.reduce((m, x) => m + pieceLength(g, x), 0) : 0;
   const at = back && edit.at > half ? 2 * half - edit.at : edit.at;
-  const changed = editRoute(g, pieces, edit.vias, { ...edit, at }, req.inOrder ? directCosts(g, ctx) : costsOf(g, req, ctx, road));
+  const changed = editRoute(g, pieces, edit.vias, { ...edit, at }, req.inOrder ? directCosts(g, ctx) : costsOf(g, req, ctx, road), req.inOrder ? 1 : 3);
   const r = changed && finish(g, back ? [...changed.pieces, ...reversePieces(changed.pieces)] : changed.pieces, ctx);
   if (!r) throw new PlanError('noEdit');
   return { ...r, half: changed.pieces, vias: changed.vias };

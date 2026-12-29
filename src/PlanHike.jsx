@@ -1,7 +1,7 @@
 // The Route step (#107, #110): plan a new hike, or preview and edit the one that was loaded. Choose a start on the
 // map, waypoints the route must touch, a loop, a route from A to B or out and back, and limits; compare up to three
 // routes, change one by dragging its line (#108), and go on with it to the details, or save it as GPX.
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { Circle, CircleMarker, LayersControl, MapContainer, Marker, Polyline, Popup, ScaleControl, Tooltip as MapTooltip, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import { BaseLayers } from './BaseLayers.jsx';
@@ -301,7 +301,7 @@ function RouteDetails({ route }) {
 // pace: { movingSpeed, packWeight, bodyWeight, breakPerKm, breakPer100m, packBreakRate } from Hike Plan Parameters
 // session: see firstDraft. current: the route Details and Results are about, currentName: its name.
 // recorded: the loaded file is a recorded hike. heightsFound: its heights were looked up. note: shown on top (a shared, read-only plan)
-export default function PlanHike({ session, current, currentName, recorded, heightsFound, note, pace, startDateTime, onStartDateTime, stopBeforeSunset, times, baseLayer, onBaseLayer, online, onShown, onOpen, onBack }) {
+export default function PlanHike({ session, current, currentName, recorded, heightsFound, note, pace, startDateTime, onStartDateTime, stopBeforeSunset, times, baseLayer, onBaseLayer, online, onShown, onOpen, onBack, ref }) {
   const { loaded } = session;
   const [first] = useState(() => firstDraft(session));
   const [form, setForm] = useState(first.form);
@@ -491,7 +491,6 @@ export default function PlanHike({ session, current, currentName, recorded, heig
   const route = result?.routes[chosen];
   const outdated = Boolean(result?.req) && JSON.stringify(result.req) !== JSON.stringify(req);
   const sameType = result?.type === type;
-  useEffect(() => { onShown(route ?? null); }, [route, onShown]);
   const roadsEverywhere = result?.type === 'loop' && Boolean(result.req) && !result.req.inOrder && !outdated && !(result.req.startWithin > 0) && result.routes.every((r) => r.overRoadM > 0);
   // Even the shortest loop through the waypoints is over the length or the time: say how long it is
   const tooFar = result?.shortest && ((result.req.limit.km && result.shortest.km > result.req.limit.km && `${result.shortest.km.toFixed(1)} km`)
@@ -504,11 +503,25 @@ export default function PlanHike({ session, current, currentName, recorded, heig
   const gpx = () => buildRouteGpx(routeName, route.points);
   const fileName = `${safeFileName(routeName)}.gpx`;
   const open = () => {
-    if (result.byTime) onStartDateTime(result.startAt);
+    if (result.byTime && !unchanged) onStartDateTime(result.startAt);
     // Saved with the plan, so it can be edited the same way when it is opened again
     const planner = { form, result: { ...result, before: null, routes: result.routes }, chosen, place: placeName, name: null };
     onOpen(new File([gpx()], fileName, { type: 'application/gpx+xml' }), { oneDay: result.byTime, route, name: routeName, planner });
   };
+
+  // On to Details, with the button here or the step at the top. Points or limits changed since the search are not in
+  // the route yet, so the person is asked first
+  const [asking, setAsking] = useState(false);
+  const goOn = () => { if (outdated) setAsking(true); else open(); };
+  const canGoOn = Boolean(route) && !editing && !progress;
+  useEffect(() => { onShown(route ?? null, canGoOn); }, [route, canGoOn, onShown]);
+  useImperativeHandle(ref, () => ({ goOn, outdated }));
+  useEffect(() => {
+    if (!asking) return undefined;
+    const onKey = (e) => { if (e.key === 'Escape') setAsking(false); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [asking]);
 
   // ---------- Start from scratch ----------
   const [cleared, setCleared] = useState(null); // what was there before, to bring it back
@@ -752,7 +765,7 @@ export default function PlanHike({ session, current, currentName, recorded, heig
                 </>
               )}
               <p className={HINT + ' col-span-2 !mt-0'}>
-                {inOrder ? 'The route follows your waypoints by the most direct ways. The length, ascent and time are only checked.'
+                {inOrder ? 'The route takes the shortest way from each waypoint to the next, even if that way is walked twice. The length, ascent and time are only checked.'
                   : type !== 'loop' ? `All three can be left empty.${type === 'back' ? ' They count for out and back together.' : ''}`
                   : maxKm ? 'The loop comes as close to the length or time as the paths and the ascent allow.'
                     : 'Without a length or time, the loop is planned around the waypoints, as short as they and the road limit allow.'}
@@ -854,7 +867,7 @@ export default function PlanHike({ session, current, currentName, recorded, heig
               <label className={LABEL + ' mt-4'} htmlFor="planName">Name</label>
               <input id="planName" className={INPUT} value={name ?? autoName} onChange={(e) => setName(e.target.value)} />
               <div className="mt-3 flex flex-wrap gap-2">
-                <button type="button" className={BTN_PRIMARY + ' flex-1'} onClick={open}>Continue to details</button>
+                <button type="button" className={BTN_PRIMARY + ' flex-1'} disabled={!canGoOn} onClick={goOn}>Continue to details</button>
                 <button type="button" className={BTN_SECONDARY} onClick={() => downloadText(gpx(), fileName)}>Save GPX</button>
               </div>
               {!(result.loaded && unchanged && !route.vias.length) && <p className={HINT + ' !mt-3'}>{result.loaded ? 'The changed parts are from' : 'From'} OpenStreetMap, not checked on the ground. A new fence, a locked gate or a closed firing zone may not be on the map: check locally before you go. Heights: Terrain Tiles (Mapzen, SRTM) or Open-Meteo.</p>}
@@ -863,6 +876,18 @@ export default function PlanHike({ session, current, currentName, recorded, heig
         </div>
       </div>
       <button type="button" className="mt-3 text-sm text-slate-600 underline" onClick={onBack}>← Back to the start</button>
+      {asking && (
+        <div className="fixed inset-0 z-[3000] bg-black/40 flex items-end sm:items-center justify-center" onClick={() => setAsking(false)}>
+          <div role="dialog" aria-modal="true" aria-labelledby="oldRouteTitle" className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl shadow-xl p-4 sm:p-6" onClick={(e) => e.stopPropagation()}>
+            <h2 id="oldRouteTitle" className="text-lg font-semibold mb-2">The changes have not been calculated yet</h2>
+            <p className="text-sm text-slate-600">The route on the map is from before you changed points or settings. Do you want to calculate it first, or continue to Details with the route as it is?</p>
+            <div className="mt-4 flex flex-wrap justify-end gap-2">
+              <button type="button" className={BTN_SECONDARY} onClick={() => { setAsking(false); open(); }}>Continue to details</button>
+              <button type="button" autoFocus className={BTN_PRIMARY} disabled={!ready} onClick={() => { setAsking(false); run(); }}>Calculate first</button>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

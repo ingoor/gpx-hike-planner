@@ -1062,6 +1062,9 @@ export default function TrailAnalyzer() {
   // route the Route step shows now. While they differ, Details and Results cannot be opened.
   const [current, setCurrent] = useState(null);
   const [shownRoute, setShownRoute] = useState(null);
+  const [canGoOn, setCanGoOn] = useState(false); // whether the Route step has a route that Details can take over
+  const onShown = useCallback((route, ok) => { setShownRoute(route); setCanGoOn(ok); }, []);
+  const plannerRef = useRef(null);
   useEffect(() => { window.scrollTo({ top: 0 }); }, [step]);
   const [tab, setTab] = useState('overview');
   const [showParams, setShowParams] = useState(false);
@@ -1816,7 +1819,7 @@ export default function TrailAnalyzer() {
   const activeTab = tabs.some(([id]) => id === tab) ? tab : 'overview';
   const routeReady = Boolean(analysis) && current?.id === session.id && shownRoute === current.route;
   const canOpen = (n) => ({
-    [STEP.start]: true, [STEP.route]: planning || Boolean(analysis), [STEP.details]: routeReady, [STEP.results]: routeReady && canCalculate,
+    [STEP.start]: true, [STEP.route]: planning || Boolean(analysis), [STEP.details]: step === STEP.route ? canGoOn : routeReady, [STEP.results]: routeReady && canCalculate,
   })[n];
   const [difficultyLevel, difficultyText] = s ? s.difficulty.split(' - ') : ['', ''];
 
@@ -4016,7 +4019,12 @@ export default function TrailAnalyzer() {
                   <button
                     type="button"
                     disabled={!reachable}
-                    onClick={() => setStep(n)}
+                    onClick={() => {
+                      // From Route, Details takes over the chosen route, just like the button there. Results asks as well
+                      // when there are changes that are not calculated yet
+                      if (step === STEP.route && (n === STEP.details || (n === STEP.results && plannerRef.current?.outdated))) plannerRef.current?.goOn();
+                      else setStep(n);
+                    }}
                     title={label}
                     aria-label={`Step ${n}: ${label}`}
                     aria-current={step === n ? 'step' : undefined}
@@ -4110,7 +4118,8 @@ export default function TrailAnalyzer() {
             baseLayer={baseLayer}
             onBaseLayer={(name) => changeFilter('baseLayer', name)}
             online={online}
-            onShown={setShownRoute}
+            ref={plannerRef}
+            onShown={onShown}
             onOpen={(file, { oneDay, route, name, planner }) => {
               // Nothing changed: keep the file and the details that were filled in
               if (analysis && current?.id === session.id && route === current.route) { if (!readOnly) setTrailName(name); setStep(STEP.details); return; }

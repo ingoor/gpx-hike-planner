@@ -818,7 +818,8 @@ const EDIT_REACH_M = 400; // at least this much of the route on each side of a d
 // vias: [{ m, lo, hi }] points added before, in walking order: metres along the route, and of the stretch each one changed.
 // at: metres along the route where it was taken hold of; or index: the via that is moved, or removed when `to` is null.
 // Returns { pieces, vias, via (index of the point just set) } or null when there is no way.
-export function editRoute(g, pieces, vias, { at, index = null, to }, costs) {
+// usedFactor: how much dearer ways the route has already are, 1 for the shortest way in any case.
+export function editRoute(g, pieces, vias, { at, index = null, to }, costs, usedFactor = 3) {
   const old = index === null ? null : vias[index];
   const others = vias.filter((v) => v !== old);
   const total = lengthOf(g, pieces);
@@ -847,12 +848,12 @@ export function editRoute(g, pieces, vias, { at, index = null, to }, costs) {
   avoid.add([...head, ...tail]);
   let one; let two;
   if (via) {
-    one = route(g, from, via, costs, avoid, 3);
+    one = route(g, from, via, costs, avoid, usedFactor);
     if (!one) return null;
     avoid.add(one);
-    two = route(g, via, until, costs, avoid, 3);
+    two = route(g, via, until, costs, avoid, usedFactor);
   } else {
-    one = route(g, from, until, costs, avoid, 3);
+    one = route(g, from, until, costs, avoid, usedFactor);
     two = [];
   }
   if (!one || !two) return null;
