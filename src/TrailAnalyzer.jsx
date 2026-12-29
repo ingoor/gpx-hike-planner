@@ -3727,6 +3727,7 @@ export default function TrailAnalyzer() {
   // On-trail panel (#55): position against the plan, and getting the app and the map ready for offline
   const fmtMin = (min) => (min >= 60 ? `${Math.floor(min / 60)} h ${min % 60} min` : `${min} min`);
   const fmtKm = (km) => (km < 1 ? `${Math.round(km * 1000)} m` : `${km.toFixed(1)} km`);
+  const shownPlan = loadedFile && savedPlans.find((p) => p.id === planId(loadedFile.name, loadedFile.size));
   const onTrailPanel = gps && (
     <Card title="On trail" className="mb-4 !border-blue-200">
       {gps.status === 'waiting' && <p className="text-sm text-slate-600">Finding your position…</p>}
@@ -3806,6 +3807,12 @@ export default function TrailAnalyzer() {
             {!installEvent && <span className="block text-slate-500">To add it to the home screen: Android Chrome menu ⋮ → Install app; iPhone Safari Share → Add to Home Screen.</span>}
           </li>
           <li><span className="font-medium">Plan:</span> saved on this device with its weather and water points (Saved or Recent in Start).</li>
+          {shownPlan && (
+            <li>
+              <span className="font-medium">Route changes:</span> to change the route without signal, the paths must be saved too. A saved map is only a picture of them.
+              <OfflineButton plan={shownPlan} offline={offline} online={online} onDrop={dropOffline} onUpdate={refreshData} className="mt-1" />
+            </li>
+          )}
           <li>
             <span className="font-medium">Map:</span> map areas you look at are kept.{' '}
             {tileDl?.status === 'busy' ? (
@@ -3826,7 +3833,6 @@ export default function TrailAnalyzer() {
     </Card>
   );
 
-  const shownPlan = loadedFile && savedPlans.find((p) => p.id === planId(loadedFile.name, loadedFile.size));
   const stepResults = s && timing && (
     <section>
       <div className="flex flex-wrap items-end justify-between gap-2 mb-3">
@@ -4340,6 +4346,7 @@ export default function TrailAnalyzer() {
           <PlanHike
             key={session.id}
             session={session}
+            prepared={Boolean(session.loaded && shownPlan && offline.areas[shownPlan.id]?.paths)}
             current={current?.id === session.id ? current.route : null}
             currentName={trailName}
             recorded={Boolean(session.loaded && current?.id === session.id && recorded)}

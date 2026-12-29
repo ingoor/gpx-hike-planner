@@ -100,6 +100,8 @@ export function useOfflinePlans({ readPoints, readItem, layer, canKeepMap, onPla
         wait: `The map servers are busy. Trying again in ${p.seconds} s… (part ${p.done + 1} of ${p.total})`,
         heights: `Saving heights… ${p.done} / ${p.total}`,
       }[p.stage]));
+      // From here on the route can be changed offline, also when the rest is stopped
+      await storeArea({ ...before, id, at: before?.at ?? Date.now(), done: Boolean(before?.done), paths: true, cells: paths.cells, heights: paths.heights, bytes: paths.bytes });
       say('Saving water points and weather…');
       const { changes, missing } = await loadOnlineData(plan, await readItem(plan), again, signal);
       signal.throwIfAborted();
@@ -113,7 +115,7 @@ export function useOfflinePlans({ readPoints, readItem, layer, canKeepMap, onPla
         const left = tiles.length - r.done + r.failed;
         if (left) missing.push(left === tiles.length ? 'the map' : `${left} of ${tiles.length} map tiles`);
       } else missing.push('the map');
-      await storeArea({ id, at: Date.now(), done: true, cells: paths.cells, heights: paths.heights, bytes: paths.bytes, layer: layer.name, missing });
+      await storeArea({ id, at: Date.now(), done: true, paths: true, cells: paths.cells, heights: paths.heights, bytes: paths.bytes, layer: layer.name, missing });
       setJob(null);
     } catch (e) {
       setJob(signal.aborted ? null : { id, error: {

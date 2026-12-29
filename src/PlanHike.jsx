@@ -53,7 +53,7 @@ const ERRORS = {
   noEdit: 'No path leads through that point. The route was not changed.',
   military: 'A chosen point is inside a mapped military area, and those are never used. Choose a point outside it.',
   load: ({ done, parts }) => `The free map servers are busy and did not answer, also after several tries. ${done > 0 ? `${done} of ${parts} map parts are loaded and kept: try again in a few minutes to go on from there.` : 'Try again in a few minutes.'}`,
-  offline: ({ done, parts }) => `${offlineText()} This place is outside the area saved on this device.${done > 0 ? ` ${done} of ${parts} map parts are loaded and kept.` : ''}`,
+  offline: ({ done, parts, prepared }) => `${offlineText()} ${prepared ? 'This place is outside the area saved with the plan.' : 'The paths here are not saved on this device; a saved map is only a picture of them. When you are connected, press “Make available offline” for this plan in Start.'}${done > 0 ? ` ${done} of ${parts} map parts are loaded and kept.` : ''}`,
   blip: 'The internet connection was lost for a moment. Try again.',
   waypoint: ({ n }) => `Waypoint ${n} cannot be reached from the start. A private area, a locked gate or a military area may be in the way. Move or remove it.`,
   crash: 'The search stopped, probably because this device ran out of memory. Try a shorter route, or use a computer.',
@@ -393,7 +393,7 @@ function RouteDetails({ route }) {
 // pace: { movingSpeed, packWeight, bodyWeight, breakPerKm, breakPer100m, packBreakRate } from Hike Plan Parameters
 // session: see firstDraft. current: the route Details and Results are about, currentName: its name.
 // recorded: the loaded file is a recorded hike. heightsFound: its heights were looked up. note: shown on top (a shared, read-only plan)
-export default function PlanHike({ session, current, currentName, recorded, heightsFound, note, pace, startDateTime, onStartDateTime, stopBeforeSunset, times, baseLayer, onBaseLayer, online, onShown, onOpen, onSave, onCompare, onBack, ref }) {
+export default function PlanHike({ session, prepared, current, currentName, recorded, heightsFound, note, pace, startDateTime, onStartDateTime, stopBeforeSunset, times, baseLayer, onBaseLayer, online, onShown, onOpen, onSave, onCompare, onBack, ref }) {
   const { loaded } = session;
   const [first] = useState(() => firstDraft(session));
   const [form, setForm] = useState(first.form);
@@ -566,7 +566,7 @@ export default function PlanHike({ session, current, currentName, recorded, heig
   const [edits, setEdits] = useState(0); // counts every try, so a point whose move failed goes back to its place
   const [editFailure, setEditFailure] = useState(null);
   // Gone when the connection is back
-  const editError = editFailure && !(editFailure.code === 'offline' && online) ? `${errorText(editFailure)}${['offline', 'blip'].includes(editFailure.code) ? ' The route was not changed.' : ''}` : '';
+  const editError = editFailure && !(editFailure.code === 'offline' && online) ? `${errorText({ ...editFailure, prepared })}${['offline', 'blip'].includes(editFailure.code) ? ' The route was not changed.' : ''}` : '';
   const putRoute = (r, i = chosen) => { setResult((old) => ({ ...old, routes: old.routes.map((x, k) => (k === i ? r : x)) })); setChosen(i); };
   const turn = (i) => {
     const old = result.routes[i];
@@ -801,7 +801,7 @@ export default function PlanHike({ session, current, currentName, recorded, heig
   );
   const errorBox = error && !(error.code === 'offline' && online) && (
     <p className="text-sm text-red-700">
-      {errorText(error)}
+      {errorText({ ...error, prepared })}
       {error.code === 'load' && error.detail && <span className="block text-xs text-slate-500 mt-1 break-words">{error.detail}</span>}
     </p>
   );
@@ -829,7 +829,7 @@ export default function PlanHike({ session, current, currentName, recorded, heig
             <input type="search" className={INPUT} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Find a place" aria-label="Find a place" />
             <button type="submit" className={BTN_SECONDARY + ' !py-2 shrink-0'} disabled={!online || places === 'busy'}>Search</button>
           </form>
-          {!online && <p className={`mb-2 text-sm text-amber-800 ${maximized ? 'hidden' : ''}`}>{offlineText()} Finding places and routes needs the internet.{route && ' A route can be changed inside the area of a plan you made available offline.'}</p>}
+          {!online && <p className={`mb-2 text-sm text-amber-800 ${maximized ? 'hidden' : ''}`}>{offlineText()} Finding places and routes needs the internet.{route && (prepared ? ' The route can be changed up to 4 km from the trail.' : ' The route can only be changed where its paths are saved: “Make available offline” in Start does that.')}</p>}
           {places === 'busy' && <p className={HINT + ' mb-2'}>Searching…</p>}
           {places === 'error' && <p className="text-sm text-red-700 mb-2">The place search did not answer. Try again, or tap the map.</p>}
           {Array.isArray(places) && (places.length === 0 ? <p className="text-sm text-slate-600 mb-2">No place with this name found.</p> : (
