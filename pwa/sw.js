@@ -5,7 +5,7 @@ const APP_CACHE = `app-${VERSION}`;
 const TILE_CACHE = 'tiles-v1';
 const TILE_MAX = 20000;
 const BASE = new URL('./', self.location).pathname;
-const TILE_HOSTS = /(^|\.)tile\.openstreetmap\.org$|(^|\.)tile\.opentopomap\.org$/;
+const TILE_HOSTS = /(^|\.)tile\.openstreetmap\.org$|(^|\.)tile\.opentopomap\.org$|^tile\.waymarkedtrails\.org$/;
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(APP_CACHE).then((c) => c.addAll(['./', ...ASSETS])).then(() => self.skipWaiting()));
