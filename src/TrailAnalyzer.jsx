@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef, useEffectEvent } from 'react';
 import { fitMap, forgetFit, graphIsSet } from './mapFit.js';
-import { CONFIDENCE, CONFIDENCE_LABEL, ISRAEL_WATER_TYPES, loadIsraelWater, trailInIsrael } from './israelWater.js';
+import { CONFIDENCE, CONFIDENCE_LABEL } from './places.js';
 import { MapContainer, TileLayer, LayersControl, LayerGroup, Polyline, ScaleControl, CircleMarker, Circle, Marker, Pane, Tooltip as MapTooltip, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
@@ -42,7 +42,6 @@ import { HeightHandle, Panel, Tile, useBoxSize } from './OneScreen.jsx';
 import { findHeights, hasHeights, putHeights } from './trailHeights.js';
 import { trackRoute } from './trackEdit.js';
 import { fetchResupply, RESUPPLY_LIST_VERSION, RESUPPLY_GROUPS, RESUPPLY_COLOR, RESUPPLY_MAX_M, PLACE_MAX_M } from './resupply.js';
-import { ISRAEL_RESUPPLY_TYPES, loadIsraelResupply } from './israelResupply.js';
 import { setSectionOpen, loadFilters, saveFilter } from './viewState.js';
 import { buildPlanGpx, downloadText } from './gpxExport.js';
 import { DEFAULT_SET, loadParamSets, storeParamSets, setNames } from './paramSets.js';
@@ -147,10 +146,7 @@ const waterKind = (wp) => (wp.confidence && wp.drinkable !== false ? wp.confiden
 const waterQuality = (wp) => (wp.confidence ? `Water ${wp.confidence}: ${wp.note}`
   : wp.drinkable === true ? 'Drinking water' : wp.drinkable === false ? 'Not drinking water' : 'Drinkable: unknown');
 const SURE_WATER = (wp) => wp.drinkable !== false && wp.confidence !== 'possible'; // to rely on when a day has nothing else
-const ISRAEL_ONLINE_LIMIT_MS = 20000; // in Israel the online water and resupply searches get this long before the fixed dataset is used
-// Resupply points of the fixed Israel dataset (#97) are coloured by confidence, in shades of the shop colour
-const RESUPPLY_CONFIDENCE_COLOR = { confirmed: '#c2410c', likely: '#fb923c', possible: '#fcd34d' };
-// Opening hours of a resupply point, with the Saturday note of the fixed Israel dataset (#97)
+// Opening hours of a resupply point, with a note on Saturday in Israel (#97)
 const resupplyHours = (r) => [r.hours, r.saturday && `Saturday: ${r.saturday}`].filter(Boolean).join(' · ');
 // Hiking days alternate between these two colours on the profile and the map (#30)
 const FADED = 0.3; // opacity on the map of what lies outside the chosen day
@@ -1056,19 +1052,14 @@ export default function TrailAnalyzer() {
   const [resupplyTry, setResupplyTry] = useState(0);
   const [resupplyCache, setResupplyCache] = useState(null);
   const [rsHiddenGroups, setRsHiddenGroups] = useState(() => loadFilters().rsHiddenGroups ?? []);
-  // Types and confidence levels hidden, for the fixed Israel resupply dataset (#97)
-  const [rsHiddenTypes, setRsHiddenTypes] = useState(() => loadFilters().rsHiddenTypes ?? []);
   const [rsHiddenConfidence, setRsHiddenConfidence] = useState(() => loadFilters().rsHiddenConfidence ?? []);
   // Water points as loaded from OpenStreetMap, kept with the saved plan (#59): { fetchedAt, points } | null
   const [waterCache, setWaterCache] = useState(null);
-  // The offline Israel lists can also be chosen while the online search works (#97); saved with the plan
-  const [waterOffline, setWaterOffline] = useState(false);
-  const [resupplyOffline, setResupplyOffline] = useState(false);
   // Countries the trail passes through (#49): { status: 'idle' | 'loading' | 'ok' | 'error', list: [{ code, name }] }
   const [countries, setCountries] = useState({ status: 'idle', list: [] });
   // Water point filters (#25): types shown and maximum distance off the trail
   const [wpHiddenTypes, setWpHiddenTypes] = useState(() => loadFilters().wpHiddenTypes ?? []);
-  // Confidence levels hidden, for the fixed Israel dataset (#93)
+  // Confidence levels hidden (#93)
   const [wpHiddenConfidence, setWpHiddenConfidence] = useState(() => loadFilters().wpHiddenConfidence ?? []);
   // The other lines of the legend hidden: 'true', 'null', 'false' (drinkable, unknown, not drinking water)
   const [wpHiddenQuality, setWpHiddenQuality] = useState(() => loadFilters().wpHiddenQuality ?? []);
@@ -1079,7 +1070,7 @@ export default function TrailAnalyzer() {
   const [hiddenOverlays, setHiddenOverlays] = useState(() => (loadFilters().hiddenOverlays ?? []).map((n) => OVERLAY_RENAMES[n] ?? n));
   // The filters belong to the person, not to the plan (#85): changing one saves it in this browser, and every
   // plan opens with them. Only a shared read-only plan shows the filters it was shared with.
-  const FILTER_SETTERS = { wpHiddenTypes: setWpHiddenTypes, wpHiddenConfidence: setWpHiddenConfidence, wpHiddenQuality: setWpHiddenQuality, wpMaxM: setWpMaxM, rsHiddenGroups: setRsHiddenGroups, rsHiddenTypes: setRsHiddenTypes, rsHiddenConfidence: setRsHiddenConfidence, hideSprings: setHideSprings, baseLayer: setBaseLayer, hiddenOverlays: setHiddenOverlays };
+  const FILTER_SETTERS = { wpHiddenTypes: setWpHiddenTypes, wpHiddenConfidence: setWpHiddenConfidence, wpHiddenQuality: setWpHiddenQuality, wpMaxM: setWpMaxM, rsHiddenGroups: setRsHiddenGroups, rsHiddenConfidence: setRsHiddenConfidence, hideSprings: setHideSprings, baseLayer: setBaseLayer, hiddenOverlays: setHiddenOverlays };
   const changeFilter = (key, value) => { FILTER_SETTERS[key](value); saveFilter(key, value); };
   const openFilters = (st, shared) => {
     const mine = shared ? {} : loadFilters();
@@ -1088,7 +1079,6 @@ export default function TrailAnalyzer() {
     setWpHiddenQuality(mine.wpHiddenQuality ?? st.wpHiddenQuality ?? []);
     setWpMaxM(mine.wpMaxM ?? st.wpMaxM ?? WATER_POINT_FILTER_DEFAULT_M);
     setRsHiddenGroups(mine.rsHiddenGroups ?? st.rsHiddenGroups ?? []);
-    setRsHiddenTypes(mine.rsHiddenTypes ?? st.rsHiddenTypes ?? []);
     setRsHiddenConfidence(mine.rsHiddenConfidence ?? st.rsHiddenConfidence ?? []);
     setHideSprings(mine.hideSprings ?? st.hideSprings ?? true);
   };
@@ -1324,11 +1314,10 @@ export default function TrailAnalyzer() {
       }
       setFoundHeights(heights);
       setReversed(Boolean(restore?.settings?.reversed));
-      setWaterOffline(Boolean(restore?.settings?.waterOffline));
-      setResupplyOffline(Boolean(restore?.settings?.resupplyOffline));
       // Weather and other online data saved with the plan (#63), so it opens without internet
       onlineDelay.current = 0;
       waterAlong.current = result ? waterLine(result.points) : null;
+      resupplyAlong.current = waterAlong.current;
       netCacheRef.current = restore?.net ? { ...restore.net } : { weather: {}, countries: {} };
       setPlanRestored(Boolean(restore));
       setRefreshKey(0);
@@ -1422,12 +1411,13 @@ export default function TrailAnalyzer() {
   const usedStart = useRef(null); // the search whose start time was taken over already
   const onlineDelay = useRef(0); // how long to wait before water and resupply are asked for: a route may change again
   const waterAlong = useRef(null); // the line the water points in waterCache were loaded along
+  const resupplyAlong = useRef(null); // the same for the resupply points
   const takeRoute = async ({ file, startAt, route, name, planner }) => {
     const turn = ++takeTurn.current;
     if (current && analysis) {
       keptRoutes.current.set(current.route, {
-        fileAnalysis, loadedFile, fileName, trailName, readOnly, foundHeights, reversed, waterCache, resupplyCache, waterOffline, resupplyOffline,
-        planRestored, startKm, dayEndsState, planner: current.planner, net: netCacheRef.current, waterAlong: waterAlong.current,
+        fileAnalysis, loadedFile, fileName, trailName, readOnly, foundHeights, reversed, waterCache, resupplyCache,
+        planRestored, startKm, dayEndsState, planner: current.planner, net: netCacheRef.current, waterAlong: waterAlong.current, resupplyAlong: resupplyAlong.current,
       });
     }
     if (startAt && planner.result.req !== usedStart.current) {
@@ -1439,9 +1429,9 @@ export default function TrailAnalyzer() {
     const show = (k) => {
       setError(''); setHover(null); setLocating(null); setReverseDraft(null);
       setLoadedFile(k.loadedFile); setFileName(k.fileName); setTrailName(k.trailName); setReadOnly(k.readOnly); setFoundHeights(k.foundHeights);
-      setReversed(k.reversed); setWaterCache(k.waterCache); setResupplyCache(k.resupplyCache); setWaterOffline(k.waterOffline); setResupplyOffline(k.resupplyOffline);
+      setReversed(k.reversed); setWaterCache(k.waterCache); setResupplyCache(k.resupplyCache);
       setPlanRestored(k.planRestored); setStartKm(k.startKm); if (k.dayEndsState) setDayEndsState(k.dayEndsState);
-      netCacheRef.current = k.net; waterAlong.current = k.waterAlong;
+      netCacheRef.current = k.net; waterAlong.current = k.waterAlong; resupplyAlong.current = k.resupplyAlong;
       if (!k.waterCache) setWaterPoints({ status: 'loading', points: [] });
       if (!k.resupplyCache) setResupply({ status: 'loading', points: [] });
       setAnalysis(k.fileAnalysis);
@@ -1457,13 +1447,14 @@ export default function TrailAnalyzer() {
       if (readOnly) openFilters({}, false);
       plannedRoutes.current.add(route);
       const sameHike = current?.id === session.id;
-      // Without a connection the data of the route it was made from goes on; with one, water points loaded along a route close to it do
+      // Without a connection the data of the route it was made from goes on; with one, points loaded along a route close to it do
       const nearby = sameHike && waterCache && (!isOnline() || waterCovers(waterAlong.current, result.points));
+      const closeShops = sameHike && resupplyCache && (!isOnline() || waterCovers(resupplyAlong.current, result.points));
       onlineDelay.current = 2500;
       show({
         fileAnalysis: result, loadedFile: file, fileName: file.name, trailName: name, readOnly: false, foundHeights: heights, reversed: false,
-        waterCache: nearby ? waterCache : null, resupplyCache: sameHike && !isOnline() ? resupplyCache : null, waterOffline: sameHike && waterOffline, resupplyOffline: sameHike && resupplyOffline,
-        planRestored: false, startKm: 0, dayEndsState: null, net: sameHike ? netCacheRef.current : { weather: {}, countries: {} }, waterAlong: nearby ? waterAlong.current : waterLine(result.points),
+        waterCache: nearby ? waterCache : null, resupplyCache: closeShops ? resupplyCache : null,
+        planRestored: false, startKm: 0, dayEndsState: null, net: sameHike ? netCacheRef.current : { weather: {}, countries: {} }, waterAlong: nearby ? waterAlong.current : waterLine(result.points), resupplyAlong: closeShops ? resupplyAlong.current : waterLine(result.points),
       });
     } catch {
       if (turn === takeTurn.current) setError('The results of this route could not be worked out.');
@@ -1475,8 +1466,8 @@ export default function TrailAnalyzer() {
     trailName, startDateTime, planMode, maxDayHours, maxDayKm, movingSpeed, breakPerKm, breakPer100m,
     packWeight, packBreakRate, bodyWeightText, lphOverride,
     groupSize: 1, // water is always for one person; still written, so that plans count as unchanged and other versions can read them
-    hideSprings, morningStart, stopBeforeSunset, overnightLitres, ascentMl, wpHiddenTypes, wpHiddenConfidence, wpHiddenQuality, wpMaxM, reversed, rsHiddenGroups, rsHiddenTypes, rsHiddenConfidence,
-    waterOffline, resupplyOffline, startKm, paramSet: activeSet, calibration,
+    hideSprings, morningStart, stopBeforeSunset, overnightLitres, ascentMl, wpHiddenTypes, wpHiddenConfidence, wpHiddenQuality, wpMaxM, reversed, rsHiddenGroups, rsHiddenConfidence,
+    startKm, paramSet: activeSet, calibration,
     ...(packSlowdown && { packSlowdown }),
   };
   const applySettings = (st = {}, ends = [], result = null) => {
@@ -1910,34 +1901,23 @@ export default function TrailAnalyzer() {
   const isTypeShown = (type) => (type === SPRING ? !hideSprings : !wpHiddenTypes.includes(type));
   const waterShown = (points) => points.filter((wp) => wp.offTrailM <= wpMaxM && isTypeShown(wp.type) && !wpHiddenConfidence.includes(waterKind(wp)) && !wpHiddenQuality.includes(waterKind(wp)));
   const shownWaterPoints = waterShown(waterPoints.points);
-  const fixedWater = waterPoints.status === 'ok' && waterPoints.fixedDate; // the fixed Israel dataset is shown (#93)
   const countOfType = (label) => waterPoints.points.filter((wp) => wp.type === label).length;
   // Only the types near this trail are listed
-  const waterTypeLabels = [...new Set([...WATER_TYPES, ...ISRAEL_WATER_TYPES])].filter((t) => countOfType(t) > 0);
+  const waterTypeLabels = WATER_TYPES.filter((t) => countOfType(t) > 0);
   // Points come with a confidence, except in lists saved with older plans, which say whether the water is drinkable
   const gradedWater = waterPoints.points.length === 0 || waterPoints.points.some((wp) => wp.confidence);
   const gradedResupply = resupply.points.some((r) => r.confidence);
   // Resupply points shown (#57): same shape as water points (type = kind), with their group colour
-  // The fixed Israel dataset (#97) is filtered by its own types instead of by group
-  const fixedResupply = resupply.status === 'ok' && resupply.fixedDate;
-  const resupplyShown = (points, fixed) => points.filter((r) => (fixed
-    ? !rsHiddenTypes.includes(r.kind) : !rsHiddenGroups.includes(r.group))
-    && !(r.confidence && rsHiddenConfidence.includes(r.confidence))
+  const resupplyShown = (points) => points.filter((r) => !rsHiddenGroups.includes(r.group) && !(r.confidence && rsHiddenConfidence.includes(r.confidence))
     && r.offTrailM <= (r.group === 'Village / town' ? PLACE_MAX_M : RESUPPLY_MAX_M));
-  const shownResupply = resupplyShown(resupply.points, fixedResupply)
-    .map((r) => ({ ...r, id: `r:${r.id}`, type: r.kind, color: fixedResupply ? RESUPPLY_CONFIDENCE_COLOR[r.confidence] : RESUPPLY_COLOR[r.group] }));
-  const countOfKind = (label) => resupply.points.filter((r) => r.kind === label).length;
-  // Only the types of the fixed dataset found near this trail are listed
-  const resupplyTypeLabels = ISRAEL_RESUPPLY_TYPES.filter((t) => countOfKind(t) > 0);
+  const shownResupply = resupplyShown(resupply.points).map((r) => ({ ...r, id: `r:${r.id}`, type: r.kind, color: RESUPPLY_COLOR[r.group] }));
   // The lines of the legend for water and resupply points, each with its checkbox: the legend and the Water panel share them
   const switchIn = (filter, hidden, key) => ({ shown: !hidden.includes(key), show: (on) => changeFilter(filter, on ? hidden.filter((x) => x !== key) : [...new Set([...hidden, key])]) });
   const confidenceKind = ([key, label]) => ({ key, label, shape: 'h-3 w-3 rounded-full', color: CONFIDENCE_COLOR[key], ...switchIn('wpHiddenConfidence', wpHiddenConfidence, key) });
   const drinkableKind = ([key, label, short]) => ({ key, label, short, shape: 'h-3 w-3 rounded-full', color: WATER_POINT_COLOR[key], ...switchIn('wpHiddenQuality', wpHiddenQuality, key) });
   const waterKinds = gradedWater ? [...CONFIDENCE.map(confidenceKind), drinkableKind(['false', 'Not drinking water'])]
     : [['true', 'Drinking water', 'Yes'], ['null', 'Drinkable: unknown', 'Unknown'], ['false', 'Not drinking water', 'No']].map(drinkableKind);
-  const resupplyKinds = fixedResupply
-    ? CONFIDENCE.map(([key, label]) => ({ key, label, shape: 'mx-0.5 h-2.5 w-2.5 rotate-45', color: RESUPPLY_CONFIDENCE_COLOR[key], ...switchIn('rsHiddenConfidence', rsHiddenConfidence, key) }))
-    : RESUPPLY_GROUPS.map(([key, color]) => ({ key, label: key, shape: 'mx-0.5 h-2.5 w-2.5 rotate-45', color, ...switchIn('rsHiddenGroups', rsHiddenGroups, key) }));
+  const resupplyKinds = RESUPPLY_GROUPS.map(([key, color]) => ({ key, label: key, shape: 'mx-0.5 h-2.5 w-2.5 rotate-45', color, ...switchIn('rsHiddenGroups', rsHiddenGroups, key) }));
   const profWater = isHidden('water') ? [] : shownWaterPoints;
   const profResupply = isHidden('resupply') ? [] : shownResupply;
   const profSections = [...keySections.climbs, ...keySections.descents].filter((x) => !isHidden(x.kind));
@@ -1953,13 +1933,12 @@ export default function TrailAnalyzer() {
   // Water points on each hiking day (#46): by the km where they meet the trail
   const waterPointsOnDay = (d, i) => shownWaterPoints.filter((wp) => wp.atKm >= d.fromKm && (i === weatherDays.length - 1 ? wp.atKm <= d.toKm + 1e-9 : wp.atKm < d.toKm));
 
-  const israelTrail = useMemo(() => Boolean(fileAnalysis && trailInIsrael(fileAnalysis.points)), [fileAnalysis]);
 
-  // The lists that failed, or came from the offline list instead, are loaded once the connection is back
-  const failedList = (list) => list.status === 'error' || Boolean(list.fixedDate && !list.chosen);
-  const waterRetry = useRetryKey(failedList(waterPoints));
-  const resupplyRetry = useRetryKey(failedList(resupply));
-  const countriesRetry = useRetryKey(countries.status === 'error');
+  // The lists that failed are loaded once the connection is back, or after a while when the servers were busy
+  const failedList = (list) => list.status === 'error' || Boolean(list.refreshFailed);
+  const waterRetry = useRetryKey(failedList(waterPoints), fileAnalysis);
+  const resupplyRetry = useRetryKey(failedList(resupply), fileAnalysis);
+  const countriesRetry = useRetryKey(countries.status === 'error', fileAnalysis);
 
   // Water points are loaded once per trail, or taken from the saved plan (#59)
   useEffect(() => {
@@ -1967,62 +1946,38 @@ export default function TrailAnalyzer() {
     const controller = new AbortController();
     const timer = setTimeout(() => {
       const show = (cache, extra = {}) => setWaterPoints({ status: 'ok', points: waterPointsAlongTrail(cache.points, analysis.points), cachedAt: cache.restored ? cache.fetchedAt : null, ...extra });
-      if (waterOffline && israelTrail) {
-        setWaterPoints({ status: 'loading', points: [] });
-        loadIsraelWater(map.bounds).then((fixed) => { if (!controller.signal.aborted) show(fixed, { fixedDate: fixed.date, chosen: true }); })
-          .catch(() => { if (!controller.signal.aborted) setWaterPoints({ status: 'error', points: [] }); });
-        return;
-      }
       if (waterCache && (waterCache.gen ?? 0) >= refreshKey) { show(waterCache); return; }
       // A list of the older, shorter search stays until the new one is there
       if (waterCache?.gen < 0) show(waterCache); else setWaterPoints({ status: 'loading', points: [] });
-      // In Israel a fixed dataset stands in when the online search fails or takes too long (#93)
-      const israel = !waterCache && trailInIsrael(analysis.points);
-      fetchWaterPoints(analysis.points, israel ? AbortSignal.any([controller.signal, AbortSignal.timeout(ISRAEL_ONLINE_LIMIT_MS)]) : controller.signal)
+      fetchWaterPoints(analysis.points, controller.signal)
         .then((wps) => { waterAlong.current = waterLine(analysis.points); setWaterCache({ fetchedAt: Date.now(), version: WATER_LIST_VERSION, points: wps, gen: refreshKey }); })
-        .catch(async () => {
+        .catch(() => {
           if (controller.signal.aborted) return;
-          if (waterCache) { show({ ...waterCache, restored: true }, { refreshFailed: true }); return; }
-          // Not kept with the plan, so the online search is tried again the next time it opens
-          const fixed = israel ? await loadIsraelWater(map.bounds).catch(() => null) : null;
-          if (controller.signal.aborted) return;
-          if (fixed) show(fixed, { fixedDate: fixed.date });
+          if (waterCache) show({ ...waterCache, restored: true }, { refreshFailed: true });
           else setWaterPoints({ status: 'error', points: [] });
         });
     }, waterCache ? 0 : onlineDelay.current);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [map, analysis, waterPointsTry, waterRetry, waterCache, refreshKey, waterOffline, israelTrail]);
+  }, [map, analysis, waterPointsTry, waterRetry, waterCache, refreshKey]);
 
   // Resupply points (#57): loaded once per trail along the trail line, or taken from the saved plan
   useEffect(() => {
     if (!fileAnalysis) return undefined;
     const controller = new AbortController();
     const timer = setTimeout(() => {
-      const show = (cache, extra = {}) => setResupply({ status: 'ok', points: waterPointsAlongTrail(cache.points, analysis.points, extra.fixedDate ? RESUPPLY_MAX_M : PLACE_MAX_M), cachedAt: cache.restored ? cache.fetchedAt : null, ...extra });
-      if (resupplyOffline && israelTrail) {
-        setResupply({ status: 'loading', points: [] });
-        loadIsraelResupply(fileAnalysis.points).then((fixed) => { if (!controller.signal.aborted) show(fixed, { fixedDate: fixed.date, chosen: true }); })
-          .catch(() => { if (!controller.signal.aborted) setResupply({ status: 'error', points: [] }); });
-        return;
-      }
+      const show = (cache, extra = {}) => setResupply({ status: 'ok', points: waterPointsAlongTrail(cache.points, analysis.points, PLACE_MAX_M), cachedAt: cache.restored ? cache.fetchedAt : null, ...extra });
       if (resupplyCache && (resupplyCache.gen ?? 0) >= refreshKey) { show(resupplyCache); return; }
       if (resupplyCache?.gen < 0) show(resupplyCache); else setResupply({ status: 'loading', points: [] });
-      // In Israel a fixed dataset stands in when the online search fails or takes too long (#97)
-      const israel = !resupplyCache && trailInIsrael(fileAnalysis.points);
-      fetchResupply(fileAnalysis.points, israel ? AbortSignal.any([controller.signal, AbortSignal.timeout(ISRAEL_ONLINE_LIMIT_MS)]) : controller.signal)
-        .then((pts) => setResupplyCache({ fetchedAt: Date.now(), version: RESUPPLY_LIST_VERSION, points: pts, gen: refreshKey }))
-        .catch(async () => {
+      fetchResupply(fileAnalysis.points, controller.signal)
+        .then((pts) => { resupplyAlong.current = waterLine(fileAnalysis.points); setResupplyCache({ fetchedAt: Date.now(), version: RESUPPLY_LIST_VERSION, points: pts, gen: refreshKey }); })
+        .catch(() => {
           if (controller.signal.aborted) return;
-          if (resupplyCache) { show({ ...resupplyCache, restored: true }, { refreshFailed: true }); return; }
-          // Not kept with the plan, so the online search is tried again the next time it opens
-          const fixed = israel ? await loadIsraelResupply(fileAnalysis.points).catch(() => null) : null;
-          if (controller.signal.aborted) return;
-          if (fixed) show(fixed, { fixedDate: fixed.date });
+          if (resupplyCache) show({ ...resupplyCache, restored: true }, { refreshFailed: true });
           else setResupply({ status: 'error', points: [] });
         });
     }, resupplyCache ? 0 : onlineDelay.current);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [fileAnalysis, analysis, resupplyTry, resupplyRetry, resupplyCache, refreshKey, resupplyOffline, israelTrail]);
+  }, [fileAnalysis, analysis, resupplyTry, resupplyRetry, resupplyCache, refreshKey]);
 
   // Countries along the trail (#49), in walking order
   useEffect(() => {
@@ -2166,7 +2121,7 @@ export default function TrailAnalyzer() {
         const days = planDays(read, planTiming(read, { ...pace, startDateTime: start }), { ...dayRules, planMode: mode }).legs.length;
         plan = {
           id: planId(file.name, file.size), fileName: file.name, trailName: name, savedAt: Date.now(), distanceKm: read.stats.totalDistance, days: Math.max(1, days),
-          settings: { ...planSettings, trailName: name, startDateTime: start, planMode: mode, reversed: false, startKm: 0, waterOffline: false, resupplyOffline: false },
+          settings: { ...planSettings, trailName: name, startDateTime: start, planMode: mode, reversed: false, startKm: 0 },
           dayEnds: [], file, water: null, resupply: null, net: null, planner, heights: null, readOnly: false,
         };
       } catch { return false; }
@@ -2602,7 +2557,7 @@ export default function TrailAnalyzer() {
   const heatDays = useMemo(() => planHeat({ dayWeather, t: timeProfile?.t, keySections, legs: weatherDays, daylight, stopBeforeSunset }),
     [dayWeather, timeProfile, keySections, weatherDays, daylight, stopBeforeSunset]);
   // ---------- Compare: the open trail (A) and the second one (B), planned with the same settings; or two or three routes found ----------
-  const secondRules = { pace, dayRules, refreshKey, waterOffline, resupplyOffline, limitMs: ISRAEL_ONLINE_LIMIT_MS };
+  const secondRules = { pace, dayRules, refreshKey };
   const [foundA, foundB, foundC] = ['a', 'b', 'c'].map((side) => (found && found[side] !== null ? found.list[found[side]] : null));
   const firstRoute = useSecondRoute(foundA, secondRules);
   const secondRoute = useSecondRoute(foundB ?? second, secondRules);
@@ -2613,8 +2568,8 @@ export default function TrailAnalyzer() {
     recorded: recordedMinutes(r.analysis.stats),
     heat: planHeat({ dayWeather: r.dayWeather, t: r.t, keySections: r.keySections, legs: r.dayPlan.legs, daylight: r.daylight, stopBeforeSunset: own ? own.dayRules.stopBeforeSunset : stopBeforeSunset }),
     ...planWater(r.analysis, r.timing, r.dayPlan.legs, r.dayWeather, own?.waterRules ?? { lphOverride, overnightLitres, ascentMl }),
-    waterPoints: { status: r.waterPoints.status, points: waterShown(r.waterPoints.points), source: r.waterPoints.fixedDate ? 'israel' : 'osm' },
-    resupply: { status: r.resupply.status, points: resupplyShown(r.resupply.points, r.resupply.fixedDate), source: r.resupply.fixedDate ? 'israel' : 'osm' },
+    waterPoints: { status: r.waterPoints.status, points: waterShown(r.waterPoints.points), source: 'osm' },
+    resupply: { status: r.resupply.status, points: resupplyShown(r.resupply.points), source: 'osm' },
   });
   const nameFound = (x) => `${x.label}${x.reversed ? ' (other direction)' : ''}`;
   const foundRoadKm = (x) => x.roadKm ?? roadKmOf(x.route);
@@ -3839,7 +3794,6 @@ export default function TrailAnalyzer() {
             checked={!rsHiddenConfidence.includes(key)}
             onChange={(e) => changeFilter('rsHiddenConfidence', e.target.checked ? rsHiddenConfidence.filter((c) => c !== key) : [...rsHiddenConfidence, key])}
           />
-          {fixedResupply && <span className="inline-block w-2.5 h-2.5 rotate-45" style={{ background: RESUPPLY_CONFIDENCE_COLOR[key] }} />}
           {label} ({resupply.points.filter((r) => r.confidence === key).length})
         </label>
       ))}
@@ -3855,21 +3809,8 @@ export default function TrailAnalyzer() {
               {waterPoints.status === 'loading' && <p>Loading water points…</p>}
               {waterPoints.status === 'error' && (
                 <p>
-                  {online ? 'Water points could not be loaded: all OpenStreetMap servers are busy.' : `${offlineText()} Water points are loaded when you are connected again.`}{' '}
+                  {online ? 'Water points could not be loaded: all OpenStreetMap servers are busy. The app tries again by itself.' : `${offlineText()} Water points are loaded when you are connected again.`}{' '}
                   {online && <button type="button" className="text-sky-700 underline" onClick={() => { setWaterCache(null); setWaterPointsTry((n) => n + 1); }}>Try again</button>}
-                </p>
-              )}
-              {israelTrail && !fixedWater && waterPoints.status !== 'loading' && (
-                <p className="mb-2 text-sm">
-                  <button type="button" className="text-sky-700 underline" onClick={() => setWaterOffline(true)}>Use the offline Israel list instead</button>
-                </p>
-              )}
-              {fixedWater && (
-                <p className="mb-3 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 px-3 py-2 text-sm">
-                  {waterPoints.chosen ? 'These points come from the offline Israel list' : online ? 'The online water search did not answer, so these points come from the offline Israel list' : `${offlineText()} These points come from the offline Israel list`} of {new Date(`${fixedWater}T12:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}. Springs are not in it.{' '}
-                  {waterPoints.chosen
-                    ? <button type="button" className="underline font-medium disabled:opacity-40" disabled={!online} onClick={() => setWaterOffline(false)}>Use the online search{!online && ' (needs internet)'}</button>
-                    : online && <button type="button" className="underline font-medium" onClick={() => { setWaterCache(null); setWaterPointsTry((n) => n + 1); }}>Try online again</button>}
                 </p>
               )}
               {waterPoints.status === 'ok' && waterPoints.points.length > 0 && (
@@ -3958,7 +3899,7 @@ export default function TrailAnalyzer() {
               )}
               <Note>
                 {gradedWater
-                  ? `Places with water up to ${WATER_POINT_MAX_M / 1000} km off the trail, from OpenStreetMap${fixedWater ? ' (© OpenStreetMap contributors, ODbL)' : ', searched online for this route'}. Confirmed: a mapped drinking water point or tap. Likely: a place that usually has a tap. Possible: a tap is not certain${fixedWater ? '' : ', or a spring that may be dry'}. Hover a confidence for details.`
+                  ? `Places with water up to ${WATER_POINT_MAX_M / 1000} km off the trail, from OpenStreetMap, searched online for this route. Confirmed: a mapped drinking water point or tap. Likely: a place that usually has a tap. Possible: a tap is not certain, or a spring that may be dry. Hover a confidence for details.`
                   : `Springs, taps and drinking water up to ${WATER_POINT_MAX_M / 1000} km off the trail, from OpenStreetMap.`}{' '}
                 The filters also apply to the map and the graph. Click a row to show the point on the map and the elevation graph; click again to clear. Check locally that they flow.
               </Note>
@@ -3967,41 +3908,11 @@ export default function TrailAnalyzer() {
         {resupply.status === 'loading' && <p>Loading shops, cafés and villages…</p>}
         {resupply.status === 'error' && (
           <p>
-            {online ? 'Resupply points could not be loaded: all OpenStreetMap servers are busy.' : `${offlineText()} Resupply points are loaded when you are connected again.`}{' '}
+            {online ? 'Resupply points could not be loaded: all OpenStreetMap servers are busy. The app tries again by itself.' : `${offlineText()} Resupply points are loaded when you are connected again.`}{' '}
             {online && <button type="button" className="text-sky-700 underline" onClick={() => { setResupplyCache(null); setResupplyTry((n) => n + 1); }}>Try again</button>}
           </p>
         )}
-        {israelTrail && !fixedResupply && resupply.status !== 'loading' && (
-          <p className="mb-2 text-sm">
-            <button type="button" className="text-sky-700 underline" onClick={() => setResupplyOffline(true)}>Use the offline Israel list instead</button>
-          </p>
-        )}
-        {fixedResupply && (
-          <p className="mb-3 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 px-3 py-2 text-sm">
-            {resupply.chosen ? 'These points come from the offline Israel list' : online ? 'The online resupply search did not answer, so these points come from the offline Israel list' : `${offlineText()} These points come from the offline Israel list`} of {new Date(`${fixedResupply}T12:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}. Cafés, restaurants and villages are not in it.{' '}
-            {resupply.chosen
-              ? <button type="button" className="underline font-medium disabled:opacity-40" disabled={!online} onClick={() => setResupplyOffline(false)}>Use the online search{!online && ' (needs internet)'}</button>
-              : online && <button type="button" className="underline font-medium" onClick={() => { setResupplyCache(null); setResupplyTry((n) => n + 1); }}>Try online again</button>}
-          </p>
-        )}
-        {fixedResupply && resupply.points.length > 0 && (
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 mb-3 text-sm">
-            {resupplyTypeLabels.map((label) => (
-              <label key={label} className="flex items-center gap-1">
-                <input
-                  type="checkbox"
-                  disabled={readOnly}
-                  checked={!rsHiddenTypes.includes(label)}
-                  onChange={(e) => changeFilter('rsHiddenTypes', e.target.checked ? rsHiddenTypes.filter((x) => x !== label) : [...rsHiddenTypes, label])}
-                />
-                {label} ({countOfKind(label)})
-              </label>
-            ))}
-            {confidenceOfResupply}
-            <span className="text-gray-600">{shownResupply.length} shown</span>
-          </div>
-        )}
-        {resupply.status === 'ok' && !fixedResupply && resupply.points.length > 0 && (
+        {resupply.status === 'ok' && resupply.points.length > 0 && (
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2 mb-3 text-sm">
             {RESUPPLY_GROUPS.map(([g, c]) => (
               <label key={g} className="flex items-center gap-1">
@@ -4064,9 +3975,7 @@ export default function TrailAnalyzer() {
           </div>
         )}
         <Note>
-          {fixedResupply
-            ? `Shops and fuel stations up to ${RESUPPLY_MAX_M / 1000} km off the trail, derived from OpenStreetMap (© OpenStreetMap contributors, ODbL). Confirmed: a mapped food shop. Likely: usually sells food or drinks (bakeries, kiosks, fuel stations). Possible: food not certain. Hover a confidence for details.`
-            : `Shops, cafés, restaurants and fuel stations up to ${RESUPPLY_MAX_M / 1000} km off the trail, and villages and towns up to ${PLACE_MAX_M / 1000} km, from OpenStreetMap, searched online for this route.${gradedResupply ? ' Confirmed: a mapped food shop. Likely: usually sells food or drinks. Possible: food not certain. Hover a confidence for details.' : ''}`}{' '}
+          {`Shops, cafés, restaurants and fuel stations up to ${RESUPPLY_MAX_M / 1000} km off the trail, and villages and towns up to ${PLACE_MAX_M / 1000} km, from OpenStreetMap, searched online for this route.${gradedResupply ? ' Confirmed: a mapped food shop. Likely: usually sells food or drinks. Possible: food not certain. Hover a confidence for details.' : ''}`}{' '}
           Opening hours are as mapped; check them before relying on a shop. Click a row to show it on the map and the elevation graph.
         </Note>
       </Section>
@@ -4078,6 +3987,7 @@ export default function TrailAnalyzer() {
   // ---------- Plan report for print / PDF (#34) ----------
   const reportSections = [...keySections.climbs, ...keySections.descents].sort((a, b) => a.fromKm - b.fromKm);
   const reportWeather = dayWeather.status === 'ok' ? dayWeather.days : [];
+  const listDate = (cache) => `OpenStreetMap${cache ? `, ${new Date(cache.fetchedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}` : ''}`;
   const planModeText = planMode === 'km' ? `By max ${dayKm} km per day`
     : planMode === 'hours' ? `By max ${dayHours} hiking hours per day`
       : `From morning to evening (next days start at ${morningStart === 'sunrise' ? 'sunrise' : morningStart}, stop ${stopBeforeSunset} min before sunset)`;
@@ -4331,7 +4241,6 @@ export default function TrailAnalyzer() {
             </table>
           )}
           {shownResupply.length > 30 && <p className="text-slate-500">… and {shownResupply.length - 30} more</p>}
-          {(fixedWater || fixedResupply) && <p className="text-[10px] text-slate-500 mt-1">{[fixedWater && 'Water points', fixedResupply && 'Resupply points'].filter(Boolean).join(' and ')} from the offline Israel list, derived from OpenStreetMap (© OpenStreetMap contributors, ODbL).</p>}
         </section>
 
         {reportSections.length > 0 && (
@@ -4382,8 +4291,8 @@ export default function TrailAnalyzer() {
               <tr><td>Pack break min per moving hour per kg</td><td>{packBreakRate}</td><td>Extra water per 100 m ascent</td><td>{ascentMl} ml</td></tr>
               <tr><td>Pack weight</td><td>{packWeight} kg</td><td>Water per hour per person</td><td>{litresPerHour.toFixed(2)} L/h{ratesDiffer && ' on average, by the temperature of each day'}</td></tr>
               <tr><td>Hide springs</td><td>{hideSprings ? 'Yes' : 'No'}</td><td>Overnight water per person</td><td>{overnightLitres} L per night</td></tr>
-              <tr><td>Direction</td><td>{reversed ? 'Reversed (end to start)' : 'As in the file'}</td><td>Water points from</td><td>{fixedWater ? 'Offline Israel list' : 'OpenStreetMap (online)'}</td></tr>
-              <tr><td>Plan starts at</td><td>{Number(startKm) > 0 ? `${Number(startKm).toFixed(1)} km along the trail` : 'The beginning of the trail'}</td><td>Resupply from</td><td>{fixedResupply ? 'Offline Israel list' : 'OpenStreetMap (online)'}</td></tr>
+              <tr><td>Direction</td><td>{reversed ? 'Reversed (end to start)' : 'As in the file'}</td><td>Water points from</td><td>{listDate(waterCache)}</td></tr>
+              <tr><td>Plan starts at</td><td>{Number(startKm) > 0 ? `${Number(startKm).toFixed(1)} km along the trail` : 'The beginning of the trail'}</td><td>Resupply from</td><td>{listDate(resupplyCache)}</td></tr>
             </tbody>
           </table>
         </section>

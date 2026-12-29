@@ -1,6 +1,6 @@
 // Water and weather helpers for the Hike Planner (no React, so they can be tested on their own)
 
-import { CATEGORIES as ISRAEL, inIsrael } from './israelWater.js';
+import { inIsrael } from './israel.js';
 import { askOverpass } from './overpass.js';
 import { aroundTrail, isPrivate, metresApart, nameIn, placeOf, samplePoints, withoutDoubles } from './places.js';
 
@@ -65,23 +65,33 @@ export function weatherSource(start, today = new Date()) {
 }
 
 // ---------- Water points (OpenStreetMap via the Overpass API) ----------
-// The same kinds of places as in the offline Israel list (israelWater.js), and springs: asked for along each route, so
-// they are up to date and work in every country.
+// Taps, springs, and other places that usually or possibly have a tap, asked for along each route.
 
 export const WATER_SEARCH_M = 3000; // searched this far from the trail; shown up to 2 km, so a small change needs no new search
 const LINE_M = 1000; // so far off, a rough line of the trail will do
 export const WATER_LIST_VERSION = 2; // lists saved with a plan without it only have springs, taps and drinking water
 
 const TAP_NOTE = 'Mapped tap; not stated whether it is drinking water';
-// Kind -> [label, confidence, note], as in the offline list; the last ones differ outside Israel
+// Kind -> [label, confidence, note]; some differ outside Israel
 const KINDS = {
-  ...ISRAEL,
   drinking_water: ['Drinking water', 'confirmed', 'Mapped drinking water'],
   water_point: ['Water point', 'confirmed', 'Mapped place to fill water; not stated whether it is drinking water'],
   water_tap: ['Water tap', 'confirmed', TAP_NOTE],
   spring: ['Spring', 'possible', 'May be dry; treat the water before drinking'],
   spring_drinkable: ['Spring', 'likely', 'Mapped as drinkable; may be dry'],
   toilets_inside: ['Public toilets', 'likely', 'Toilets of a café, shop or other place; for customers'],
+  toilets: ['Public toilets', 'likely', 'Toilets usually have a tap'],
+  synagogue: ['Synagogue', 'likely', 'Outdoor hand-washing sink'],
+  mosque: ['Mosque', 'likely', 'Outdoor ablution tap'],
+  fuel: ['Fuel station', 'likely', 'Shop and toilets'],
+  shower: ['Beach or park shower', 'likely', 'Beach or park shower'],
+  rest_area: ['Rest area', 'likely', 'Motorway services'],
+  rail_station: ['Railway station', 'likely', 'Station fountains'],
+  fire_station: ['Fire station', 'likely', 'Staffed around the clock'],
+  hospital: ['Hospital', 'likely', 'Fountains in public areas'],
+  cemetery: ['Cemetery', 'possible', 'Washing tap near the gate; the point is the middle of the cemetery'],
+  place_of_worship: ['Other place of worship', 'possible', 'Tap not certain'],
+  clinic: ['Clinic', 'possible', 'Public tap not guaranteed'],
 };
 const ABROAD = {
   synagogue: ['Synagogue', 'possible', 'Tap not certain'],
@@ -89,7 +99,7 @@ const ABROAD = {
   rest_area: ['Rest area', 'likely', 'Motorway services'],
   fire_station: ['Fire station', 'possible', 'Often staffed by volunteers, so not always open'],
 };
-export const WATER_TYPES = [...new Set(['drinking_water', 'water_point', 'water_tap', 'spring', ...Object.keys(ISRAEL)].map((k) => KINDS[k][0]))];
+export const WATER_TYPES = [...new Set(Object.values(KINDS).map(([label]) => label))];
 
 // The kind of water place of OpenStreetMap tags, the surest one first; null for anything else
 export function waterKindOf(t) {

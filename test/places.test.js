@@ -71,3 +71,22 @@ test('the searches follow the trail, and a new one is needed only when the route
   assert.ok(!waterCovers(line, trail(32.72, 35, 20)));
   assert.ok(!waterCovers(null, t));
 });
+
+test('the next server is asked when one fails or is slow, and the first good answer counts', async (t) => {
+  const { askOverpass } = await import('../src/overpass.js');
+  const real = globalThis.fetch;
+  t.after(() => { globalThis.fetch = real; });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const asked = [];
+  const ok = (n) => new Response(JSON.stringify({ elements: [n] }));
+  const answers = { a: () => new Promise(() => {}), b: () => ok(2), c: () => new Response('busy', { status: 504 }), d: () => new Response(JSON.stringify({ elements: [1], remark: 'runtime error: timed out' })) };
+  globalThis.fetch = async (url) => { asked.push(url); return answers[url](); };
+  const slow = askOverpass('q', (x) => x, 'Test', undefined, ['a', 'b', 'c']);
+  assert.deepEqual(asked, ['a']);
+  t.mock.timers.tick(10000);
+  assert.deepEqual(await slow, [2]);
+  assert.deepEqual(asked, ['a', 'b']);
+  assert.deepEqual(await askOverpass('q', (x) => x, 'Test', undefined, ['c', 'd', 'b']), [2]); // a cut short answer is no answer
+  await assert.rejects(askOverpass('q', (x) => x, 'Test', undefined, ['c', 'd']), /Test service error: .*504.*timed out/);
+  await assert.rejects(askOverpass('q', (x) => x, 'Test', AbortSignal.abort(), ['b']), { name: 'AbortError' });
+});

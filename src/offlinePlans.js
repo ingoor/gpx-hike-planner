@@ -10,7 +10,6 @@ import { loadPlanWeather, netKey, planRoute, pruneCache } from './routePlan.js';
 import { fetchWaterPoints, WATER_LIST_VERSION } from './water.js';
 import { fetchResupply, RESUPPLY_LIST_VERSION } from './resupply.js';
 import { fetchCountries } from './countries.js';
-import { trailInIsrael } from './israelWater.js';
 
 const MAX_TILES = 1500;
 
@@ -43,12 +42,11 @@ async function loadOnlineData(plan, item, again, signal, onWait) {
     try { await load(); } catch (e) { if (signal.aborted) throw e; missing.push(name); }
   };
   const { analysis } = item;
-  const inIsrael = trailInIsrael(analysis.points); // the app has lists of its own for Israel
   if (again || !item.water || item.water.version !== WATER_LIST_VERSION) {
-    await part(inIsrael || (item.water && !again) ? null : 'water points', async () => { changes.water = { fetchedAt: Date.now(), version: WATER_LIST_VERSION, points: await fetchWaterPoints(analysis.points, signal) }; });
+    await part(item.water && !again ? null : 'water points', async () => { changes.water = { fetchedAt: Date.now(), version: WATER_LIST_VERSION, points: await fetchWaterPoints(analysis.points, signal) }; });
   }
   if (again || !item.resupply || item.resupply.version !== RESUPPLY_LIST_VERSION) {
-    await part(inIsrael || (item.resupply && !again) ? null : 'resupply points', async () => { changes.resupply = { fetchedAt: Date.now(), version: RESUPPLY_LIST_VERSION, points: await fetchResupply(analysis.points, signal) }; });
+    await part(item.resupply && !again ? null : 'resupply points', async () => { changes.resupply = { fetchedAt: Date.now(), version: RESUPPLY_LIST_VERSION, points: await fetchResupply(analysis.points, signal) }; });
   }
   const net = { current: { weather: again ? {} : { ...plan.net?.weather }, countries: { ...plan.net?.countries } } };
   const { legs } = planRoute(analysis, { pace: item.rules.pace, dayRules: item.rules.dayRules, dayEnds: item.dayEnds }).dayPlan;

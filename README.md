@@ -21,6 +21,4 @@ If you are developing a production application, we recommend using TypeScript wi
 
 ## Data
 
-`src/israelWaterData.json`: places with water in Israel, derived from OpenStreetMap on 17 December 2026. © OpenStreetMap contributors, available under the [Open Database License](https://opendatacommons.org/licenses/odbl/). Used when the online water search fails.
-
-`src/israelResupplyData.json`: shops and fuel stations in Israel, derived from OpenStreetMap on 21 December 2026. © OpenStreetMap contributors, available under the [Open Database License](https://opendatacommons.org/licenses/odbl/). Used when the online resupply search fails.
+Water and resupply points, paths and place names come from OpenStreetMap, asked for along each route. © OpenStreetMap contributors, available under the [Open Database License](https://opendatacommons.org/licenses/odbl/).

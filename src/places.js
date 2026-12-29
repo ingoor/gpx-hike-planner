@@ -1,6 +1,10 @@
 // What the online searches for water (water.js) and resupply points (resupply.js) share. No React, so it can be tested
 // on its own.
 
+// How sure it is that a place has water or food
+export const CONFIDENCE = [['confirmed', 'Confirmed'], ['likely', 'Likely'], ['possible', 'Possible']];
+export const CONFIDENCE_LABEL = Object.fromEntries(CONFIDENCE);
+
 const SAMPLE_M = 250; // the trail is sampled about this often for a query, unless it asks for something else
 const MAX_SAMPLES = 400;
 const SAME_PLACE_M = 30; // two points this close are taken for one place, such as a building and the tap at its wall

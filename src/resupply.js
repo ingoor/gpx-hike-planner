@@ -1,12 +1,12 @@
 // Resupply points along the trail (#57): shops, cafés and restaurants, fuel stations (they usually sell
 // food and drinks) and villages, from OpenStreetMap through Overpass.
-import { CATEGORIES as ISRAEL } from './israelResupply.js';
-import { inIsrael } from './israelWater.js';
+import { inIsrael } from './israel.js';
 import { askOverpass } from './overpass.js';
 import { aroundTrail, isPrivate, nameIn, placeOf, saturdayOf, withoutDoubles } from './places.js';
 
 export const RESUPPLY_MAX_M = 1000; // shops, cafés and fuel stations at most this far from the trail
 export const PLACE_MAX_M = 1500; // villages and towns at most this far (their centre point)
+
 // [group, colour, [[key, value, kind label], ...]]
 export const RESUPPLY_GROUPS = [
   ['Shop', '#ea580c', [
@@ -22,7 +22,9 @@ export const RESUPPLY_GROUPS = [
 ];
 export const RESUPPLY_COLOR = Object.fromEntries(RESUPPLY_GROUPS.map(([g, c]) => [g, c]));
 
-export const RESUPPLY_LIST_VERSION = 2; // lists saved with a plan without it have no confidence
+const LINE_M = 500; // how roughly the search follows the trail
+const MARGIN_M = 1000; // searched this much further than shown, so a small change of the route needs no new search
+export const RESUPPLY_LIST_VERSION = 3; // older lists saved with a plan have no confidence or cover less around the trail
 
 export function resupplyQuery(points) {
   // One filter per OSM key (the trail line is long, so it is repeated as few times as possible)
@@ -32,11 +34,11 @@ export function resupplyQuery(points) {
     if (!byKey.has(key)) byKey.set(key, { k, values: [], place: group === 'Village / town' });
     byKey.get(key).values.push(v);
   }));
-  const parts = [...byKey.values()].map(({ k, values, place }) => `${place ? 'node' : 'nwr'}["${k}"~"^(${values.join('|')})$"]${aroundTrail(points, place ? PLACE_MAX_M : RESUPPLY_MAX_M)};`).join('');
+  const parts = [...byKey.values()].map(({ k, values, place }) => `${place ? 'node' : 'nwr'}["${k}"~"^(${values.join('|')})$"]${aroundTrail(points, (place ? PLACE_MAX_M : RESUPPLY_MAX_M) + MARGIN_M, LINE_M)};`).join('');
   return `[out:json][timeout:25];(${parts});out center tags;`;
 }
 
-// Kind -> [confidence, note]. In Israel the notes of the offline list say more (Saturday, chains)
+// Kind -> [confidence, note]. In Israel some notes say more (Saturday, chains)
 const SURE = {
   Supermarket: ['confirmed', 'Full food resupply'], 'Convenience store': ['confirmed', 'Basic food and drinks'], 'General store': ['confirmed', 'Some food and drinks'],
   Greengrocer: ['confirmed', 'Fruit and vegetables'], Deli: ['confirmed', 'Ready food'], 'Village grocery': ['confirmed', 'Small village store; limited range'],
@@ -46,12 +48,17 @@ const SURE = {
   Village: ['possible', 'The middle of the village; a shop is not certain'], Town: ['likely', 'The middle of the town; shops nearby'], City: ['likely', 'The middle of the city; shops nearby'],
 };
 const IN_ISRAEL = {
-  Supermarket: 'supermarket', 'Convenience store': 'convenience', 'Village grocery': 'grocery', Bakery: 'bakery', Kiosk: 'kiosk', 'Farm shop': 'farm', 'Fuel station': 'fuel_shop',
+  Supermarket: 'Full food resupply; most close Friday afternoon to Saturday night',
+  'Convenience store': 'Basic food and drinks; some open late or 24/7',
+  'Village grocery': 'Small village store; limited range, daytime hours',
+  Bakery: 'Bread and pastries; early morning opening, closed Saturday',
+  'Fuel station': 'Most Israeli stations have a shop (Yellow, Alonit, Menta); highway ones often 24/7',
 };
 function sureness(kind, tags, israel) {
-  const chain = israel && (kind === 'Supermarket' || kind === 'Convenience store') && /am\s*[:.]?\s*pm/i.test(`${tags.brand ?? ''} ${tags['name:en'] ?? ''} ${tags.name ?? ''}`);
-  const key = israel && IN_ISRAEL[kind];
-  return key ? ISRAEL[chain ? `${key}_ampm` : key].slice(2) : SURE[kind];
+  const [confidence, note] = SURE[kind];
+  if (!israel) return [confidence, note];
+  const always = /^(Supermarket|Convenience store)$/.test(kind) && /am\s*[:.]?\s*pm/i.test(`${tags.brand ?? ''} ${tags['name:en'] ?? ''} ${tags.name ?? ''}`);
+  return [confidence, always ? 'AM:PM chain, usually 24/7 including Saturday' : IN_ISRAEL[kind] ?? note];
 }
 
 const RANK = { confirmed: 0, likely: 1, possible: 2 };

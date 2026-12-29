@@ -33,7 +33,6 @@ export async function planItem(plan, { defaults, bodyWeightOf, fresh, roadKm }) 
         breakPerKm: st.breakPerKm, breakPer100m: st.breakPer100m, startDateTime: st.startDateTime,
       },
       dayRules: { planMode: MODE_LABEL[st.planMode] ? st.planMode : 'hours', maxDayHours: st.maxDayHours, maxDayKm: st.maxDayKm, stopBeforeSunset: st.stopBeforeSunset, morningStart: st.morningStart },
-      waterOffline: Boolean(st.waterOffline), resupplyOffline: Boolean(st.resupplyOffline),
       waterRules: { lphOverride: st.lphOverride, overnightLitres: st.overnightLitres, ascentMl: st.ascentMl },
     },
   };
