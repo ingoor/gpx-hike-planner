@@ -390,7 +390,7 @@ function RouteDetails({ route }) {
   );
 }
 
-// pace: { movingSpeed, packWeight, bodyWeight, breakPerKm, breakPer100m, packBreakRate } from Hike Plan Parameters
+// pace: { movingSpeed, packWeight, bodyWeight, packSlowdown, breakPerKm, breakPer100m, packBreakRate } from Hike Plan Parameters
 // session: see firstDraft. current: the route Details and Results are about, currentName: its name.
 // recorded: the loaded file is a recorded hike. heightsFound: its heights were looked up. note: shown on top (a shared, read-only plan)
 export default function PlanHike({ session, prepared, current, currentName, recorded, heightsFound, note, pace, startDateTime, onStartDateTime, stopBeforeSunset, times, baseLayer, onBaseLayer, online, onShown, onOpen, onSave, onCompare, onBack, ref }) {

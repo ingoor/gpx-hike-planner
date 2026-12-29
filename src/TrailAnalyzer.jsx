@@ -52,7 +52,7 @@ import {
 } from './timing.js';
 import {
   BODY_WEIGHT_DEFAULT_KG, BODY_WEIGHT_MIN, BODY_WEIGHT_MAX, PACK_WEIGHT_MAX, PACK_WEIGHT_DEFAULT_KG,
-  PACK_BREAK_MIN_PER_KG_HOUR_DEFAULT, PACK_BREAK_INPUT_MAX,
+  PACK_BREAK_MIN_PER_KG_HOUR_DEFAULT, PACK_BREAK_INPUT_MAX, sharedSlowdown,
 } from './pack.js';
 import {
   sunTimes, STOP_BEFORE_SUNSET_MIN_DEFAULT, MORNING_START_DEFAULT,
@@ -965,6 +965,10 @@ export default function TrailAnalyzer() {
   // Body weight is kept as typed, so typing e.g. 88.8 is not clamped after its first digit
   const [bodyWeightText, setBodyWeightText] = useState(String(BODY_WEIGHT_DEFAULT_KG));
   const bodyWeight = bodyWeightOf(bodyWeightText);
+  // A shared plan has the slowdown by the pack in place of the sender's body weight. It is used until a weight is typed
+  const [givenSlowdown, setGivenSlowdown] = useState(null);
+  const packSlowdown = bodyWeightText === '' ? givenSlowdown : null;
+  const slowdownUsed = packSlowdown?.pack === packWeight && packSlowdown.speed === movingSpeed;
   const [startDateTime, setStartDateTime] = useState(() => toDateTimeLocalValue(nextQuarter(new Date())));
   // The trail point under the mouse, in either the graph or the map: { index, source: 'chart' | 'map' }
   const [hover, setHover] = useState(null);
@@ -1408,13 +1412,14 @@ export default function TrailAnalyzer() {
     packWeight, packBreakRate, bodyWeightText, lphOverride, groupSize, hideSprings, morningStart,
     stopBeforeSunset, overnightLitres, ascentMl, wpHiddenTypes, wpHiddenConfidence, wpMaxM, reversed, rsHiddenGroups, rsHiddenTypes, rsHiddenConfidence,
     waterOffline, resupplyOffline, startKm, paramSet: activeSet, calibration,
+    ...(packSlowdown && { packSlowdown }),
   };
   const applySettings = (st = {}, ends = [], result = null) => {
     const set = (v, fn) => { if (v !== undefined) fn(v); };
     set(st.trailName, setTrailName); set(st.startDateTime, setStartDateTime); set(st.planMode && (['km', 'hours', 'daylight'].includes(st.planMode) ? st.planMode : 'hours'), setPlanMode);
     set(st.maxDayHours, setMaxDayHours); set(st.maxDayKm, setMaxDayKm); set(st.movingSpeed, setMovingSpeed);
     set(st.breakPerKm, setBreakPerKm); set(st.breakPer100m, setBreakPer100m); set(st.packWeight, setPackWeight);
-    set(st.packBreakRate, setPackBreakRate); set(st.bodyWeightText, setBodyWeightText); set(st.lphOverride, setLphOverride);
+    set(st.packBreakRate, setPackBreakRate); set(st.bodyWeightText, setBodyWeightText); setGivenSlowdown(st.packSlowdown ?? null); set(st.lphOverride, setLphOverride);
     set(st.groupSize, setGroupSize); set(st.morningStart, setMorningStart);
     set(st.stopBeforeSunset, setStopBeforeSunset); set(st.overnightLitres, setOvernightLitres); set(st.ascentMl, setAscentMl);
     set(st.paramSet, setActiveSet); setCalibration(st.calibration ?? null);
@@ -1635,8 +1640,8 @@ export default function TrailAnalyzer() {
   const coarsePointer = typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches;
 
   // Everything that depends on speed, breaks or start time is derived, so it updates on any trail.
-  const pace = useMemo(() => ({ movingSpeed, packWeight, bodyWeight, packBreakRate, breakPerKm, breakPer100m, startDateTime }),
-    [movingSpeed, packWeight, bodyWeight, packBreakRate, breakPerKm, breakPer100m, startDateTime]);
+  const pace = useMemo(() => ({ movingSpeed, packWeight, bodyWeight, packSlowdown, packBreakRate, breakPerKm, breakPer100m, startDateTime }),
+    [movingSpeed, packWeight, bodyWeight, packSlowdown, packBreakRate, breakPerKm, breakPer100m, startDateTime]);
   const timing = useMemo(() => (analysis ? planTiming(analysis, pace) : null), [analysis, pace]);
   const recorded = recordedMinutes(s);
 
@@ -2552,7 +2557,7 @@ export default function TrailAnalyzer() {
           <ParamGroup title="Weight">
             <NumberField id="packWeight" label="Pack weight (kg)" hint={`Default ${PACK_WEIGHT_DEFAULT_KG}. Slows moving speed, most on steep climbs and descents`} min={0} max={PACK_WEIGHT_MAX} step={0.5}
               value={packWeight} onChange={(v) => setPackWeight(clampNumber(v, 0, PACK_WEIGHT_MAX))} />
-            <NumberField id="bodyWeight" label="Body weight (kg)" hint={`Default ${BODY_WEIGHT_DEFAULT_KG} (Garmin Index S2), ${BODY_WEIGHT_MIN} to ${BODY_WEIGHT_MAX}`} min={BODY_WEIGHT_MIN} max={BODY_WEIGHT_MAX} step={0.1}
+            <NumberField id="bodyWeight" label="Body weight (kg)" hint={packSlowdown ? `Not shared by the sender. ${slowdownUsed ? "The times use the sender's slowdown by the pack until you enter your own weight." : `Enter your own weight. Until then ${BODY_WEIGHT_DEFAULT_KG} kg is used, because the pack or the speed was changed.`}` : `Default ${BODY_WEIGHT_DEFAULT_KG} (Garmin Index S2), ${BODY_WEIGHT_MIN} to ${BODY_WEIGHT_MAX}`} min={BODY_WEIGHT_MIN} max={BODY_WEIGHT_MAX} step={0.1}
               value={bodyWeightText} onChange={setBodyWeightText} />
           </ParamGroup>
 
@@ -3705,8 +3710,9 @@ export default function TrailAnalyzer() {
   );
   // Share the plan (#58): a GPX file with the settings inside, or a link
   // The shared settings say which browser shared them and from which saved plan (#77)
+  // The body weight stays here: the plan carries the slowdown that results from it
   const sharePlan = () => ({
-    settings: { ...planSettings, sharedBy: browserId(), sharedFrom: loadedFile ? planId(loadedFile.name, loadedFile.size) : null },
+    settings: { ...planSettings, bodyWeightText: '', packSlowdown: sharedSlowdown(movingSpeed, packWeight, bodyWeight, packSlowdown), sharedBy: browserId(), sharedFrom: loadedFile ? planId(loadedFile.name, loadedFile.size) : null },
     dayEnds,
   });
   const shareFileText = () => buildPlanFile({ name: trailName, points: fileAnalysis.points, plan: { ...sharePlan(), water: waterCache, resupply: resupplyCache } });
@@ -3751,7 +3757,7 @@ export default function TrailAnalyzer() {
           <button type="button" className="text-2xl leading-none px-2 text-slate-500" aria-label="Close" onClick={() => setShare(null)}>×</button>
         </div>
         <div className="px-4 sm:px-6 py-4 space-y-5 text-sm">
-          <p className="text-slate-600">The trail and every setting (start, days, pace, pack, water) open the same way on another device. Others can look at the plan, or make their own copy of it to change. Your plan stays as it is.</p>
+          <p className="text-slate-600">The trail and every setting (start, days, pace, pack, water) open the same way on another device, except your body weight: only the slowdown by the pack is shared. Others can look at the plan, or make their own copy of it to change. Your plan stays as it is.</p>
           <div>
             <h3 className="font-semibold mb-1">Link</h3>
             {share.status === 'asking' && (
@@ -4274,7 +4280,7 @@ export default function TrailAnalyzer() {
               <tr><td>Break minutes per 100 m ascent</td><td>{breakPer100m}</td><td>Max hours / km per day</td><td>{dayHours} h / {dayKm} km</td></tr>
               <tr><td>Pack break min per moving hour per kg</td><td>{packBreakRate}</td><td>Number of people</td><td>{groupSize}</td></tr>
               <tr><td>Pack weight</td><td>{packWeight} kg</td><td>Water per hour per person</td><td>{litresPerHour.toFixed(2)} L/h{ratesDiffer && ' on average, by the temperature of each day'}</td></tr>
-              <tr><td>Body weight</td><td>{bodyWeight} kg</td><td>Extra water per 100 m ascent</td><td>{ascentMl} ml</td></tr>
+              <tr><td>Body weight</td><td>{slowdownUsed ? 'Not shared' : `${bodyWeight} kg`}</td><td>Extra water per 100 m ascent</td><td>{ascentMl} ml</td></tr>
               <tr><td>Hide springs</td><td>{hideSprings ? 'Yes' : 'No'}</td><td>Overnight water per person</td><td>{overnightLitres} L per night</td></tr>
               <tr><td>Direction</td><td>{reversed ? 'Reversed (end to start)' : 'As in the file'}</td><td>Plan starts at</td><td>km {Number(startKm).toFixed(1)}</td></tr>
               <tr><td>Water points from</td><td>{fixedWater ? 'Offline Israel list' : 'OpenStreetMap (online)'}</td><td>Resupply from</td><td>{fixedResupply ? 'Offline Israel list' : 'OpenStreetMap (online)'}</td></tr>
@@ -4436,7 +4442,7 @@ export default function TrailAnalyzer() {
                 <span className="mt-2 block">{ownCopyButton}</span>
               </p>
             )}
-            pace={{ movingSpeed, packWeight, bodyWeight, breakPerKm, breakPer100m, packBreakRate }}
+            pace={{ movingSpeed, packWeight, bodyWeight, packSlowdown, breakPerKm, breakPer100m, packBreakRate }}
             startDateTime={startDateTime}
             onStartDateTime={setStartDateTime}
             stopBeforeSunset={stopBeforeSunset}

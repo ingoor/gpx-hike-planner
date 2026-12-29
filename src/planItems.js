@@ -27,7 +27,7 @@ export async function planItem(plan, { defaults, bodyWeightOf, fresh, roadKm }) 
     roadKm: trimmed ? null : roadKm,
     rules: {
       pace: {
-        movingSpeed: st.movingSpeed, packWeight: st.packWeight, bodyWeight: bodyWeightOf(st.bodyWeightText), packBreakRate: st.packBreakRate,
+        movingSpeed: st.movingSpeed, packWeight: st.packWeight, bodyWeight: bodyWeightOf(st.bodyWeightText), packSlowdown: st.bodyWeightText === '' ? st.packSlowdown ?? null : null, packBreakRate: st.packBreakRate,
         breakPerKm: st.breakPerKm, breakPer100m: st.breakPer100m, startDateTime: st.startDateTime,
       },
       dayRules: { planMode: MODE_LABEL[st.planMode] ? st.planMode : 'hours', maxDayHours: st.maxDayHours, maxDayKm: st.maxDayKm, stopBeforeSunset: st.stopBeforeSunset, morningStart: st.morningStart },
@@ -52,7 +52,7 @@ export function settingRows(items) {
     row('Break per km', 'breaks', ({ pace }) => `${pace.breakPerKm} min`),
     row('Break per 100 m ascent', 'breaks', ({ pace }) => `${pace.breakPer100m} min`),
     row('Pack break per hour and kg', 'breaks', ({ pace }) => `${pace.packBreakRate} min`),
-    row('Body weight', 'body weight', ({ pace }) => `${pace.bodyWeight} kg`),
+    row('Body weight', 'body weight', ({ pace }) => (pace.packSlowdown ? 'Not shared' : `${pace.bodyWeight} kg`)),
     row('Hiking days', 'daily limits', ({ dayRules: d }) => (d.planMode === 'km' ? `Up to ${d.maxDayKm} km a day` : d.planMode === 'hours' ? `Up to ${d.maxDayHours} h a day` : MODE_LABEL.daylight)),
     row('Next days start at', 'daily limits', ({ dayRules: d }) => (d.morningStart === 'sunrise' ? 'Sunrise' : d.morningStart)),
     row('Stop hiking before sunset', 'daily limits', ({ dayRules: d }) => `${d.stopBeforeSunset} min`),

@@ -16,11 +16,12 @@ export const netKey = (...parts) => parts.map((v) => (typeof v === 'number' ? v.
 export const NO_PLAN = { legs: [], startMoved: false, tooLong: false };
 
 // Total time = moving time + breaks; the finish and the water estimate use the total.
-// pace: { movingSpeed, packWeight, bodyWeight, packBreakRate, breakPerKm, breakPer100m, startDateTime }
-export function planTiming(analysis, { movingSpeed, packWeight, bodyWeight, packBreakRate, breakPerKm, breakPer100m, startDateTime }) {
+// pace: { movingSpeed, packWeight, bodyWeight, packSlowdown (of a shared plan, or null), packBreakRate, breakPerKm,
+// breakPer100m, startDateTime }
+export function planTiming(analysis, { movingSpeed, packWeight, bodyWeight, packSlowdown, packBreakRate, breakPerKm, breakPer100m, startDateTime }) {
   const s = analysis.stats;
   // Steep pieces, up or down, and a pack (Pandolf) slow the moving speed
-  const { movingAt, hours: movingHours, gradeFactor, packFactor } = movingProfile(analysis.points, analysis.slopes, movingSpeed, packWeight, bodyWeight);
+  const { movingAt, hours: movingHours, gradeFactor, packFactor } = movingProfile(analysis.points, analysis.slopes, movingSpeed, packWeight, bodyWeight, packSlowdown);
   // Hours from the start up to a trail point, breaks included
   const partTiming = (km, ascentM, i) => estimateTiming(movingAt[i], km, ascentM, {
     breakMinPerKm: breakPerKm, breakMinPer100m: breakPer100m, scaleHours: movingHours,

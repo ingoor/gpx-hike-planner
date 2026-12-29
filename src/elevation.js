@@ -181,7 +181,7 @@ export function profile(line, places, heights, pace) {
 
 // Walking and break time, worked out exactly as in the analysis of a loaded trail
 export function hikeHours(points, km, up, pace, slopes = computeSegmentSlopes(points)) {
-  const { hours } = movingProfile(points, slopes, pace.movingSpeed, pace.packWeight, pace.bodyWeight);
+  const { hours } = movingProfile(points, slopes, pace.movingSpeed, pace.packWeight, pace.bodyWeight, pace.packSlowdown);
   return estimateTiming(hours, km, up, {
     breakMinPerKm: pace.breakPerKm, breakMinPer100m: pace.breakPer100m,
     packBreakHours: packBreakHours(pace.packWeight, pace.packBreakRate, hours),
