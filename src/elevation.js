@@ -139,10 +139,12 @@ export function withoutWiggles(v, limit = WIGGLE_M) {
   return out;
 }
 
+export const smoothHeights = (heights) => withoutWiggles(smooth(heights));
+
 // The route's points with heights, and its length (km), climb, descent and time at the person's pace.
 // heights: metres at each sample place, or null when unknown (then climb is null and the time is for flat ground).
 export function profile(line, places, heights, pace) {
-  const h = heights ? withoutWiggles(smooth(heights)) : null;
+  const h = heights ? smoothHeights(heights) : null;
   let k = 0;
   const points = line.map((p) => {
     while (k < places.length - 2 && places[k + 1].m < p.m) k++;
@@ -164,8 +166,8 @@ export function profile(line, places, heights, pace) {
 }
 
 // Walking and break time, worked out exactly as in the analysis of a loaded trail
-export function hikeHours(points, km, up, pace) {
-  const { hours } = movingProfile(points, computeSegmentSlopes(points), pace.movingSpeed, pace.packWeight, pace.bodyWeight);
+export function hikeHours(points, km, up, pace, slopes = computeSegmentSlopes(points)) {
+  const { hours } = movingProfile(points, slopes, pace.movingSpeed, pace.packWeight, pace.bodyWeight);
   return estimateTiming(hours, km, up, {
     breakMinPerKm: pace.breakPerKm, breakMinPer100m: pace.breakPer100m,
     packBreakHours: packBreakHours(pace.packWeight, pace.packBreakRate, hours),

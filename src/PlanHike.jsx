@@ -1,8 +1,8 @@
-// Plan a hike without a file (#107, #110): choose a start on the map, waypoints the route must touch, a loop, a route
-// from A to B or out and back, and limits; compare up to three routes, change one by dragging its line (#108), and
-// go on with it to the details, or save it as GPX.
+// The Route step (#107, #110): plan a new hike, or preview and edit the one that was loaded. Choose a start on the
+// map, waypoints the route must touch, a loop, a route from A to B or out and back, and limits; compare up to three
+// routes, change one by dragging its line (#108), and go on with it to the details, or save it as GPX.
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Circle, CircleMarker, LayersControl, MapContainer, Marker, Polyline, Popup, ScaleControl, useMap, useMapEvents } from 'react-leaflet';
+import { Circle, CircleMarker, LayersControl, MapContainer, Marker, Polyline, Popup, ScaleControl, Tooltip as MapTooltip, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import { BaseLayers } from './BaseLayers.jsx';
 import { BTN_PRIMARY, BTN_SECONDARY, CARD, HINT, INPUT, LABEL } from './ui.jsx';
@@ -11,6 +11,8 @@ import { sunTimes } from './daylight.js';
 import { buildRouteGpx, downloadText } from './gpxExport.js';
 import { safeFileName } from './planShare.js';
 import { FULL_CELLS, cellsFor } from './routeData.js';
+import { hikeHours } from './elevation.js';
+import { isLoopTrail } from './routePlan.js';
 import { cancelPlan, findPlaces, loadPlannerForm, planRoutes, savePlannerForm } from './planner.js';
 
 const ROUTE_COLORS = ['#dc2626', '#2563eb', '#9333ea'];
@@ -19,7 +21,7 @@ const FIRST_VIEW = { center: [31.8, 35.0], zoom: 8 };
 const TYPES = [['loop', 'Loop'], ['direct', 'A to B'], ['back', 'Out and back']];
 const START_WITHIN = [[0, 'Exactly at the pin'], ...[1, 2, 3, 5, 10].map((km) => [km, `Best start within ${km} km of the pin`])];
 const ROADS = [
-  [0, 'Only cross roads'], [250, 'Up to 250 m'], [500, 'Up to 500 m'], [1000, 'Up to 1 km'], [2000, 'Up to 2 km'], [5000, 'Up to 5 km'],
+  ['min', 'Keep it to the minimum'], [0, 'Only cross roads'], [250, 'Up to 250 m'], [500, 'Up to 500 m'], [1000, 'Up to 1 km'], [2000, 'Up to 2 km'], [5000, 'Up to 5 km'],
   [null, 'Roads do not matter'],
 ];
 const KINDS = [['track', 'Dirt tracks'], ['path', 'Footpaths (single track)'], ['marked', 'Marked trails']];
@@ -46,8 +48,35 @@ const ERRORS = {
 
 const errorText = ({ code, n }) => { const text = ERRORS[code] ?? ERRORS.load; return typeof text === 'function' ? text(n) : text; };
 
-// What was planned last stays while the app is open, so the Route step leads back to the same routes
-let kept = { result: null, chosen: 0, place: '' };
+// What was planned last stays while the app is open, so the Route step leads back to the same routes: the new hike,
+// and the hike loaded last. { [id]: { form, result, chosen, place, name } }
+let drafts = {};
+
+const freshForm = () => ({ ...DEFAULTS, start: null, finish: null, view: FIRST_VIEW });
+// The form for the trail of a file: its start and finish, and the kinds of path chosen last
+function formOf(route) {
+  const { roads, kinds, footpaths, difficulty } = { ...DEFAULTS, ...loadPlannerForm() };
+  const at = (p) => [p.lat, p.lon];
+  const { points } = route;
+  const loop = isLoopTrail(points);
+  return { ...freshForm(), roads, kinds, footpaths, difficulty, type: loop ? 'loop' : 'direct', start: at(points[0]), finish: loop ? null : at(points[points.length - 1]) };
+}
+// What the screen shows first. session: { id, loaded: null (a new hike) or { route, name, planner (saved with the plan) } }
+function firstDraft({ id, loaded }) {
+  if (drafts[id]) return drafts[id];
+  const empty = { result: null, chosen: 0, place: '', name: null };
+  if (!loaded) return { ...empty, form: { ...freshForm(), ...loadPlannerForm() } };
+  if (loaded.planner) return { ...empty, ...loaded.planner, form: { ...freshForm(), ...loaded.planner.form } };
+  const form = formOf(loaded.route);
+  return { ...empty, form, result: { loaded: true, routes: [loaded.route], moved: [], byTime: false, startAt: null, type: form.type, req: null, before: null } };
+}
+const boundsOf = (routes) => L.latLngBounds(routes.flatMap((r) => r.points.map((p) => [p.lat, p.lon])));
+// The line of a route on the map; a loaded trail can have gaps between its segments
+const lineOf = (points) => points.reduce((parts, p, i) => {
+  if (i === 0 || p.segment !== points[i - 1].segment) parts.push([]);
+  parts[parts.length - 1].push([p.lat, p.lon]);
+  return parts;
+}, []);
 
 const clock = (d) => d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
 const hm = (hours) => { const min = Math.round(hours * 60); return `${Math.floor(min / 60)} h ${min % 60} min`; };
@@ -128,7 +157,7 @@ function EditableRoute({ route, positions, color, busy, edits, onEdit }) {
     <>
       <Polyline positions={positions} pathOptions={{ color, weight: 6, opacity: 0.9 }} interactive={false} />
       {/* A wide invisible line is easier to take hold of */}
-      <Polyline positions={positions} pathOptions={{ color, weight: 26, opacity: 0 }} bubblingMouseEvents={false}
+      <Polyline positions={positions} className="route-line" pathOptions={{ color, weight: 26, opacity: 0 }} bubblingMouseEvents={false}
         eventHandlers={{ mousedown: grab, click: tap }} />
       {shown && (
         <Marker position={shown.at} icon={handleIcon} draggable={!busy} title="Drag to change the route"
@@ -205,7 +234,7 @@ function MapButton({ label, onClick, disabled = false, children }) {
   );
 }
 
-function RouteCard({ route, index, chosen, onChoose, type, mixed, byTime, start, back }) {
+function RouteCard({ route, title, index, chosen, onChoose, type, mixed, byTime, start, back }) {
   const untouched = route.vias.every((v) => v.fixed); // not changed by hand
   const over = [
     route.overRoadM > 0 && `${metresText(route.overRoadM)} more on roads than your limit`, route.overUpM >= 1 && `${Math.round(route.overUpM)} m more ascent than your limit`,
@@ -217,13 +246,13 @@ function RouteCard({ route, index, chosen, onChoose, type, mixed, byTime, start,
     <button type="button" aria-pressed={chosen} onClick={onChoose}
       className={`w-full text-left rounded-xl border p-3 ${chosen ? 'border-emerald-500 bg-emerald-50' : 'border-slate-200 bg-white hover:border-emerald-400'}`}>
       <span className="flex items-center gap-2 font-semibold text-slate-900">
-        <span className="inline-block w-6 h-1.5 rounded-full" style={{ background: color }} aria-hidden="true" />
-        Route {index + 1}: {route.km.toFixed(1)} km
-        <span className="ml-auto">{hm(route.hours)}</span>
+        <span className="inline-block w-6 h-1.5 shrink-0 rounded-full" style={{ background: color }} aria-hidden="true" />
+        <span className="min-w-0 break-words">{title}: {route.km.toFixed(1)} km</span>
+        <span className="ml-auto shrink-0">{hm(route.hours)}</span>
       </span>
       <span className="mt-1 block text-sm text-slate-600">
         {route.up === null ? 'Climb unknown' : `↑ ${Math.round(route.up)} m · ↓ ${Math.round(route.down)} m`}
-        {' · '}on roads {metresText(route.roadM)}
+        {!route.loaded && ` · on roads ${metresText(route.roadM)}`}
         {byTime && start && ` · ${back} at ${clock(new Date(start.getTime() + route.hours * 3600000))}`}
       </span>
       {route.from && (
@@ -267,10 +296,14 @@ function RouteDetails({ route }) {
 }
 
 // pace: { movingSpeed, packWeight, bodyWeight, breakPerKm, breakPer100m, packBreakRate } from Hike Plan Parameters
-export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBeforeSunset, times, baseLayer, onBaseLayer, online, onShown, onOpen, onBack }) {
-  const [form, setForm] = useState(() => ({ ...DEFAULTS, start: null, finish: null, view: FIRST_VIEW, ...loadPlannerForm() }));
+// session: see firstDraft. current: the route Details and Results are about, currentName: its name.
+// recorded: the loaded file is a recorded hike. note: shown on top (a shared, read-only plan)
+export default function PlanHike({ session, current, currentName, recorded, note, pace, startDateTime, onStartDateTime, stopBeforeSunset, times, baseLayer, onBaseLayer, online, onShown, onOpen, onBack }) {
+  const { loaded } = session;
+  const [first] = useState(() => firstDraft(session));
+  const [form, setForm] = useState(first.form);
   const change = (part) => setForm((f) => ({ ...f, ...part }));
-  useEffect(() => { savePlannerForm(form); }, [form]);
+  useEffect(() => { if (!loaded) savePlannerForm(form); }, [form, loaded]);
   const { type, start, finish, waypoints } = form;
   const [firstView] = useState(form.view);
 
@@ -300,11 +333,12 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
   const undo = () => step(past, setPast, setFuture);
   const redo = () => step(future, setFuture, setPast);
   const setPoint = (which, at) => changePoints(which === 'waypoint' ? { waypoints: [...waypoints, at] } : { [which]: at });
-  const [target, setTarget] = useState(null);
+  // A loaded trail is shown whole; a new hike continues where the map was
+  const [target, setTarget] = useState(() => (loaded && first.result ? { bounds: boundsOf(first.result.routes) } : null));
 
   const [query, setQuery] = useState('');
   const [places, setPlaces] = useState(null); // null | 'busy' | 'error' | [{ name, detail, lat, lon }]
-  const [placeName, setPlaceName] = useState(kept.place);
+  const [placeName, setPlaceName] = useState(first.place);
   const search = async (e) => {
     e.preventDefault();
     if (!query.trim()) return;
@@ -368,10 +402,10 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
   // ---------- Search ----------
   const [progress, setProgress] = useState(null);
   const [error, setError] = useState(null);
-  const [result, setResult] = useState(kept.result); // { routes, moved, byTime, startAt, type, req, before (the result shown before these others) }
-  const [chosen, setChosen] = useState(kept.chosen);
-  const [name, setName] = useState(null); // typed by the person; null = a name made from the route
-  useEffect(() => { kept = { result, chosen, place: placeName }; }, [result, chosen, placeName]);
+  const [result, setResult] = useState(first.result); // { routes, moved, byTime, startAt, type, req, before (the result shown before these others), loaded (the trail of a file, no req) }
+  const [chosen, setChosen] = useState(first.chosen);
+  const [name, setName] = useState(first.name); // typed by the person; null = a name made from the route
+  useEffect(() => { drafts = { new: drafts.new, [session.id]: { form, result, chosen, place: placeName, name } }; }, [session.id, form, result, chosen, placeName, name]);
   useEffect(() => () => cancelPlan(), []); // leaving the screen ends the search
   const mapRef = useRef(null);
   const [others, setOthers] = useState(false); // the search is for other routes than those shown
@@ -379,16 +413,19 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
   const run = async ({ wish = req, more = false } = {}) => {
     const shown = [];
     for (let r = more ? result : null; r; r = r.before) shown.push(...r.routes);
+    // The trail of the file stays, to go back to
+    let trail = result;
+    while (trail && !trail.loaded) trail = trail.before;
     setError(null);
     setOthers(more);
-    if (!more) { setResult(null); setName(null); }
+    if (!more) { setResult(trail); setChosen(0); setName(null); }
     setProgress({ stage: 'start' });
     try {
-      const { routes, moved } = await planRoutes(wish, setProgress, { seen: shown.map((r) => r.track) });
-      setResult({ routes: routes.map((r) => ({ ...r, earlier: [] })), moved, byTime, startAt: startDateTime, type, req: wish, before: more ? result : null });
+      const { routes, moved, shortest } = await planRoutes(wish, setProgress, { seen: shown.map((r) => r.track).filter(Boolean) });
+      setResult({ routes: routes.map((r) => ({ ...r, earlier: [] })), moved, shortest, byTime, startAt: startDateTime, type, req: wish, before: more ? result : trail });
       setName(null);
       setChosen(0);
-      setTarget({ bounds: L.latLngBounds(routes.flatMap((r) => r.points.map((p) => [p.lat, p.lon]))) });
+      setTarget({ bounds: boundsOf(routes) });
       // The map with the routes right below or beside it
       if (!maximized) setTimeout(() => mapRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
     } catch (e) {
@@ -408,9 +445,11 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
     setEditing(true);
     setEditError('');
     try {
-      const line = along.map((p) => [p.lat, p.lon]);
+      const place = to && [to.lat, to.lng];
       const hold = pointAlong(along, index === null ? at : vias[index].m);
-      const { route: changed } = await planRoutes(result.req, () => {}, { edit: { track, vias, at, index, to: to && [to.lat, to.lng], points: line, hold } });
+      const { route: changed } = await planRoutes(result.req ?? req, () => {}, {
+        edit: old.loaded ? { points: along, vias, at, index, to: place } : { track, vias, at, index, to: place, points: along.map((p) => [p.lat, p.lon]), hold },
+      });
       putRoute({ ...changed, from: old.from, earlier: [...old.earlier, old] });
     } catch (e) {
       if (e.code !== 'cancelled') setEditError(errorText(e));
@@ -427,19 +466,47 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
     search: `Searching routes… ${progress.found || 0} found`,
   }[progress.stage];
 
+  // The time of a loaded trail follows the Hike Plan Parameters; those of planned routes are worked out by the search
+  const paceKey = JSON.stringify(pace);
+  const trailHours = useMemo(() => (result?.loaded ? result.routes.map((r) => hikeHours(r.points, r.km, r.up ?? 0, JSON.parse(paceKey), r.slopes)) : null), [result, paceKey]);
   const route = result?.routes[chosen];
-  const outdated = Boolean(result) && JSON.stringify(result.req) !== JSON.stringify(req);
+  const outdated = Boolean(result?.req) && JSON.stringify(result.req) !== JSON.stringify(req);
   const sameType = result?.type === type;
   useEffect(() => { onShown(route ?? null); }, [route, onShown]);
-  const roadsEverywhere = result?.type === 'loop' && !outdated && !(result.req.startWithin > 0) && result.routes.every((r) => r.overRoadM > 0);
+  const roadsEverywhere = result?.type === 'loop' && Boolean(result.req) && !outdated && !(result.req.startWithin > 0) && result.routes.every((r) => r.overRoadM > 0);
+  // Even the shortest loop through the waypoints is over the length or the time: say how long it is
+  const tooFar = result?.shortest && ((result.req.limit.km && result.shortest.km > result.req.limit.km && `${result.shortest.km.toFixed(1)} km`)
+    || (result.req.limit.hours && result.shortest.hours > result.req.limit.hours && hm(result.shortest.hours)));
   const moveStart = () => { change({ startWithin: 3 }); run({ wish: { ...req, startWithin: 3 } }); };
-  const autoName = route ? `${{ loop: 'Loop', direct: 'Route', back: 'Out and back' }[result.type]} ${route.km.toFixed(1)} km${placeName ? ` ${placeName}` : ''}` : '';
+  const unchanged = Boolean(route) && route === current; // what Details and Results are about already
+  const planName = route && !result.loaded ? `${{ loop: 'Loop', direct: 'Route', back: 'Out and back' }[result.type]} ${route.km.toFixed(1)} km${placeName ? ` ${placeName}` : ''}` : '';
+  const autoName = !route ? '' : unchanged ? currentName : result.loaded ? `${loaded.name.replace(/ \(changed\)$/, '')} (changed)` : planName;
   const routeName = (name ?? autoName).trim() || autoName;
   const gpx = () => buildRouteGpx(routeName, route.points);
   const fileName = `${safeFileName(routeName)}.gpx`;
   const open = () => {
     if (result.byTime) onStartDateTime(result.startAt);
-    onOpen(new File([gpx()], fileName, { type: 'application/gpx+xml' }), { oneDay: result.byTime, route });
+    // Saved with the plan, so it can be edited the same way when it is opened again
+    const planner = { form, result: { ...result, before: null, routes: result.routes.map((r) => (r === route ? r : { ...r, earlier: [] })) }, chosen, place: placeName, name: null };
+    onOpen(new File([gpx()], fileName, { type: 'application/gpx+xml' }), { oneDay: result.byTime, route, name: routeName, planner });
+  };
+
+  // ---------- Start from scratch ----------
+  const [cleared, setCleared] = useState(null); // what was there before, to bring it back
+  const empty = !result && !start && !finish && !waypoints.length && !progress;
+  const clear = () => {
+    cancelPlan();
+    setCleared({ form, result, chosen, name, place: placeName, past, future });
+    setProgress(null);
+    setForm({ ...freshForm(), view: form.view });
+    setResult(null); setChosen(0); setName(null); setPlaceName(''); setError(null); setEditError(''); setPast([]); setFuture([]);
+    setPicking('start');
+  };
+  const bringBack = () => {
+    setForm({ ...cleared.form, view: form.view });
+    setResult(cleared.result); setChosen(cleared.chosen); setName(cleared.name); setPlaceName(cleared.place); setPast(cleared.past); setFuture(cleared.future);
+    setPicking(nextPoint(cleared.form));
+    setCleared(null);
   };
 
   // ---------- Map over the whole screen ----------
@@ -468,7 +535,7 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
     return () => window.removeEventListener('keydown', listen);
   }, []);
 
-  const lines = useMemo(() => (result?.routes ?? []).map((r) => r.points.map((p) => [p.lat, p.lon])), [result]);
+  const lines = useMemo(() => (result?.routes ?? []).map((r) => lineOf(r.points)), [result]);
   const pick = (at) => { if (point === 'start') setPlaceName(''); setPoint(point, at); };
   const drag = (part) => (e) => { const p = e.target.getLatLng(); changePoints(part([p.lat, p.lng])); };
   const finishName = type === 'back' ? 'turning point' : 'finish';
@@ -489,7 +556,13 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
 
   return (
     <section>
-      <h2 className="text-2xl font-semibold mb-3">Plan the hike path</h2>
+      {note}
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-2xl font-semibold">{loaded && result ? 'Preview and edit the hike path' : 'Plan the hike path'}</h2>
+        {empty && cleared
+          ? <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3 text-sm'} onClick={bringBack}>Bring back what was cleared</button>
+          : <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3 text-sm'} disabled={empty} onClick={clear} title="Remove the route, all points and all limits">Clear all</button>}
+      </div>
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_24rem]">
         <div className={maximized ? 'fixed inset-0 z-[2000] bg-white p-2 sm:p-3 flex flex-col' : 'lg:sticky lg:top-18 self-start scroll-mt-16'} ref={mapRef}>
           {maximized && (result || progress || ready || error) && (
@@ -528,7 +601,7 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
               : point === 'finish' ? `Tap the map to ${finish ? 'move' : 'set'} the ${finishName}${finish ? ', or drag its pin' : ''}.`
                 : `Tap the map to add a waypoint: the route will pass it.${waypoints.length ? ' Drag a pin to move it, tap it to remove it.' : ''}`}
           </p>
-          <div className={`rounded-2xl overflow-hidden border border-slate-200 relative z-0 ${maximized ? 'flex-1 min-h-0' : route ? 'h-[45vh] lg:h-[calc(100vh-21rem)]' : 'h-[45vh] lg:h-[70vh]'}`}>
+          <div className={`planner-map rounded-2xl overflow-hidden border border-slate-200 relative z-0 ${maximized ? 'flex-1 min-h-0' : route ? 'h-[45vh] lg:h-[calc(100vh-21rem)]' : 'h-[45vh] lg:h-[70vh]'}`}>
             <MapContainer center={firstView.center} zoom={firstView.zoom} className="h-full w-full" scrollWheelZoom>
               <LayersControl position="topright"><BaseLayers shown={baseLayer} /></LayersControl>
               {/* After a change to another type of route, a tap on an old line sets a point like anywhere else on the map */}
@@ -540,6 +613,11 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
               ))}
               {route && sameType && <EditableRoute key={`c${chosen}`} route={route} positions={lines[chosen]} color={ROUTE_COLORS[chosen]} busy={editing || Boolean(progress)} edits={edits} onEdit={edit} />}
               {start && form.startWithin > 0 && <Circle center={start} radius={form.startWithin * 1000} interactive={false} pathOptions={{ color: '#059669', weight: 2, fillOpacity: 0.05, dashArray: '6 6' }} />}
+              {start && form.startWithin > 0 && (
+                <CircleMarker key={`${start}/${form.startWithin}`} center={[start[0] + form.startWithin / 111.2, start[1]]} radius={1} interactive={false} pathOptions={{ stroke: false, fill: false }}>
+                  <MapTooltip direction="top" permanent className="start-area">Start can be anywhere in this area</MapTooltip>
+                </CircleMarker>
+              )}
               {start && <Marker position={start} icon={pinIcon(type === 'loop' ? 'S' : 'A', '#059669')} draggable title="Start" eventHandlers={{ dragend: (e) => { setPlaceName(''); drag((at) => ({ start: at }))(e); } }} />}
               {type !== 'loop' && finish && <Marker position={finish} icon={pinIcon('B', '#1e293b')} draggable title={type === 'back' ? 'Turning point' : 'Finish'} eventHandlers={{ dragend: drag((at) => ({ finish: at })) }} />}
               {waypoints.map((at, i) => (
@@ -563,7 +641,7 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
               <MapButton label="Redo" disabled={!future.length} onClick={redo}><path d="M11 2l3 3-3 3M14 5H6.5a4 4 0 0 0 0 8H10" /></MapButton>
             </div>
           </div>
-          {route && <RouteProfile points={route.points} up={route.up} down={route.down} title={`Route ${chosen + 1}`} onHover={setHover} className="mt-2 h-36 shrink-0" />}
+          {route && <RouteProfile points={route.points} up={route.up} down={route.down} slopes={route.slopes} title={result.loaded ? 'Elevation' : `Route ${chosen + 1}`} onHover={setHover} className="mt-2 h-36 shrink-0" />}
         </div>
 
         <div className="grid gap-4 self-start">
@@ -661,14 +739,14 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
 
             {large && !progress && <p className="text-sm text-amber-800">This is a large area. Loading its map can take several minutes, and may be too much for a phone. The smallest streets are left out.</p>}
             {!online && <p className="text-sm text-amber-800">Planning a route needs the internet.</p>}
-            {start && !planable && type === 'loop' && <p className="text-sm text-amber-800">Add at least one waypoint on the map, or enter a length or time.</p>}
+            {start && !planable && type === 'loop' && <p className={`text-sm ${result?.loaded ? 'text-slate-600' : 'text-amber-800'}`}>{result?.loaded ? 'To find other loops from this start, add' : 'Add'} at least one waypoint on the map, or enter a length or time.</p>}
             {progress && !others ? progressBox : <button type="button" className={BTN_PRIMARY} disabled={!ready || Boolean(progress)} onClick={() => run()}>Find routes</button>}
             {!others && errorBox}
           </div>
 
           {result && route && (
             <div className={CARD + ' order-first'}>
-              <h3 className="font-semibold text-slate-900 mb-2">{result.routes.length === 1 ? 'One route found' : `${result.routes.length} routes to compare`}</h3>
+              <h3 className="font-semibold text-slate-900 mb-2">{result.loaded ? (route.vias.length || !unchanged ? 'Your trail, changed' : 'Your trail') : result.routes.length === 1 ? 'One route found' : `${result.routes.length} routes to compare`}</h3>
               {outdated && (
                 <div className="mb-3 flex items-center gap-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
                   <span className="flex-1">You changed the settings. These routes are from before.</span>
@@ -678,8 +756,8 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
               {result.type === 'loop' && result.routes.every((r) => r.short) && (
                 <p className="mb-2 text-sm text-amber-800">No loop close to {[result.req.limit.km && `${result.req.limit.km} km`, result.byTime && 'the time you have'].filter(Boolean).join(' or ')} was found. These are the longest.</p>
               )}
-              {result.type === 'loop' && result.req.waypoints.length > 0 && !roadsEverywhere && result.routes.every((r) => r.vias.every((v) => v.fixed) && (r.overRoadM > 0 || r.overUpM >= 1 || r.tooHardM > 0 || r.overKm || r.overTime)) && (
-                <p className="mb-2 text-sm text-amber-800">No loop through these waypoints keeps all your limits. These come nearest.</p>
+              {result.type === 'loop' && result.req?.waypoints.length > 0 && (tooFar || !roadsEverywhere) && result.routes.every((r) => r.vias.every((v) => v.fixed) && (r.overRoadM > 0 || r.overUpM >= 1 || r.tooHardM > 0 || r.overKm || r.overTime)) && (
+                <p className="mb-2 text-sm text-amber-800">No loop through these waypoints keeps all your limits. These come nearest.{tooFar && ` The shortest loop found through ${result.req.waypoints.length === 1 ? 'your waypoint' : `all ${result.req.waypoints.length} waypoints`} is ${tooFar}. Remove or move a waypoint, or raise the limit.`}</p>
               )}
               {roadsEverywhere && (
                 <div className="mb-3 grid justify-items-start gap-2 text-sm text-amber-800">
@@ -693,14 +771,14 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
                 </p>
               ))}
               <div className="grid gap-2">
-                {result.routes.map((r, i) => <RouteCard key={i} route={r} index={i} chosen={i === chosen} onChoose={() => setChosen(i)} type={result.type} mixed={!result.routes.every((x) => x.short)} byTime={result.byTime} start={new Date(result.startAt)} back={result.type === 'direct' ? 'arrive' : 'back'} />)}
+                {result.routes.map((r, i) => <RouteCard key={i} route={trailHours ? { ...r, hours: trailHours[i] } : r} title={result.loaded ? loaded.name : `Route ${i + 1}`} index={i} chosen={i === chosen} onChoose={() => setChosen(i)} type={result.type} mixed={!result.routes.every((x) => x.short)} byTime={result.byTime} start={new Date(result.startAt)} back={result.type === 'direct' ? 'arrive' : 'back'} />)}
               </div>
               {!outdated && (
                 <div className="mt-3 grid gap-2">
                   {progress && others ? progressBox : (
                     <div className="flex flex-wrap gap-2">
-                      <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3'} disabled={!ready || Boolean(progress)} onClick={() => run({ more: true })}>Show other routes</button>
-                      {result.before && <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3'} onClick={() => { setResult(result.before); setChosen(0); setName(null); setError(null); }}>Back to the routes before</button>}
+                      {!result.loaded && <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3'} disabled={!ready || Boolean(progress)} onClick={() => run({ more: true })}>Show other routes</button>}
+                      {result.before && <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3'} onClick={() => { setResult(result.before); setChosen(0); setName(null); setError(null); }}>{result.before.loaded ? 'Back to your trail' : 'Back to the routes before'}</button>}
                     </div>
                   )}
                   {others && errorBox}
@@ -708,21 +786,22 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
               )}
               <div className="mt-3 flex items-center gap-3 text-sm text-slate-600">
                 <p className="flex-1" aria-live="polite">
-                  {editing ? 'Changing the route…' : 'Change the chosen route: drag its line on the map. On a phone, tap the line first, then drag the white dot.'}
+                  {editing ? 'Changing the route…' : `Change the ${result.loaded ? 'trail' : 'chosen route'}: drag its line on the map. On a phone, tap the line first, then drag the white dot.${result.loaded ? ' For a different route, set points and limits, then press Find routes.' : ''}`}
                 </p>
                 {route.earlier.length > 0 && !editing && (
                   <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3 shrink-0'} onClick={() => { setEditError(''); setEdits((n) => n + 1); putRoute(route.earlier[route.earlier.length - 1]); }}>Undo route change</button>
                 )}
               </div>
               {editError && <p className="mt-2 text-sm text-red-700">{editError}</p>}
-              <RouteDetails route={route} />
+              {!route.loaded && <RouteDetails route={route} />}
+              {recorded && !unchanged && <p className="mt-2 text-sm text-amber-800">Your recorded times belong to the recorded trail. With this route, Planned vs Actual is not available.</p>}
               <label className={LABEL + ' mt-4'} htmlFor="planName">Name</label>
               <input id="planName" className={INPUT} value={name ?? autoName} onChange={(e) => setName(e.target.value)} />
               <div className="mt-3 flex flex-wrap gap-2">
                 <button type="button" className={BTN_PRIMARY + ' flex-1'} onClick={open}>Continue to details</button>
                 <button type="button" className={BTN_SECONDARY} onClick={() => downloadText(gpx(), fileName)}>Save GPX</button>
               </div>
-              <p className={HINT + ' !mt-3'}>From OpenStreetMap, not checked on the ground. A new fence, a locked gate or a closed firing zone may not be on the map: check locally before you go. Heights: Terrain Tiles (Mapzen, SRTM) or Open-Meteo.</p>
+              {!(result.loaded && unchanged && !route.vias.length) && <p className={HINT + ' !mt-3'}>{result.loaded ? 'The changed parts are from' : 'From'} OpenStreetMap, not checked on the ground. A new fence, a locked gate or a closed firing zone may not be on the map: check locally before you go. Heights: Terrain Tiles (Mapzen, SRTM) or Open-Meteo.</p>}
             </div>
           )}
         </div>

@@ -79,7 +79,8 @@ export function buildRouteGpx(name, points) {
     `  <metadata><name>${esc(name)}</name><copyright author="OpenStreetMap contributors"><license>https://www.openstreetmap.org/copyright</license></copyright><time>${new Date().toISOString()}</time></metadata>`,
     `  <trk><name>${esc(name)}</name>`,
     '    <trkseg>',
-    ...points.map((p) => `      <trkpt ${coord(p)}>${ele(p)}</trkpt>`),
+    // A gap in the trail stays a gap
+    ...points.map((p, i) => `${i > 0 && p.segment !== points[i - 1].segment ? '    </trkseg>\n    <trkseg>\n' : ''}      <trkpt ${coord(p)}>${ele(p)}</trkpt>`),
     '    </trkseg>',
     '  </trk>',
     '</gpx>',
