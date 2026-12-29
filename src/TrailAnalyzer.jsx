@@ -21,6 +21,7 @@ import { HINT, INPUT, LABEL, BTN_PRIMARY, BTN_SECONDARY, CARD, Section, Card, St
 import { listPlans, savePlan, deletePlan, planId } from './savedPlans.js';
 import { fetchCountries } from './countries.js';
 import PlanHike from './PlanHike.jsx';
+import { RouteProfile } from './RouteProfile.jsx';
 import { BaseLayers } from './BaseLayers.jsx';
 import { fetchResupply, RESUPPLY_GROUPS, RESUPPLY_COLOR, RESUPPLY_MAX_M, PLACE_MAX_M } from './resupply.js';
 import { ISRAEL_RESUPPLY_TYPES, loadIsraelResupply } from './israelResupply.js';
@@ -313,6 +314,8 @@ function MapHover({ points, onHover }) {
 }
 
 // ---------- Component ----------
+const STEP = { start: 1, route: 2, details: 3, results: 4 };
+const STEP_NAMES = [[STEP.start, 'Start'], [STEP.route, 'Route'], [STEP.details, 'Details'], [STEP.results, 'Results']];
 
 // ---------- Recorded file: actual vs. planned (#22, #33) ----------
 // Difference colours (#33): negative in red, otherwise blue
@@ -1047,9 +1050,16 @@ export default function TrailAnalyzer() {
     setRsHiddenConfidence(mine.rsHiddenConfidence ?? st.rsHiddenConfidence ?? []);
     setHideSprings(mine.hideSprings ?? st.hideSprings ?? true);
   };
-  // Screens (#28): 1 = choose file, 2 = plan parameters, 3 = results in tabs; Hike Plan Parameters is a sheet on top
-  const [step, setStep] = useState(1);
-  const [planning, setPlanning] = useState(false); // step 1 shows the route planner instead of the file field (#107)
+  // Screens (#28, #107), see STEP; Hike Plan Parameters is a sheet on top
+  const [step, setStep] = useState(STEP.start);
+  // The Route step shows the route planner, or the trail of a loaded file on the map
+  const [planning, setPlanning] = useState(false);
+  // The planner's route that was taken on to Details (null: the trail came from a file or a saved plan), and the one
+  // the planner shows now. While they differ, Details and Results are about another route and cannot be opened.
+  const [plannedRoute, setPlannedRoute] = useState(null);
+  const [shownRoute, setShownRoute] = useState(null);
+  const [routeHover, setRouteHover] = useState(null); // the point under the mouse on the elevation preview of the Route step
+  useEffect(() => { window.scrollTo({ top: 0 }); }, [step]);
   const [tab, setTab] = useState('overview');
   const [showParams, setShowParams] = useState(false);
   // Menu at the top right: the actions that are rarely used, landscape view and dark mode
@@ -1111,7 +1121,7 @@ export default function TrailAnalyzer() {
     loadFile(event.dataTransfer.files?.[0]);
   };
 
-  // Saved plans (#43): the file just loaded (to save it with the plan) and the list for step 1
+  // Saved plans (#43): the file just loaded (to save it with the plan) and the list for the Start step
   const [loadedFile, setLoadedFile] = useState(null);
   const [savedPlans, setSavedPlans] = useState([]);
   useEffect(() => { listPlans().then(setSavedPlans); }, []);
@@ -1135,9 +1145,9 @@ export default function TrailAnalyzer() {
     });
   }, []);
 
-  // Reads a GPX or FIT file. Goes on to step 2, unless `restore` (a saved plan) is given:
-  // then its settings are put back and the results open at once.
-  const loadFile = async (file, restore = null, fromLink = false) => {
+  // Reads a GPX or FIT file and shows its trail in the Route step. With `restore` (a saved plan) its settings are
+  // put back and the results open at once. `planned`: the file is this route of the planner, go on to Details.
+  const loadFile = async (file, restore = null, fromLink = false, planned = null) => {
     if (!file) return;
     let locked = fromLink || Boolean(restore?.readOnly);
     setReadOnly(locked);
@@ -1189,11 +1199,12 @@ export default function TrailAnalyzer() {
       setSecond(null);
       setSecondError('');
       setAnalysis(result);
+      if (result) { setPlannedRoute(planned); setPlanning(planned !== null); }
       if (result && restore) {
         applySettings(restore.settings, restore.dayEnds, result);
         setTab('overview');
-        setStep(3);
-      } else if (result) setStep(2);
+        setStep(STEP.results);
+      } else if (result) setStep(planned ? STEP.details : STEP.route);
     } catch {
       setError('Could not read this file. Use a GPX file or a Garmin FIT course or activity file.');
       setAnalysis(null);
@@ -1765,14 +1776,15 @@ export default function TrailAnalyzer() {
     ...(analysis?.points.length > 1 ? [['compare', 'Compare']] : []),
   ];
   const activeTab = tabs.some(([id]) => id === tab) ? tab : 'overview';
-  const goToStep = (n) => {
-    if (n === 1 || (n === 2 && analysis) || (n === 3 && canCalculate)) setStep(n);
-  };
+  const routeReady = Boolean(analysis) && planning === (plannedRoute !== null) && (!planning || shownRoute === plannedRoute);
+  const canOpen = (n) => ({
+    [STEP.start]: true, [STEP.route]: planning || Boolean(analysis), [STEP.details]: routeReady, [STEP.results]: routeReady && canCalculate,
+  })[n];
   const [difficultyLevel, difficultyText] = s ? s.difficulty.split(' - ') : ['', ''];
 
-  // ---------- Step 1: choose the file ----------
+  // ---------- Start: load a file, plan a new hike, or open a recent plan ----------
   // Saves the plan whenever the results are shown or a setting changes there (#43), half a second after the last change
-  const planKey = step === 3 && analysis && loadedFile ? JSON.stringify([planSettings, dayEnds]) : null;
+  const planKey = step === STEP.results && analysis && loadedFile ? JSON.stringify([planSettings, dayEnds]) : null;
   useEffect(() => {
     if (!planKey) return undefined;
     const file = loadedFile;
@@ -1789,33 +1801,33 @@ export default function TrailAnalyzer() {
     return () => clearTimeout(timer);
   }, [planKey, analysis, effectiveDays, loadedFile, waterCache, resupplyCache, dayWeather.status, countries.status, readOnly]);
 
-  const stepFile = (
-    <section className="max-w-xl mx-auto">
-      <h2 className="text-2xl font-semibold mb-1">Choose your trail</h2>
-      <p className="text-slate-600 mb-4">Plan a new route on the map, or open a GPX file or a Garmin FIT file.</p>
-      <button type="button" onClick={() => setPlanning(true)}
-        className="mb-4 w-full flex items-center gap-4 text-left px-4 py-4 rounded-2xl border border-emerald-600 bg-emerald-50 hover:bg-emerald-100">
-        <svg viewBox="0 0 24 24" className="w-9 h-9 shrink-0 text-emerald-600" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <circle cx="6" cy="19" r="2.5" /><circle cx="18" cy="5" r="2.5" /><path d="M8.5 19H16a3.5 3.5 0 0 0 0-7H8a3.5 3.5 0 0 1 0-7h7.5" />
-        </svg>
-        <span>
-          <span className="block text-lg font-medium text-slate-900">Plan a new hike</span>
-          <span className="block text-sm text-slate-600">Loop, A to B, or out and back; by length or by the time you have</span>
-        </span>
-      </button>
-      <label
-        className={`flex flex-col items-center justify-center text-center px-4 py-12 rounded-2xl border-2 border-dashed cursor-pointer transition-colors ${dragOver ? 'bg-emerald-50 border-emerald-500' : 'bg-white border-slate-300 hover:border-emerald-400 hover:bg-emerald-50/40'}`}
-        onDragOver={handleDragOver}
-        onDragLeave={() => setDragOver(false)}
-        onDrop={handleDrop}
-      >
-        <svg className="w-10 h-10 text-emerald-600" fill="currentColor" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" aria-hidden="true">
-          <path d="M16.88 9.1A4 4 0 0 1 16 17H5a5 5 0 0 1-1-9.9V7a3 3 0 0 1 4.52-2.59A4.98 4.98 0 0 1 17 8c0 .38-.04.74-.12 1.1zM11 11h3l-4-4-4 4h3v3h2v-3z" />
-        </svg>
-        <span className="mt-3 text-lg font-medium">Select or drop a GPX or FIT file</span>
-        <span className="mt-1 text-sm text-slate-500">Recorded files (FIT, or GPX with times) also unlock Planned vs Actual</span>
-        <input type="file" className="hidden" accept=".gpx,.fit" onChange={handleFileUpload} />
-      </label>
+  const stepStart = (
+    <section className="max-w-3xl mx-auto">
+      <h2 className="text-2xl font-semibold mb-1">How would you like to start?</h2>
+      <p className="text-slate-600 mb-4">{savedPlans.length > 0 ? 'Load a trail you have, plan a new one, or open a recent plan.' : 'Load a trail you have, or plan a new one.'}</p>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label
+          className={`flex flex-col items-center justify-center text-center px-4 py-8 rounded-2xl border-2 border-dashed cursor-pointer transition-colors ${dragOver ? 'bg-emerald-50 border-emerald-500' : 'bg-white border-slate-300 hover:border-emerald-400 hover:bg-emerald-50/40'}`}
+          onDragOver={handleDragOver}
+          onDragLeave={() => setDragOver(false)}
+          onDrop={handleDrop}
+        >
+          <svg className="w-10 h-10 text-emerald-600" fill="currentColor" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M16.88 9.1A4 4 0 0 1 16 17H5a5 5 0 0 1-1-9.9V7a3 3 0 0 1 4.52-2.59A4.98 4.98 0 0 1 17 8c0 .38-.04.74-.12 1.1zM11 11h3l-4-4-4 4h3v3h2v-3z" />
+          </svg>
+          <span className="mt-3 text-lg font-medium">Load a GPX or FIT file</span>
+          <span className="mt-1 text-sm text-slate-500">Select or drop a file. Recorded files (FIT, or GPX with times) also unlock Planned vs Actual</span>
+          <input type="file" className="hidden" accept=".gpx,.fit" onChange={handleFileUpload} />
+        </label>
+        <button type="button" onClick={() => { setPlanning(true); setStep(STEP.route); }}
+          className="flex flex-col items-center justify-center text-center px-4 py-8 rounded-2xl border-2 border-slate-300 bg-white hover:border-emerald-400 hover:bg-emerald-50/40 cursor-pointer">
+          <svg viewBox="0 0 24 24" className="w-10 h-10 text-emerald-600" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="6" cy="19" r="2.5" /><circle cx="18" cy="5" r="2.5" /><path d="M8.5 19H16a3.5 3.5 0 0 0 0-7H8a3.5 3.5 0 0 1 0-7h7.5" />
+          </svg>
+          <span className="mt-3 text-lg font-medium">Plan a new hike</span>
+          <span className="mt-1 text-sm text-slate-500">Make a route on the map: a loop, from A to B, or out and back</span>
+        </button>
+      </div>
       {loading && (
         <p className="mt-4 flex items-center gap-2 text-slate-600">
           <span className="inline-block h-5 w-5 animate-spin rounded-full border-2 border-emerald-600 border-r-transparent" />
@@ -1824,7 +1836,7 @@ export default function TrailAnalyzer() {
       )}
       {error && <p className="mt-4 text-red-600">{error}</p>}
       {analysis && !loading && (
-        <button type="button" className={BTN_SECONDARY + ' mt-4 w-full'} onClick={() => setStep(2)}>
+        <button type="button" className={BTN_SECONDARY + ' mt-4 w-full break-words'} onClick={() => { setPlanning(plannedRoute !== null); setStep(STEP.route); }}>
           Continue with {fileName}
         </button>
       )}
@@ -1854,7 +1866,59 @@ export default function TrailAnalyzer() {
     </section>
   );
 
-  // ---------- Step 2: main planning parameters ----------
+  const readOnlyNote = readOnly && (
+    <p className="mb-3 rounded-xl bg-sky-50 border border-sky-200 text-sky-900 text-sm px-3 py-2">
+      <strong>Shared plan, read only.</strong> You can look at everything, but not change the settings.
+    </p>
+  );
+
+  // ---------- Route: the trail of a loaded file on the map (a new route is made in PlanHike.jsx) ----------
+  const stepRoute = s && (
+    <section>
+      {readOnlyNote}
+      <h2 className="text-2xl font-semibold mb-3">Check the hike path</h2>
+      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_24rem]">
+        <div className="min-w-0">
+          {map ? (
+            <>
+              <div className="h-[45vh] lg:h-[calc(100vh-20rem)] min-h-64 rounded-2xl overflow-hidden border border-slate-200 relative z-0">
+                <MapContainer bounds={map.bounds} className="h-full w-full" scrollWheelZoom>
+                  <LayersControl position="topright"><BaseLayers shown={baseLayer} /></LayersControl>
+                  {map.lines.map((line, i) => <Polyline key={i} positions={line.positions} pathOptions={{ color: line.color, weight: 4 }} interactive={false} />)}
+                  {arrows.map((a, i) => <Marker key={`a${i}`} position={[a.lat, a.lon]} icon={arrowIcon(a.angle)} interactive={false} keyboard={false} />)}
+                  <CircleMarker center={[data[data.length - 1].lat, data[data.length - 1].lon]} radius={8} pathOptions={{ color: '#fff', weight: 2, fillColor: '#dc2626', fillOpacity: 1 }}><MapTooltip>Finish</MapTooltip></CircleMarker>
+                  <CircleMarker center={[data[0].lat, data[0].lon]} radius={8} pathOptions={{ color: '#fff', weight: 2, fillColor: '#16a34a', fillOpacity: 1 }}><MapTooltip>Start</MapTooltip></CircleMarker>
+                  {routeHover && <CircleMarker center={[routeHover.lat, routeHover.lon]} radius={7} interactive={false} pathOptions={{ color: '#fff', weight: 2, fillColor: '#2563eb', fillOpacity: 1 }} />}
+                  <ScaleControl position="bottomleft" metric imperial={false} />
+                  <LayerWatch onBase={(name) => changeFilter('baseLayer', name)} onOverlay={() => {}} />
+                  <FitBounds bounds={map.bounds} />
+                  <MapResize bounds={map.bounds} fitKey="route" />
+                </MapContainer>
+              </div>
+              <RouteProfile points={data} slopes={analysis.slopes} up={s.elevationRange > 0 ? s.totalAscent : null} down={s.totalDescent} title="Elevation" onHover={setRouteHover} className="mt-2 h-36" />
+            </>
+          ) : <p className="text-slate-600">This file has a single point, so there is no path to show.</p>}
+        </div>
+        <div className={CARD + ' self-start'}>
+          <h3 className="text-lg font-semibold break-words">{trailName}</h3>
+          <dl className="mt-3 grid grid-cols-3 gap-2 text-sm">
+            {[['Length', `${s.totalDistance.toFixed(1)} km`], ['Ascent', `${Math.round(s.totalAscent)} m`], ['Descent', `${Math.round(s.totalDescent)} m`]].map(([label, value]) => (
+              <div key={label}><dt className="text-slate-500">{label}</dt><dd className="font-semibold text-slate-900">{value}</dd></div>
+            ))}
+          </dl>
+          <p className="mt-3 text-sm text-slate-600">
+            {isLoopTrail(data) ? 'It ends where it starts.' : 'It ends in a different place from where it starts.'}
+            {startKm > 0 && ` Shown from km ${startKm.toFixed(1)}, where you start.`}
+            {recorded && ' A recorded hike: the results also compare it with the plan.'}
+          </p>
+          <button type="button" className={BTN_PRIMARY + ' mt-4 w-full'} onClick={() => setStep(STEP.details)}>Continue to details</button>
+        </div>
+      </div>
+      <button type="button" className="mt-3 text-sm text-slate-600 underline" onClick={() => setStep(STEP.start)}>← Back to the start</button>
+    </section>
+  );
+
+  // ---------- Details: main planning parameters ----------
   const planModes = [
     ['km', 'By max km per day', 'Each day ends at this distance, or earlier before sunset.'],
     ['hours', 'By max hiking hours per day', 'Each day ends at this hiking time (breaks included), or earlier before sunset.'],
@@ -1878,18 +1942,14 @@ export default function TrailAnalyzer() {
       hint={[hint, kmCapText].filter(Boolean).join(' ')}
       value={maxDayKm} onChange={(v) => setMaxDayKm(clampNumber(v, MAX_DAY_KM_MIN, MAX_DAY_KM_MAX))} {...props} />
   );
-  const readOnlyNote = readOnly && (
-    <p className="mb-3 rounded-xl bg-sky-50 border border-sky-200 text-sky-900 text-sm px-3 py-2">
-      <strong>Shared plan, read only.</strong> You can look at everything, but not change the settings.
-    </p>
-  );
   const stepPlan = s && (
     <section className="max-w-xl mx-auto">
       {readOnlyNote}
+      <h2 className="text-2xl font-semibold mb-3">Hike plan details</h2>
       <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 sm:p-6">
         <fieldset disabled={readOnly} className="min-w-0 disabled:opacity-80">
         <p className="text-sm text-slate-500">Trail</p>
-        <h2 className="text-xl font-semibold break-words">{trailName}</h2>
+        <h3 className="text-xl font-semibold break-words">{trailName}</h3>
         <p className="text-sm text-slate-600 mt-1">
           {s.totalDistance.toFixed(1)} km · ↑ {Math.round(s.totalAscent)} m · ↓ {Math.round(s.totalDescent)} m
         </p>
@@ -2014,13 +2074,13 @@ export default function TrailAnalyzer() {
             type="button"
             className={BTN_PRIMARY}
             disabled={!canCalculate}
-            onClick={() => { setTab('overview'); setStep(3); }}
+            onClick={() => { setTab('overview'); setStep(STEP.results); }}
           >
             {readOnly ? 'Show results' : 'Calculate Plan'}
           </button>
         </div>
       </div>
-      <button type="button" className="mt-3 text-sm text-slate-600 underline" onClick={() => setStep(1)}>{planning ? '← Back to the route planner' : '← Choose another file'}</button>
+      <button type="button" className="mt-3 text-sm text-slate-600 underline" onClick={() => setStep(STEP.route)}>← Back to the route</button>
     </section>
   );
 
@@ -2325,7 +2385,7 @@ export default function TrailAnalyzer() {
     </div>
   );
 
-  // ---------- Step 3: results ----------
+  // ---------- Results ----------
   // Overview (#81): difficulty, the trip at a glance, duration, then the climb data
   const DIFFICULTY_TEXT = { Hard: 'text-red-700', Moderate: 'text-amber-700', 'Easy to Moderate': 'text-emerald-700' };
   const overviewTab = s && timing && (
@@ -2400,7 +2460,7 @@ export default function TrailAnalyzer() {
     waterPoints: { status: r.waterPoints.status, points: waterShown(r.waterPoints.points), source: r.waterPoints.fixedDate ? 'israel' : 'osm' },
     resupply: { status: r.resupply.status, points: resupplyShown(r.resupply.points, r.resupply.fixedDate), source: r.resupply.fixedDate ? 'israel' : 'osm' },
   });
-  const compareRoutes = step === 3 && tab === 'compare' && analysis && timing ? {
+  const compareRoutes = step === STEP.results && tab === 'compare' && analysis && timing ? {
     a: compareRoute({ analysis, timing, dayPlan, daylight, finishAt, dayWeather, keySections, countries, waterPoints, resupply, t: timeProfile.t }),
     b: secondRoute && compareRoute(secondRoute),
   } : null;
@@ -3566,6 +3626,7 @@ export default function TrailAnalyzer() {
     <section>
       <div className="flex flex-wrap items-end justify-between gap-2 mb-3">
         <div className="min-w-0">
+          <p className="text-sm text-slate-500">Hike plan results</p>
           <h2 className="text-xl sm:text-2xl font-semibold break-words">{trailName}</h2>
           <p className="text-sm text-slate-600">
             {s.totalDistance.toFixed(1)} km · {effectiveDays} {effectiveDays === 1 ? 'day' : 'days'} · {formatDuration(timing.minutes)}
@@ -3937,9 +3998,8 @@ export default function TrailAnalyzer() {
     </div>
   );
 
-  const steps = [[1, 'File'], [2, 'Plan'], [3, 'Results']];
-  const resultsShown = Boolean(step === 3 && stepResults);
-  if (showReport && step === 3 && reportView) return reportView;
+  const resultsShown = Boolean(step === STEP.results && stepResults);
+  if (showReport && step === STEP.results && reportView) return reportView;
   return (
     <div className={`min-h-screen bg-slate-50 text-slate-800 ${landscape === 'rotated' ? 'force-landscape' : ''}`}>
       <header className="sticky top-0 z-[1500] bg-white border-b border-slate-200">
@@ -3951,14 +4011,16 @@ export default function TrailAnalyzer() {
             <span className="hidden sm:inline">GPX Hike Planner</span>
           </h1>
           <ol className="flex items-center gap-1 text-sm">
-            {steps.map(([n, label]) => {
-              const reachable = n === 1 || (n === 2 && analysis) || (n === 3 && canCalculate);
+            {STEP_NAMES.map(([n, label]) => {
+              const reachable = canOpen(n);
               return (
                 <li key={n}>
                   <button
                     type="button"
                     disabled={!reachable}
-                    onClick={() => goToStep(n)}
+                    onClick={() => setStep(n)}
+                    title={label}
+                    aria-label={`Step ${n}: ${label}`}
                     aria-current={step === n ? 'step' : undefined}
                     className={`flex items-center gap-1 px-2 py-1 rounded-full ${step === n ? 'bg-emerald-600 text-white' : reachable ? 'text-slate-700 hover:bg-slate-100' : 'text-slate-400'}`}
                   >
@@ -4028,8 +4090,9 @@ export default function TrailAnalyzer() {
         </div>
       </header>
       <main className="max-w-6xl mx-auto px-3 sm:px-4 py-4 sm:py-6">
-        {step === 1 && !planning && stepFile}
-        {step === 1 && planning && (
+        {step === STEP.start && stepStart}
+        {step === STEP.route && !planning && stepRoute}
+        {step === STEP.route && planning && (
           <PlanHike
             pace={{ movingSpeed, packWeight, bodyWeight, breakPerKm, breakPer100m, packBreakRate }}
             startDateTime={startDateTime}
@@ -4039,12 +4102,18 @@ export default function TrailAnalyzer() {
             baseLayer={baseLayer}
             onBaseLayer={(name) => changeFilter('baseLayer', name)}
             online={online}
-            onOpen={(file, { oneDay }) => { if (oneDay) setPlanMode('daylight'); loadFile(file); }}
-            onBack={() => setPlanning(false)}
+            onShown={setShownRoute}
+            onOpen={(file, { oneDay, route }) => {
+              // The same route again: keep the details that were filled in
+              if (route === plannedRoute && file.name === fileName) { setStep(STEP.details); return; }
+              if (oneDay) setPlanMode('daylight');
+              loadFile(file, null, false, route);
+            }}
+            onBack={() => setStep(STEP.start)}
           />
         )}
-        {step === 2 && stepPlan}
-        {step === 3 && stepResults}
+        {step === STEP.details && stepPlan}
+        {step === STEP.results && stepResults}
       </main>
       {showParams && paramsSheet}
       {calDialog}

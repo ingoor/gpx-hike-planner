@@ -1,4 +1,4 @@
-// Small elevation preview of a planned route, coloured by slope like the map in the analysis.
+// Small elevation preview of a route in the Route step, coloured by slope like the map in the analysis.
 // onHover gets the point under the mouse or finger, or null.
 import { useMemo } from 'react';
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
@@ -12,9 +12,9 @@ function ProfileLabel({ active, payload }) {
   return <div className="rounded bg-white border border-slate-300 px-2 py-1 text-xs text-slate-800">km {p.distance.toFixed(1)} · {Math.round(p.elevation)} m</div>;
 }
 
-export function RouteProfile({ route, title, onHover, className = '' }) {
+// up, down: metres; up is null when the heights are not known. slopes: of each stretch, null in a gap
+export function RouteProfile({ points, slopes = null, up, down, title, onHover, className = '' }) {
   const { data, stops, low, high, ticks } = useMemo(() => {
-    const { points } = route;
     const step = Math.max(1, points.length / POINTS_MAX);
     const picked = Array.from({ length: Math.ceil(points.length / step) }, (_, i) => points[Math.floor(i * step)]);
     if (picked[picked.length - 1] !== points[points.length - 1]) picked.push(points[points.length - 1]);
@@ -25,14 +25,14 @@ export function RouteProfile({ route, title, onHover, className = '' }) {
     const first = Math.floor(low / gap);
     const ticks = Array.from({ length: Math.floor(high / gap) + 2 - first }, (_, i) => (first + i) * gap);
     return {
-      data: picked, stops: buildSlopeGradientStops(points, computeSegmentSlopes(points)),
+      data: picked, stops: buildSlopeGradientStops(points, slopes ?? computeSegmentSlopes(points)),
       low, high, ticks,
     };
-  }, [route]);
-  if (route.up === null) return <p className="text-sm text-slate-600">The heights could not be loaded, so there is no elevation preview.</p>;
+  }, [points, slopes]);
+  if (up === null) return <p className="mt-2 text-sm text-slate-600">No heights are known for this route, so there is no elevation preview.</p>;
   return (
     <div className={`flex flex-col ${className}`}>
-      <p className="text-xs text-slate-600 mb-1"><strong className="text-slate-900">{title}</strong> · ↑ {Math.round(route.up)} m · ↓ {Math.round(route.down)} m · lowest {Math.round(low)} m · highest {Math.round(high)} m</p>
+      <p className="text-xs text-slate-600 mb-1"><strong className="text-slate-900">{title}</strong> · ↑ {Math.round(up)} m · ↓ {Math.round(down)} m · lowest {Math.round(low)} m · highest {Math.round(high)} m</p>
       <div className="flex-1 min-h-0 select-none" style={{ touchAction: 'pan-y' }}>
         <ResponsiveContainer width="100%" height="100%">
           <AreaChart data={data} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}

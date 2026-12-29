@@ -1,6 +1,6 @@
 // Plan a hike without a file (#107, #110): choose a start on the map, waypoints the route must touch, a loop, a route
 // from A to B or out and back, and limits; compare up to three routes, change one by dragging its line (#108), and
-// open it in the analysis or save it as GPX.
+// go on with it to the details, or save it as GPX.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Circle, CircleMarker, LayersControl, MapContainer, Marker, Polyline, Popup, ScaleControl, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
@@ -46,7 +46,7 @@ const ERRORS = {
 
 const errorText = ({ code, n }) => { const text = ERRORS[code] ?? ERRORS.load; return typeof text === 'function' ? text(n) : text; };
 
-// What was planned last stays while the app is open, so "Choose another file" leads back to the same routes
+// What was planned last stays while the app is open, so the Route step leads back to the same routes
 let kept = { result: null, chosen: 0, place: '' };
 
 const clock = (d) => d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
@@ -267,7 +267,7 @@ function RouteDetails({ route }) {
 }
 
 // pace: { movingSpeed, packWeight, bodyWeight, breakPerKm, breakPer100m, packBreakRate } from Hike Plan Parameters
-export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBeforeSunset, times, baseLayer, onBaseLayer, online, onOpen, onBack }) {
+export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBeforeSunset, times, baseLayer, onBaseLayer, online, onShown, onOpen, onBack }) {
   const [form, setForm] = useState(() => ({ ...DEFAULTS, start: null, finish: null, view: FIRST_VIEW, ...loadPlannerForm() }));
   const change = (part) => setForm((f) => ({ ...f, ...part }));
   useEffect(() => { savePlannerForm(form); }, [form]);
@@ -430,6 +430,7 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
   const route = result?.routes[chosen];
   const outdated = Boolean(result) && JSON.stringify(result.req) !== JSON.stringify(req);
   const sameType = result?.type === type;
+  useEffect(() => { onShown(route ?? null); }, [route, onShown]);
   const roadsEverywhere = result?.type === 'loop' && !outdated && !(result.req.startWithin > 0) && result.routes.every((r) => r.overRoadM > 0);
   const moveStart = () => { change({ startWithin: 3 }); run({ wish: { ...req, startWithin: 3 } }); };
   const autoName = route ? `${{ loop: 'Loop', direct: 'Route', back: 'Out and back' }[result.type]} ${route.km.toFixed(1)} km${placeName ? ` ${placeName}` : ''}` : '';
@@ -438,7 +439,7 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
   const fileName = `${safeFileName(routeName)}.gpx`;
   const open = () => {
     if (result.byTime) onStartDateTime(result.startAt);
-    onOpen(new File([gpx()], fileName, { type: 'application/gpx+xml' }), { oneDay: result.byTime });
+    onOpen(new File([gpx()], fileName, { type: 'application/gpx+xml' }), { oneDay: result.byTime, route });
   };
 
   // ---------- Map over the whole screen ----------
@@ -488,8 +489,7 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
 
   return (
     <section>
-      <button type="button" className="text-sm text-slate-600 underline" onClick={onBack}>← Back to the file screen</button>
-      <h2 className="text-2xl font-semibold mt-2 mb-3">Plan a new hike</h2>
+      <h2 className="text-2xl font-semibold mb-3">Plan the hike path</h2>
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_24rem]">
         <div className={maximized ? 'fixed inset-0 z-[2000] bg-white p-2 sm:p-3 flex flex-col' : 'lg:sticky lg:top-18 self-start scroll-mt-16'} ref={mapRef}>
           {maximized && (result || progress || ready || error) && (
@@ -563,7 +563,7 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
               <MapButton label="Redo" disabled={!future.length} onClick={redo}><path d="M11 2l3 3-3 3M14 5H6.5a4 4 0 0 0 0 8H10" /></MapButton>
             </div>
           </div>
-          {route && <RouteProfile route={route} title={`Route ${chosen + 1}`} onHover={setHover} className="mt-2 h-36 shrink-0" />}
+          {route && <RouteProfile points={route.points} up={route.up} down={route.down} title={`Route ${chosen + 1}`} onHover={setHover} className="mt-2 h-36 shrink-0" />}
         </div>
 
         <div className="grid gap-4 self-start">
@@ -719,7 +719,7 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
               <label className={LABEL + ' mt-4'} htmlFor="planName">Name</label>
               <input id="planName" className={INPUT} value={name ?? autoName} onChange={(e) => setName(e.target.value)} />
               <div className="mt-3 flex flex-wrap gap-2">
-                <button type="button" className={BTN_PRIMARY + ' flex-1'} onClick={open}>Open in the analysis</button>
+                <button type="button" className={BTN_PRIMARY + ' flex-1'} onClick={open}>Continue to details</button>
                 <button type="button" className={BTN_SECONDARY} onClick={() => downloadText(gpx(), fileName)}>Save GPX</button>
               </div>
               <p className={HINT + ' !mt-3'}>From OpenStreetMap, not checked on the ground. A new fence, a locked gate or a closed firing zone may not be on the map: check locally before you go. Heights: Terrain Tiles (Mapzen, SRTM) or Open-Meteo.</p>
@@ -727,6 +727,7 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
           )}
         </div>
       </div>
+      <button type="button" className="mt-3 text-sm text-slate-600 underline" onClick={onBack}>← Back to the start</button>
     </section>
   );
 }
