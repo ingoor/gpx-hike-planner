@@ -342,7 +342,7 @@ function RouteCard({ route, title, index, chosen, onChoose, type, mixed, byTime,
           Reverse
         </button>
       )}
-      <button type="button" className={action} disabled={saved === 'busy' || saved === 'yes'} onClick={onSave} aria-label={`Save ${title} for later`} title="Puts this route on the list of recent plans in 1 Start">
+      <button type="button" className={action} disabled={saved === 'busy' || saved === 'yes'} onClick={onSave} aria-label={`Save ${title} for later`} title="Puts this route in Saved in 1 Start, where it stays until you delete it">
         <svg viewBox="0 0 16 16" className="w-4 h-4" fill={saved === 'yes' ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true"><path d="M4 2h8v12l-4-3-4 3z" /></svg>
         {{ busy: 'Saving…', yes: 'Saved' }[saved] ?? 'Save for later'}
       </button>

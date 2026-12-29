@@ -87,8 +87,10 @@ export function buildRouteGpx(name, points) {
   ].join('\n');
 }
 
-export function downloadText(text, fileName, type = 'application/gpx+xml') {
-  const url = URL.createObjectURL(new Blob([text], { type }));
+export const downloadText = (text, fileName, type = 'application/gpx+xml') => downloadBlob(new Blob([text], { type }), fileName);
+
+export function downloadBlob(blob, fileName) {
+  const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
   a.download = fileName;

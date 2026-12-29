@@ -19,7 +19,9 @@ import CompareTab from './CompareTab.jsx';
 import { FoundChoice, FoundPicker } from './FoundRoutes.jsx';
 import { useSecondRoute } from './useSecondRoute.js';
 import { HINT, INPUT, LABEL, BTN_PRIMARY, BTN_SECONDARY, CARD, Section, Card, Stat, DifficultyBadge } from './ui.jsx';
-import { listPlans, savePlan, deletePlan, planId } from './savedPlans.js';
+import { listPlans, savePlan, deletePlan, planId, setPlanSaved, addPlans, protectStorage } from './savedPlans.js';
+import { isBackupFile, readBackup } from './planBackup.js';
+import PlanLists, { Bookmark } from './PlanLists.jsx';
 import { fetchCountries } from './countries.js';
 import PlanHike, { chooseRoute } from './PlanHike.jsx';
 import { findHeights, hasHeights, putHeights } from './trailHeights.js';
@@ -1145,7 +1147,7 @@ export default function TrailAnalyzer() {
   // planner }], a, b, c (which ones; b null: compared with `second`; c null: only two) }. null: the open trail is compared.
   const [found, setFound] = useState(null);
   // A plan opened from a shared link is read-only (#68): everything can be looked at, no setting changed.
-  // It stays read-only when opened again from Recent plans.
+  // It stays read-only when opened again from Start.
   const [readOnly, setReadOnly] = useState(false);
   // A shared plan link (#58): "#plan=…" opens the plan, then the link part is removed from the address
   useEffect(() => {
@@ -1157,6 +1159,36 @@ export default function TrailAnalyzer() {
       else setError('This plan link is incomplete or damaged. Ask for the link again, or for the plan file.');
     });
   }, []);
+
+  // Asks the browser not to delete the plans when storage runs low; the lists then show its answer
+  const askToProtect = () => protectStorage().then(() => setSavedPlans((x) => [...x]));
+  // Adds the plans of a backup file to the lists in Start
+  const [backupNote, setBackupNote] = useState(null); // { text } or { error }: the outcome, shown with the lists
+  const restoreBackup = async (file) => {
+    setError('');
+    setBackupNote(null);
+    setLoading(true);
+    try {
+      const { plans, damaged } = await readBackup(file);
+      const { added, updated, unchanged, overflow } = await addPlans(plans);
+      const parts = [
+        `${added} ${added === 1 ? 'plan' : 'plans'} added`,
+        updated && `${updated} updated`,
+        unchanged && `${unchanged} already here`,
+      ].filter(Boolean).join(', ');
+      const extra = [
+        overflow && ` Recent is full, so ${overflow} ${overflow === 1 ? 'was' : 'were'} put in Saved.`,
+        damaged && ` ${damaged} damaged ${damaged === 1 ? 'entry was' : 'entries were'} left out.`,
+      ].filter(Boolean).join('');
+      setBackupNote({ text: `Backup opened: ${parts}.${extra}` });
+      setSavedPlans(await listPlans());
+      askToProtect();
+    } catch (e) {
+      setBackupNote({ error: /backup/.test(e?.message) ? e.message : 'The plans could not be stored. The storage of this browser may be full.' });
+    } finally {
+      setLoading(false);
+    }
+  };
 
   // Shows a loaded trail in the Route step. planner: what the planner showed when the plan was saved, or null
   const openSession = (trail, name, planner) => {
@@ -1176,6 +1208,7 @@ export default function TrailAnalyzer() {
   // put back. `planned`: the file is a route of the Route step, { route, name, planner }: go on to Details.
   const loadFile = async (file, restore = null, fromLink = false, planned = null) => {
     if (!file) return;
+    if (isBackupFile(file)) { await restoreBackup(file); return; }
     let locked = fromLink || Boolean(restore?.readOnly);
     setReadOnly(locked);
     setShowParams(false);
@@ -1359,6 +1392,13 @@ export default function TrailAnalyzer() {
     }
   };
 
+  // Moves a plan between Saved, which is never deleted automatically, and Recent
+  const keepPlan = async (id, saved) => {
+    const ok = await setPlanSaved(id, saved);
+    setSavedPlans(await listPlans());
+    if (ok && saved) askToProtect();
+    setBackupNote(ok ? null : { error: 'This plan could not be moved. The storage of this browser may be full.' });
+  };
   const data = analysis?.points ?? [];
   const s = analysis?.stats;
   const hoverPoint = hover && data[hover.index] ? data[hover.index] : null;
@@ -1884,7 +1924,7 @@ export default function TrailAnalyzer() {
       } catch { return false; }
     }
     const ok = await savePlan({ ...plan, saved: true });
-    if (ok) setSavedPlans(await listPlans());
+    if (ok) { setSavedPlans(await listPlans()); askToProtect(); }
     return ok;
   };
   const planKey = (step === STEP.results || (step === STEP.compare && !found)) && analysis && loadedFile ? JSON.stringify([planSettings, dayEnds]) : null;
@@ -1894,7 +1934,7 @@ export default function TrailAnalyzer() {
     const [settings, ends] = JSON.parse(planKey);
     const timer = setTimeout(async () => {
       const ok = await savePlan(openPlan(file, settings, ends));
-      if (ok) setSavedPlans(await listPlans());
+      if (ok) { setSavedPlans(await listPlans()); askToProtect(); }
     }, 500);
     return () => clearTimeout(timer);
   }, [planKey, analysis, effectiveDays, loadedFile, waterCache, resupplyCache, dayWeather.status, countries.status, readOnly, current, foundHeights]); // eslint-disable-line react-hooks/exhaustive-deps -- openPlan reads only these
@@ -1908,7 +1948,7 @@ export default function TrailAnalyzer() {
   const stepStart = (
     <section className="max-w-3xl mx-auto">
       <h2 className="text-2xl font-semibold mb-1">How would you like to start?</h2>
-      <p className="text-slate-600 mb-4">{savedPlans.length > 0 ? 'Load a trail you have, plan a new one, or open a recent plan.' : 'Load a trail you have, or plan a new one.'}</p>
+      <p className="text-slate-600 mb-4">{savedPlans.length > 0 ? 'Load a trail you have, plan a new one, or open one of your plans.' : 'Load a trail you have, or plan a new one.'}</p>
       <div className="grid gap-3 sm:grid-cols-2">
         <label
           className={`flex flex-col items-center justify-center text-center px-4 py-8 rounded-2xl border-2 border-dashed cursor-pointer transition-colors ${dragOver ? 'bg-emerald-50 border-emerald-500' : 'bg-white border-slate-300 hover:border-emerald-400 hover:bg-emerald-50/40'}`}
@@ -1921,7 +1961,7 @@ export default function TrailAnalyzer() {
           </svg>
           <span className="mt-3 text-lg font-medium">Load a GPX or FIT file</span>
           <span className="mt-1 text-sm text-slate-500">Select or drop a file. Recorded files (FIT, or GPX with times) also unlock Planned vs Actual</span>
-          <input type="file" className="hidden" accept=".gpx,.fit" onChange={handleFileUpload} />
+          <input type="file" className="hidden" accept=".gpx,.fit,.json" onChange={handleFileUpload} />
         </label>
         <button type="button" onClick={() => { setPlanning(true); setSession(NEW_HIKE); setStep(STEP.route); }}
           className="flex flex-col items-center justify-center text-center px-4 py-8 rounded-2xl border-2 border-slate-300 bg-white hover:border-emerald-400 hover:bg-emerald-50/40 cursor-pointer">
@@ -1944,29 +1984,8 @@ export default function TrailAnalyzer() {
           Continue with {trailName}
         </button>
       )}
-      {savedPlans.length > 0 && (
-        <div className="mt-6">
-          <h3 className="font-semibold text-slate-900">Recent plans</h3>
-          <ul className="mt-2 divide-y divide-slate-200 rounded-2xl border border-slate-200 bg-white overflow-hidden">
-            {savedPlans.map((p) => (
-              <li key={p.id} className="flex items-center">
-                <button type="button" className="flex-1 min-w-0 text-left px-4 py-3 hover:bg-emerald-50" onClick={() => openSavedPlan(p)} disabled={loading}>
-                  <span className="block font-medium text-slate-900 truncate">{p.trailName || p.fileName}</span>
-                  <span className="block text-xs text-slate-500">
-                    {p.distanceKm.toFixed(1)} km · {p.days} {p.days === 1 ? 'day' : 'days'}
-                    {p.settings?.startDateTime && ` · start ${formatDateTime(new Date(p.settings.startDateTime))}`}
-                  </span>
-                  {p.readOnly && <span className="mt-1 inline-block text-xs rounded-full bg-sky-100 text-sky-900 px-2 py-0.5">Shared with you · read only</span>}
-                </button>
-                <button type="button" className="px-4 py-3 text-slate-400 hover:text-red-600" onClick={() => removeSavedPlan(p.id)} aria-label={`Delete ${p.trailName || p.fileName}`} title="Delete">
-                  <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" /></svg>
-                </button>
-              </li>
-            ))}
-          </ul>
-          <p className="text-xs text-slate-500 mt-1">Plans are saved automatically, only in this browser on this device. Tap one to open it.</p>
-        </div>
-      )}
+      <PlanLists plans={savedPlans} busy={loading} note={backupNote} setNote={setBackupNote}
+        onOpen={openSavedPlan} onKeep={keepPlan} onDelete={removeSavedPlan} onRestore={restoreBackup} />
     </section>
   );
 
@@ -3580,7 +3599,7 @@ export default function TrailAnalyzer() {
           <button type="button" className="text-2xl leading-none px-2 text-slate-500" aria-label="Close" onClick={() => setShare(null)}>×</button>
         </div>
         <div className="px-4 sm:px-6 py-4 space-y-5 text-sm">
-          <p className="text-slate-600">The trail and every setting (start, days, pace, pack, water) open the same way on another device. The plan then shows under Recent plans there.</p>
+          <p className="text-slate-600">The trail and every setting (start, days, pace, pack, water) open the same way on another device. The plan then shows under Recent in Start there.</p>
           <div>
             <h3 className="font-semibold mb-1">Link</h3>
             {share.status === 'building' && <p className="text-slate-500">Making the link…</p>}
@@ -3699,7 +3718,7 @@ export default function TrailAnalyzer() {
             {installEvent && <button type="button" className="ml-2 underline" onClick={async () => { installEvent.prompt(); await installEvent.userChoice.catch(() => {}); setInstallEvent(null); }}>Install the app</button>}
             {!installEvent && <span className="block text-slate-500">To add it to the home screen: Android Chrome menu ⋮ → Install app; iPhone Safari Share → Add to Home Screen.</span>}
           </li>
-          <li><span className="font-medium">Plan:</span> saved on this device with its weather and water points (Recent plans).</li>
+          <li><span className="font-medium">Plan:</span> saved on this device with its weather and water points (Saved or Recent in Start).</li>
           <li>
             <span className="font-medium">Map:</span> map areas you look at are kept.{' '}
             {tileDl?.status === 'busy' ? (
@@ -3720,6 +3739,7 @@ export default function TrailAnalyzer() {
     </Card>
   );
 
+  const shownPlan = loadedFile && savedPlans.find((p) => p.id === planId(loadedFile.name, loadedFile.size));
   const stepResults = s && timing && (
     <section>
       <div className="flex flex-wrap items-end justify-between gap-2 mb-3">
@@ -3733,6 +3753,13 @@ export default function TrailAnalyzer() {
         </div>
         <div className="flex flex-wrap gap-2 items-center">
           {/* Saved plans open with their saved weather and points; Refresh in the menu loads them again (#63) */}
+          {shownPlan && (
+            <button type="button" className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-slate-300 bg-white text-sm font-medium text-slate-700 hover:bg-slate-100"
+              aria-pressed={shownPlan.saved} onClick={() => keepPlan(shownPlan.id, !shownPlan.saved)}
+              title={shownPlan.saved ? 'In your Saved list. Press to move it back to Recent' : 'Recent plans are replaced by newer ones. Press to keep this plan in Saved'}>
+              <Bookmark filled={shownPlan.saved} />{shownPlan.saved ? 'Saved' : 'Save'}
+            </button>
+          )}
           {readOnly && <span className="text-xs rounded-full bg-sky-100 text-sky-900 px-3 py-1" title="Opened from a shared link: you can look at everything, but not change the settings">Shared plan · read only</span>}
           {!online && <span className="text-xs rounded-full bg-amber-100 text-amber-900 px-3 py-1" title="Weather, water points and other online data are the ones saved with the plan">Offline: saved data</span>}
         </div>
