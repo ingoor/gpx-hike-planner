@@ -257,9 +257,8 @@ export function pointAt(g, e, p) {
   return [g.lat[n[k]] + f * (g.lat[n[k + 1]] - g.lat[n[k]]), g.lon[n[k]] + f * (g.lon[n[k + 1]] - g.lon[n[k]])];
 }
 
-// The nearest place on every connected part: Map part -> { e, p, m (metres away) }
-function nearestByPart(g, lat, lon, only = null) {
-  const best = new Map();
+// Calls found(part, place) with the nearest place on every way: { e, p, m (metres away) }
+function nearestOnEach(g, lat, lon, only, found) {
   for (let e = 0; e < g.nE; e++) {
     if ((g.eShut[e] && g.ways[g.eWay[e]].c === 'P') || (only && !only(e))) continue;
     const n = g.ways[g.eWay[e]].nodes;
@@ -282,11 +281,28 @@ function nearestByPart(g, lat, lon, only = null) {
       else if (openBetween(g, e, hit.p, g.eB[e])) id = g.part[g.v2[e]];
       else continue;
     }
-    const old = best.get(id);
-    if (!old || hit.d < old.m) best.set(id, { e, p: hit.p, m: hit.d });
+    found(id, { e, p: hit.p, m: hit.d * M_PER_DEG });
   }
-  for (const b of best.values()) b.m *= M_PER_DEG;
+}
+// The nearest place on every connected part: Map part -> place
+function nearestByPart(g, lat, lon, only = null) {
+  const best = new Map();
+  nearestOnEach(g, lat, lon, only, (id, place) => { if (!(best.get(id)?.m <= place.m)) best.set(id, place); });
   return best;
+}
+// The nearest places on several ways of one part, the nearest first: a point set beside a street may be meant for the
+// path next to it. Only places up to `more` metres farther away than the nearest one.
+export function placesNear(g, [lat, lon], part, more, count) {
+  const list = [];
+  nearestOnEach(g, lat, lon, null, (id, place) => { if (id === part) list.push(place); });
+  list.sort((a, b) => a.m - b.m);
+  const out = [];
+  for (const x of list) {
+    if (out.length === count || x.m > list[0].m + more) break;
+    const at = pointAt(g, x.e, x.p);
+    if (out.every((y) => metres(...at, ...y.at) > 1)) out.push({ ...x, at });
+  }
+  return out;
 }
 
 // Places for all the given points on one connected part of the network, moved as little as possible.
@@ -402,6 +418,7 @@ export function createWalked(g) {
   return {
     edges,
     parts,
+    has: ({ e, p }) => Boolean(edges[e]) && (!parts.has(e) || parts.get(e).some(([a, b]) => p >= a - 1e-9 && p <= b + 1e-9)),
     add(pieces) {
       for (const x of pieces) {
         const lo = Math.min(x.from, x.to); const hi = Math.max(x.from, x.to);
@@ -784,7 +801,7 @@ function splitAt(g, pieces, m) {
 }
 
 // Where b goes back over the end of a, both are shortened. Changes the two lists.
-function cutTurnBack(a, b) {
+export function cutTurnBack(a, b) {
   while (a.length && b.length) {
     const x = a[a.length - 1]; const y = b[0];
     if (x.e !== y.e || Math.abs(x.to - y.from) > 1e-9 || (x.to > x.from) === (y.to > y.from)) return;

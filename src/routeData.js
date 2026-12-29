@@ -51,11 +51,11 @@ export function cellsFor(req, widen = 1) {
   return new Map(cells.map(([key, near]) => [key, near || cells.length <= FULL_CELLS ? 'full' : 'rough']));
 }
 
-// Cells for changing a route by hand: those the route runs through, and all around the points given
-export function cellsAlong(points, around, have) {
+// Cells for changing a route by hand: those the route runs through, and those within `margin` metres around the points given
+export function cellsAlong(points, around, have, margin = NEAR_M / 2) {
   const key = ([lat, lon]) => `${Math.floor(lat / CELL)}/${Math.floor(lon / CELL)}`;
   const cells = new Map(points.map((p) => { const k = key(p); return [k, have.get(k) ?? 'full']; }));
-  const d = NEAR_M / 2 / 111195;
+  const d = margin / 111195;
   for (const [lat, lon] of around) {
     for (const y of [-1, 0, 1]) for (const x of [-1, 0, 1]) cells.set(key([lat + y * d, lon + (x * d) / Math.cos((lat * Math.PI) / 180)]), 'full');
   }
@@ -106,35 +106,55 @@ export function networkQuery(box, detail) {
     + `(way["landuse"="military"]${b};way["military"]${b};relation["landuse"="military"]${b};relation["military"]${b};);out geom qt;`;
 }
 
-// One request, trying each server in turn. onBytes(n): bytes received so far
+// One request. A server that has not begun to answer after a while gets company from the next one; the first whole
+// answer counts. onBytes(n): bytes received so far
+const PATIENCE_MS = 12000;
 async function ask(query, signal, onBytes) {
   const errors = [];
-  for (const url of OVERPASS_URLS) {
-    if (signal.aborted) break;
-    try {
-      const res = await fetch(url, { method: 'POST', body: new URLSearchParams({ data: query }), signal: AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]) });
-      if (!res.ok) throw new Error(`status ${res.status}`);
-      const chunks = [];
-      let n = 0;
-      const reader = res.body.getReader();
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        chunks.push(value);
-        n += value.length;
-        onBytes(n);
-      }
-      const json = JSON.parse(await new Blob(chunks).text());
-      // A remark about an error means the answer is cut short: paths would be missing without a sign of it
-      if (!Array.isArray(json.elements) || /error/i.test(json.remark || '')) throw new Error(json.remark || 'no elements');
-      return json.elements;
-    } catch (e) {
-      if (signal.aborted) throw e;
-      errors.push(`${new URL(url).hostname}: ${e.message}`);
+  const stop = new AbortController(); // ends the other requests once one has answered
+  const one = async (url, started) => {
+    const res = await fetch(url, { method: 'POST', body: new URLSearchParams({ data: query }), signal: AbortSignal.any([signal, stop.signal, AbortSignal.timeout(TIMEOUT_MS)]) });
+    if (!res.ok) throw new Error(`status ${res.status}`);
+    const chunks = [];
+    let n = 0;
+    const reader = res.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      started();
+      chunks.push(value);
+      n += value.length;
+      onBytes(n);
     }
-  }
+    const json = JSON.parse(await new Blob(chunks).text());
+    // A remark about an error means the answer is cut short: paths would be missing without a sign of it
+    if (!Array.isArray(json.elements) || /error/i.test(json.remark || '')) throw new Error(json.remark || 'no elements');
+    return json.elements;
+  };
+  const elements = await new Promise((resolve) => {
+    let next = 0; let open = 0;
+    const begin = () => {
+      if (next === OVERPASS_URLS.length) { if (!open) resolve(null); return; }
+      const url = OVERPASS_URLS[next];
+      next += 1; open += 1;
+      let waiting = true;
+      const goOn = () => { if (waiting && !stop.signal.aborted) { waiting = false; begin(); } };
+      const timer = setTimeout(goOn, PATIENCE_MS);
+      const answered = () => { waiting = false; clearTimeout(timer); };
+      one(url, answered).then(resolve, (e) => {
+        clearTimeout(timer);
+        open -= 1;
+        if (signal.aborted) { resolve(null); return; }
+        errors.push(`${new URL(url).hostname}: ${e.message}`);
+        if (waiting) goOn(); else if (!open) { waiting = true; goOn(); }
+      });
+    };
+    begin();
+  });
+  stop.abort();
   signal.throwIfAborted();
-  throw new Error(errors.join('; '));
+  if (!elements) throw new Error(errors.join('; '));
+  return elements;
 }
 
 // Car parks open to everyone around a point: [[lat, lon]]

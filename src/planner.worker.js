@@ -7,7 +7,7 @@ import { addElements, buildGraph, createStore, fromTrack, inMilitaryArea } from 
 import { boxesOf, cellsAlong, cellsFor, loadCells, loadParking } from './routeData.js';
 import { heightAt, loadHeights, onlineHeights, profile, samplePlaces } from './elevation.js';
 import { editStretch, trackPoint } from './trackEdit.js';
-import { PlanError, changeRoute, changeTrack, describe, findDirect, findLoops } from './routeSearch.js';
+import { PlanError, changeRoute, changeTrack, describe, findDirect, findInOrder, findLoops } from './routeSearch.js';
 
 const KEEP_NODES = 1500000; // with more map points than this in memory, a new area starts with an empty map
 
@@ -52,9 +52,9 @@ async function change(id, req, edit, signal) {
 async function changeLoaded(id, req, edit, signal) {
   const onProgress = (p) => postMessage({ id, type: 'progress', ...p });
   const { lo, hi, hold } = editStretch(edit.points, edit.vias, edit);
-  const near = edit.points.filter((p) => p.distance * 1000 > lo - 2000 && p.distance * 1000 < hi + 2000).map((p) => [p.lat, p.lon]);
+  const near = edit.points.filter((p) => p.distance * 1000 > lo - 500 && p.distance * 1000 < hi + 500).map((p) => [p.lat, p.lon]);
   const at = trackPoint(edit.points, hold);
-  const ctx = await prepare(cellsAlong(near, [edit.to, [at.lat, at.lon]].filter(Boolean), have), req, signal, onProgress);
+  const ctx = await prepare(cellsAlong(near, [edit.to, [at.lat, at.lon]].filter(Boolean), have, 1000), req, signal, onProgress);
   const heightsAt = async (places) => {
     if (ctx.heightAt) return places.map((p) => ctx.heightAt(p.lat, p.lon));
     return onlineHeights(places, signal).catch((e) => { if (signal.aborted) throw e; return null; });
@@ -75,13 +75,13 @@ async function plan(id, req, seen, signal) {
     // Routes shown before that the person wants others than
     ctx.seen = seen.map((track) => fromTrack(graph, track)).filter((x) => x?.length);
     onProgress({ stage: 'search', found: 0 });
-    const find = req.type === 'loop' ? findLoops : findDirect;
+    const find = req.inOrder ? findInOrder : req.type === 'loop' ? findLoops : findDirect;
     let found = await find(graph, req, ctx);
     if (!ctx.heightAt) {
       await addClimb(found.routes, req, signal, onProgress);
       // The search counted flat ground only: when the climbs make every loop too long for the time, search shorter ones
       const fastest = Math.min(...found.routes.map((r) => r.hours));
-      if (req.type === 'loop' && req.limit.hours && fastest > req.limit.hours) {
+      if (req.type === 'loop' && !req.inOrder && req.limit.hours && fastest > req.limit.hours) {
         const less = (0.95 * req.limit.hours) / fastest;
         found = await find(graph, { ...req, limit: { ...req.limit, hours: req.limit.hours * less }, maxKm: req.maxKm * less }, ctx);
         await addClimb(found.routes, req, signal, onProgress);
@@ -100,6 +100,7 @@ async function plan(id, req, seen, signal) {
   return {
     routes: found.routes.map((r) => describe(graph, r, req)),
     shortest: found.shortest ?? null, // { km, hours } of the shortest loop found
+    detours: found.detours ?? [], // [{ from, to (points; to null = the end), m, line }] where the map has no direct way
     // How far the points were moved to reach a path that may be walked, and whether that is because of a military area
     moved: found.moved.map(({ what, n, at, m }) => ({ what, n, m, military: inMilitaryArea(store, ...at) })),
   };

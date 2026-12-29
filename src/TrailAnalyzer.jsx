@@ -21,6 +21,7 @@ import { HINT, INPUT, LABEL, BTN_PRIMARY, BTN_SECONDARY, CARD, Section, Card, St
 import { listPlans, savePlan, deletePlan, planId } from './savedPlans.js';
 import { fetchCountries } from './countries.js';
 import PlanHike from './PlanHike.jsx';
+import { findHeights, hasHeights, putHeights } from './trailHeights.js';
 import { trackRoute } from './trackEdit.js';
 import { BaseLayers } from './BaseLayers.jsx';
 import { fetchResupply, RESUPPLY_GROUPS, RESUPPLY_COLOR, RESUPPLY_MAX_M, PLACE_MAX_M } from './resupply.js';
@@ -907,6 +908,7 @@ export default function TrailAnalyzer() {
   const [fileAnalysis, setAnalysis] = useState(null);
   // Walk the trail the other way (#49): set in Hike Plan Parameters, applied when the sheet closes
   const [reversed, setReversed] = useState(false);
+  const [foundHeights, setFoundHeights] = useState(null); // looked up for a file without heights, one for each point
   const [reverseDraft, setReverseDraft] = useState(null);
   // Start from the beginning, or from the trail point nearest to the current location (#63): startKm along the
   // walking direction; the plan then covers the trail from there on
@@ -1148,6 +1150,12 @@ export default function TrailAnalyzer() {
 
   // Shows a loaded trail in the Route step. planner: what the planner showed when the plan was saved, or null
   const openSession = (trail, name, planner) => {
+    // A plan saved before its heights were known
+    const old = planner?.result?.routes[planner.chosen];
+    if (old?.loaded && old.up === null && hasHeights(trail)) {
+      const routes = planner.result.routes.map((r, i) => (i === planner.chosen ? trackRoute(trail, r.vias) : r));
+      planner = { ...planner, result: { ...planner.result, routes } };
+    }
     const route = planner?.result?.routes[planner.chosen] ?? trackRoute(trail);
     const id = `trail ${Date.now()}`;
     setSession({ id, loaded: { route, name, planner } });
@@ -1155,7 +1163,7 @@ export default function TrailAnalyzer() {
     setShownRoute(route);
   };
   // Reads a GPX or FIT file and shows its trail in the Route step. With `restore` (a saved plan) its settings are
-  // put back and the results open at once. `planned`: the file is a route of the Route step, { route, name, planner }: go on to Details.
+  // put back. `planned`: the file is a route of the Route step, { route, name, planner }: go on to Details.
   const loadFile = async (file, restore = null, fromLink = false, planned = null) => {
     if (!file) return;
     let locked = fromLink || Boolean(restore?.readOnly);
@@ -1168,7 +1176,9 @@ export default function TrailAnalyzer() {
     setError('');
     setHover(null);
     try {
-      const { analysis: result, fit, text } = await readTrailFile(file, file.name);
+      const read = await readTrailFile(file, file.name);
+      const { fit, text } = read;
+      let result = read.analysis;
       // A plan file shared from this app (#58) carries its settings: open it like a saved plan
       if (!restore && !fit) {
         const shared = readPlanFile(text);
@@ -1185,11 +1195,18 @@ export default function TrailAnalyzer() {
         const sameTrail = (p) => (p.trailName || '') === (st.trailName || '') && Math.abs(p.distanceKm - result.stats.totalDistance) < 0.3;
         const match = (mine && own.find((p) => p.id === st.sharedFrom)) || own.find(sameTrail);
         if (match) {
-          await loadFile(new File([match.file], match.fileName), match);
+          await loadFile(new File([match.file], match.fileName), { ...match, shownAtOnce: true });
           return;
         }
         if (mine) { locked = false; setReadOnly(false); }
       }
+      // A file without heights: look them up, once; they are saved with the plan
+      let heights = null;
+      if (result && !hasHeights(result)) {
+        heights = restore?.heights ?? (navigator.onLine ? await findHeights(result) : null);
+        if (heights) result = putHeights(result, heights);
+      }
+      setFoundHeights(heights);
       setReversed(Boolean(restore?.settings?.reversed));
       setWaterOffline(Boolean(restore?.settings?.waterOffline));
       setResupplyOffline(Boolean(restore?.settings?.resupplyOffline));
@@ -1218,8 +1235,9 @@ export default function TrailAnalyzer() {
       if (result && restore) {
         applySettings(restore.settings, restore.dayEnds, result);
         setTab('overview');
-        setStep(STEP.results);
-      } else if (result) setStep(planned ? STEP.details : STEP.route);
+      }
+      // A shared link shows its results at once; everything else goes through the steps in order
+      if (result) setStep(fromLink || restore?.shownAtOnce ? STEP.results : planned ? STEP.details : STEP.route);
     } catch {
       setError('Could not read this file. Use a GPX file or a Garmin FIT course or activity file.');
       setAnalysis(null);
@@ -1233,7 +1251,9 @@ export default function TrailAnalyzer() {
     setSecondBusy(true);
     setSecondError('');
     try {
-      const { analysis: result, text } = await readTrailFile(file, file.name);
+      const { analysis: read, text } = await readTrailFile(file, file.name);
+      const heights = read && !hasHeights(read) ? plan?.heights ?? await findHeights(read) : null;
+      const result = heights ? putHeights(read, heights) : read;
       if (!(result?.points.length > 1)) { setSecondError('No route or track points found in this file.'); return false; }
       const saved = plan ?? (text ? readPlanFile(text) : null);
       const fresh = (cache) => (cache?.points && Date.now() - cache.fetchedAt < WATER_CACHE_DAYS * 86400000 ? cache : null);
@@ -1811,13 +1831,13 @@ export default function TrailAnalyzer() {
       const ok = await savePlan({
         id: planId(file.name, file.size), fileName: file.name, trailName: settings.trailName, savedAt: Date.now(),
         distanceKm: analysis.stats.totalDistance, days: effectiveDays, settings, dayEnds: ends, file, water: waterCache, resupply: resupplyCache,
-        net: { ...netCacheRef.current, savedAt: Date.now() }, planner: current?.planner ?? null,
+        net: { ...netCacheRef.current, savedAt: Date.now() }, planner: current?.planner ?? null, heights: foundHeights,
         readOnly,
       });
       if (ok) setSavedPlans(await listPlans());
     }, 500);
     return () => clearTimeout(timer);
-  }, [planKey, analysis, effectiveDays, loadedFile, waterCache, resupplyCache, dayWeather.status, countries.status, readOnly, current]);
+  }, [planKey, analysis, effectiveDays, loadedFile, waterCache, resupplyCache, dayWeather.status, countries.status, readOnly, current, foundHeights]);
 
   // Back to the hike that Details and Results are about, with changes not taken over yet. Opened afresh if the
   // Route step has moved on to another hike or is empty
@@ -2456,7 +2476,7 @@ export default function TrailAnalyzer() {
       onReverse={() => setSecond((x) => ({ ...x, reversed: !x.reversed }))}
       onRemove={() => { setSecond(null); setSecondError(''); }}
       onOpenSecond={async () => {
-        await (second.plan ? openSavedPlan(second.plan) : loadFile(second.file));
+        await (second.plan ? openSavedPlan({ ...second.plan, shownAtOnce: true }) : loadFile(second.file));
         window.scrollTo({ top: 0 });
       }}
     />
@@ -4076,6 +4096,7 @@ export default function TrailAnalyzer() {
             current={current?.id === session.id ? current.route : null}
             currentName={trailName}
             recorded={Boolean(session.loaded && current?.id === session.id && recorded)}
+            heightsFound={Boolean(session.loaded && foundHeights)}
             note={readOnly && session.loaded && (
               <p className="mb-3 rounded-xl bg-sky-50 border border-sky-200 text-sky-900 text-sm px-3 py-2">
                 <strong>Shared plan, read only.</strong> If you change the route here, it becomes a new plan of your own; the shared plan stays as it is.

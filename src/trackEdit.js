@@ -17,7 +17,7 @@ export function trackRoute(analysis, vias = []) {
   const known = stats.elevationRange > 0;
   return {
     loaded: true, points, slopes, km: stats.totalDistance, up: known ? stats.totalAscent : null, down: known ? stats.totalDescent : null,
-    vias, earlier: [],
+    vias,
   };
 }
 
