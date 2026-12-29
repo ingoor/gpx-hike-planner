@@ -12,7 +12,7 @@ import { RouteProfile } from './RouteProfile.jsx';
 import { sunTimes } from './daylight.js';
 import { buildRouteGpx } from './gpxExport.js';
 import { safeFileName } from './planShare.js';
-import { FULL_CELLS, cellsFor } from './routeData.js';
+import { FULL_CELLS, cellsFor, partsOf, spreadOf } from './routeData.js';
 import { hikeHours } from './elevation.js';
 import { isLoopTrail } from './routePlan.js';
 import { landmarkKey, landmarkNear } from './landmark.js';
@@ -34,6 +34,8 @@ const KINDS = [['track', 'Dirt tracks'], ['path', 'Footpaths (single track)'], [
 const DIFFICULTY_CHOICES = [['any', 'No limit'], ['easy', 'T1: easy paths, no steps'], ['noDifficult', 'T2: mountain hiking'], ['demanding', 'T3: demanding mountain hiking']];
 
 const MAX_COMPARED = 3;
+const MANY_PARTS = 60; // more map requests than this: ask before loading. An A to B route of 500 km needs about 45
+const FAR_KM = 50; // a place this far from the start is more likely a new start than a waypoint
 const WAYPOINT_COLOR = '#c2410c';
 
 // until: '' (no time limit), 'sunset' or 'HH:MM'. km, up, until: limits that can be left empty
@@ -48,12 +50,12 @@ const ERRORS = {
   noLoopMilitary: 'No loop found. Much of this area is a mapped military area, and those are never used. Choose another start, or a shorter loop.',
   noEdit: 'No path leads through that point. The route was not changed.',
   military: 'A chosen point is inside a mapped military area, and those are never used. Choose a point outside it.',
-  load: 'The map data could not be loaded. The free OpenStreetMap servers may be busy: try again in a minute, or plan a shorter route.',
-  waypoint: (n) => `Waypoint ${n} cannot be reached from the start. A private area, a locked gate or a military area may be in the way. Move or remove it.`,
+  load: ({ done, parts }) => `The free map servers are busy and did not answer, also after several tries. ${done > 0 ? `${done} of ${parts} map parts are loaded and kept: try again in a few minutes to go on from there.` : 'Try again in a few minutes.'}`,
+  waypoint: ({ n }) => `Waypoint ${n} cannot be reached from the start. A private area, a locked gate or a military area may be in the way. Move or remove it.`,
   crash: 'The search stopped, probably because this device ran out of memory. Try a shorter route, or use a computer.',
 };
 
-const errorText = ({ code, n }) => { const text = ERRORS[code] ?? ERRORS.load; return typeof text === 'function' ? text(n) : text; };
+const errorText = (e) => { const text = ERRORS[e.code] ?? ERRORS.load; return typeof text === 'function' ? text(e) : text; };
 
 // What was planned last stays while the app is open, so the Route step leads back to the same routes: the new hike,
 // and the hike loaded last. { [id]: { form, result, chosen, ticks, place, names, history } }
@@ -91,6 +93,7 @@ const lineOf = (points) => points.reduce((parts, p, i) => {
 
 const clock = (d) => d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
 const hm = (hours) => { const min = Math.round(hours * 60); return `${Math.floor(min / 60)} h ${min % 60} min`; };
+const kmText = (km) => `${km < 100 ? km.toFixed(1) : Math.round(km).toLocaleString('en')} km`;
 const metresText = (m) => (m < 1000 ? `${Math.round(m / 10) * 10} m` : `${(m / 1000).toFixed(1)} km`);
 
 const pinIcons = new Map();
@@ -339,7 +342,7 @@ function RouteCard({ route, title, index, chosen, onChoose, type, mixed, byTime,
           Reverse
         </button>
       )}
-      <button type="button" className={action} disabled={saved === 'busy' || saved === 'yes'} onClick={onSave} aria-label={`Save ${title} for later`} title="Puts this route on the list of recent plans in 1 Start">
+      <button type="button" className={action} disabled={saved === 'busy' || saved === 'yes'} onClick={onSave} aria-label={`Save ${title} for later`} title="Puts this route in Saved in 1 Start, where it stays until you delete it">
         <svg viewBox="0 0 16 16" className="w-4 h-4" fill={saved === 'yes' ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true"><path d="M4 2h8v12l-4-3-4 3z" /></svg>
         {{ busy: 'Saving…', yes: 'Saved' }[saved] ?? 'Save for later'}
       </button>
@@ -405,6 +408,7 @@ export default function PlanHike({ session, current, currentName, recorded, heig
   const points = { start, finish, waypoints };
   const changePoints = (part) => {
     remember({ points });
+    setFarPlace(null);
     change(part);
     setPicking(nextPoint({ ...form, ...part }));
   };
@@ -425,13 +429,29 @@ export default function PlanHike({ session, current, currentName, recorded, heig
     setPlaces('busy');
     try { setPlaces(await findPlaces(query.trim())); } catch { setPlaces('error'); }
   };
+  const [farPlace, setFarPlace] = useState(null); // a place found far from the start: { name, at, km, point (what it would be) }
   const pickPlace = (p) => {
     const at = [p.lat, p.lon];
+    const from = point === 'via' ? [route.points[0].lat, route.points[0].lon] : start;
+    const away = from && point !== 'start' ? metres(...from, ...at) / 1000 : 0;
+    if (away > (type === 'loop' || point === 'via' ? FAR_KM : 6 * FAR_KM)) {
+      setFarPlace({ name: p.name, at, km: away, point });
+      setTarget({ center: at });
+      setPlaces(null);
+      setQuery('');
+      return;
+    }
     if (point === 'start') setPlaceName(p.name);
     setPoint(point, at);
     setTarget({ center: at });
     setPlaces(null);
     setQuery('');
+  };
+  // Undo brings the points left behind back
+  const startAtPlace = () => {
+    const near = (at) => at && metres(...at, ...farPlace.at) / 1000 <= FAR_KM;
+    changePoints({ start: farPlace.at, finish: near(finish) ? finish : null, waypoints: waypoints.filter(near) });
+    setPlaceName(farPlace.name);
   };
   const [locating, setLocating] = useState('');
   const useMyLocation = () => {
@@ -474,12 +494,23 @@ export default function PlanHike({ session, current, currentName, recorded, heig
   };
   const limitsOk = !byTime || hours >= 0.25;
   const planable = type === 'loop' ? Boolean(maxKm) || waypoints.length > 0 : Boolean(finish); // something says where to go or how far
-  const ready = Boolean(start && planable && limitsOk && online);
   const areaKm = maxKm && !inOrder ? Math.ceil(maxKm) : null;
   const large = useMemo(() => {
     if (!start || !planable) return false;
     return areaKm > 1000 || cellsFor({ type, start, finish, waypoints, maxKm: areaKm, startWithin: form.startWithin }).size > FULL_CELLS;
   }, [type, start, finish, waypoints, planable, areaKm, form.startWithin]);
+
+  // Points too far apart for the limits, or for the map servers: ask before loading. key: the plan this is about
+  const spread = useMemo(() => {
+    if (!start || !planable) return null;
+    const plan = { type, start, finish, waypoints, startWithin: form.startWithin, inOrder };
+    const { leastKm, odd } = spreadOf(plan);
+    return { leastKm, odd: odd && odd.km > 0.2 * leastKm ? odd : null, parts: partsOf({ ...plan, maxKm: areaKm }), key: JSON.stringify([plan, areaKm]) };
+  }, [type, start, finish, waypoints, planable, areaKm, form.startWithin, inOrder]);
+  const [agreed, setAgreed] = useState(''); // the key of the plan the person wants searched anyway
+  const tooLong = Boolean(spread && maxKm) && spread.leastKm > 2 * maxKm;
+  const apart = spread && (tooLong || spread.parts > MANY_PARTS) && spread.key !== agreed ? spread : null;
+  const ready = Boolean(start && planable && limitsOk && online && !apart);
 
   // ---------- Search ----------
   const [progress, setProgress] = useState(null);
@@ -580,6 +611,7 @@ export default function PlanHike({ session, current, currentName, recorded, heig
   const textOf = (progress) => progress && ({
     start: 'Starting…',
     load: `Loading paths${progress.parts > 1 ? `, part ${progress.part} of ${progress.parts}` : ''}… ${progress.mb ? `${progress.mb.toFixed(1)} MB` : 'waiting for the map server'}`,
+    wait: `The map servers are busy. Trying again in ${progress.seconds} s…${progress.parts > 1 ? ` (part ${progress.part} of ${progress.parts})` : ''}`,
     parking: 'Looking for car parks…',
     heights: 'Loading heights…',
     network: 'Building the path network…',
@@ -679,6 +711,7 @@ export default function PlanHike({ session, current, currentName, recorded, heig
   const clear = () => {
     cancelPlan();
     remember({ all: everything });
+    setFarPlace(null);
     setProgress(null);
     putEverything({ form: freshForm(), result: null, chosen: 0, ticks: [], names: {}, place: '' });
   };
@@ -726,6 +759,38 @@ export default function PlanHike({ session, current, currentName, recorded, heig
       <button type="button" className={BTN_SECONDARY + ' !py-2'} onClick={stopWork}>Cancel</button>
     </div>
   );
+  const nameOfPoint = (p) => ({ start: 'the start', finish: `the ${finishName}`, waypoint: `waypoint ${p.n}` })[p.what];
+  const small = BTN_SECONDARY + ' !py-1.5 !px-3';
+  const showPoint = (p) => setTarget({ center: p.at });
+  const without = (n) => waypoints.filter((_, i) => i !== n - 1);
+  const { odd } = apart ?? {};
+  // Without the odd one out, or from the other points on
+  const apartBox = apart && !progress && (
+    <div className="mb-2 grid gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900" role="alert">
+      <p>
+        {odd && <><strong>{nameOfPoint(odd).replace(/^./, (c) => c.toUpperCase())} is {kmText(odd.km)} from {nameOfPoint(odd.next)}.</strong>{' '}</>}
+        {tooLong ? `This route would be at least ${kmText(apart.leastKm)} long, but your limits allow about ${kmText(maxKm)}.`
+          : `The map of this route has ${Number.isFinite(apart.parts) ? apart.parts : 'thousands of'} parts. Loading them takes very long, and the free map servers may stop answering.`}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        {odd?.what === 'start' && odd.next.what === 'waypoint' && <button type="button" className={BTN_PRIMARY + ' !py-1.5 !px-3'} onClick={() => { setPlaceName(''); changePoints({ start: odd.next.at, waypoints: without(odd.next.n) }); showPoint(odd.next); }}>Start at waypoint {odd.next.n}</button>}
+        {odd?.what === 'start' && <button type="button" className={small} onClick={() => { setPlaceName(''); changePoints({ start: null }); }}>Set a new start</button>}
+        {odd?.what === 'waypoint' && <button type="button" className={BTN_PRIMARY + ' !py-1.5 !px-3'} onClick={() => changePoints({ waypoints: without(odd.n) })}>Remove waypoint {odd.n}</button>}
+        {odd && <button type="button" className={small} onClick={() => showPoint(odd)}>Show {nameOfPoint(odd)}</button>}
+        {(!tooLong || apart.parts <= MANY_PARTS) && Number.isFinite(apart.parts) && <button type="button" className={small} onClick={() => { setAgreed(apart.key); run(); }}>Search anyway</button>}
+      </div>
+    </div>
+  );
+  const farBox = farPlace && (
+    <div className="mb-2 grid gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900" role="alert">
+      <p><strong>{farPlace.name} is {kmText(farPlace.km)} from {farPlace.point === 'via' ? 'your trail' : 'your start'}.</strong> Do you want to start there?</p>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className={BTN_PRIMARY + ' !py-1.5 !px-3'} onClick={startAtPlace}>Start there</button>
+        {farPlace.point !== 'via' && <button type="button" className={small} onClick={() => { setPoint(farPlace.point, farPlace.at); }}>{farPlace.point === 'finish' ? `Use it as the ${finishName}` : 'Add it as a waypoint'}</button>}
+        <button type="button" className={small} onClick={() => setFarPlace(null)}>Only look at the map</button>
+      </div>
+    </div>
+  );
   const errorBox = error && (
     <p className="text-sm text-red-700">
       {errorText(error)}
@@ -769,6 +834,7 @@ export default function PlanHike({ session, current, currentName, recorded, heig
               ))}
             </ul>
           ))}
+          {farBox || apartBox}
           <p className="text-sm text-slate-600 mb-2" aria-live="polite">
             {point === 'via' ? 'Tap the map to add a point: your trail will pass it. You can also drag the line. Drag a white dot to move it, tap it to remove it.'
               : point === 'start' ? (start ? 'Tap the map to move the start, or drag its pin.' : 'Tap the map to set the start.')
@@ -868,6 +934,11 @@ export default function PlanHike({ session, current, currentName, recorded, heig
               ))}
               {waypoints.length > 0 && <button type="button" className="underline text-slate-700" onClick={() => changePoints({ waypoints: [] })}>Remove all waypoints</button>}
               <button type="button" className="underline text-slate-700" onClick={useMyLocation}>Start at my location</button>
+              {/* The same as the bin on the map */}
+              <button type="button" className="inline-flex items-center gap-1 underline text-red-700 disabled:opacity-40 disabled:cursor-not-allowed" disabled={empty} onClick={clear}>
+                <svg viewBox="0 0 16 16" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2.5 4.2h11M6 4V2.3h4V4M4 4.4l.7 9.3h6.6l.7-9.3M6.8 7v4M9.2 7v4" /></svg>
+                Clear all
+              </button>
               {locating && <span className="text-slate-600">{locating}</span>}
             </div>
 
@@ -949,6 +1020,9 @@ export default function PlanHike({ session, current, currentName, recorded, heig
           {/* Always in view, however long the settings are */}
           <div className="sticky bottom-0 z-10 mt-4 -mx-4 -mb-4 sm:-mx-5 sm:-mb-5 grid gap-2 rounded-b-2xl border-t border-slate-200 bg-white px-4 py-3 sm:px-5">
             {!others && errorBox}
+            {apart && !progress && (
+              <p className="text-sm text-amber-800">The points are too far apart. <button type="button" className="underline" onClick={() => mapRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>See the note above the map.</button></p>
+            )}
             {progress && !others ? progressBox : <button type="button" className={BTN_PRIMARY} disabled={!ready || Boolean(progress)} onClick={() => run()}>Find routes</button>}
           </div>
           </div>

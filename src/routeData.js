@@ -51,6 +51,28 @@ export function cellsFor(req, widen = 1) {
   return new Map(cells.map(([key, near]) => [key, near || cells.length <= FULL_CELLS ? 'full' : 'rough']));
 }
 
+// How far apart the points of a plan are, before any map is loaded. req: as for cellsFor, and inOrder.
+// Returns { leastKm: no route can be shorter, odd: the point farthest from all others, { what, n, at, km, next: the
+// point nearest to it } or null when there is only one }. what: 'start', 'waypoint' (number n) or 'finish'
+export function spreadOf({ type, start, finish, waypoints = [], startWithin = 0, inOrder }) {
+  const points = [{ what: 'start', at: start }, ...waypoints.map((at, i) => ({ what: 'waypoint', n: i + 1, at })), ...(type !== 'loop' && finish ? [{ what: 'finish', at: finish }] : [])];
+  if (points.length < 2) return { leastKm: 0, odd: null };
+  const km = (p, q) => metres(...p.at, ...q.at) / 1000;
+  const [first] = points;
+  const last = type === 'loop' ? first : points[points.length - 1];
+  const line = [...points, ...(type === 'loop' ? [first] : [])];
+  const oneWay = inOrder ? line.reduce((sum, p, i) => (i ? sum + km(line[i - 1], p) : 0), 0) : Math.max(...points.map((p) => km(first, p) + km(p, last)));
+  let odd = null;
+  for (const p of points) {
+    const [next] = points.filter((q) => q !== p).sort((a, b) => km(p, a) - km(p, b));
+    if (!odd || km(p, next) > odd.km + 0.001) odd = { ...p, km: km(p, next), next };
+  }
+  return { leastKm: Math.max(0, (type === 'back' ? 2 : 1) * oneWay - 2 * startWithin), odd };
+}
+
+// Number of requests the map of a plan takes; Infinity for points in different parts of the world
+export const partsOf = (req) => (spreadOf(req).leastKm > 10000 ? Infinity : requestsFor(cellsFor(req)).length);
+
 // Cells for changing a route by hand: those the route runs through, and those within `margin` metres around the points given
 export function cellsAlong(points, around, have, margin = NEAR_M / 2) {
   const key = ([lat, lon]) => `${Math.floor(lat / CELL)}/${Math.floor(lon / CELL)}`;
@@ -163,7 +185,25 @@ export async function loadParking([lat, lon], radiusM, signal) {
   return (await ask(query, signal, () => {})).map((el) => [el.lat ?? el.center?.lat, el.lon ?? el.center?.lon]).filter((p) => p.every(Number.isFinite));
 }
 
-// Loads what is missing of `cells`. have: Map cell -> detail already loaded (updated here).
+// The free servers are often busy for a moment: wait longer after each failure, then try the same part again
+const WAITS_S = [10, 20, 40];
+async function askPatiently(query, signal, onBytes, onWait) {
+  for (let tries = 0; ; tries++) {
+    try {
+      return await ask(query, signal, onBytes);
+    } catch (e) {
+      if (signal.aborted || tries === WAITS_S.length || !navigator.onLine) throw e;
+      for (let s = WAITS_S[tries]; s > 0; s--) {
+        onWait(s);
+        await new Promise((resolve) => { setTimeout(resolve, 1000); });
+        signal.throwIfAborted();
+      }
+    }
+  }
+}
+
+// Loads what is missing of `cells`. have: Map cell -> detail already loaded (updated here, part by part, so the next
+// try goes on after the last part that came in). An error carries { done, parts }.
 export async function loadCells(cells, have, addElements, signal, onProgress) {
   const missing = new Map([...cells].filter(([k, d]) => have.get(k) !== d && have.get(k) !== 'full'));
   const requests = requestsFor(missing);
@@ -171,9 +211,15 @@ export async function loadCells(cells, have, addElements, signal, onProgress) {
   for (let i = 0; i < requests.length; i++) {
     const { box, cells: keys, detail } = requests[i];
     let size = 0;
-    const tell = (n) => { size = n; onProgress({ stage: 'load', part: i + 1, parts: requests.length, mb: (before + size) / 1e6 }); };
+    const at = { part: i + 1, parts: requests.length };
+    const tell = (n) => { size = n; onProgress({ stage: 'load', ...at, mb: (before + size) / 1e6 }); };
     tell(0);
-    addElements(await ask(networkQuery(box, detail), signal, tell));
+    try {
+      addElements(await askPatiently(networkQuery(box, detail), signal, tell, (seconds) => onProgress({ stage: 'wait', ...at, seconds })));
+    } catch (e) {
+      if (!signal.aborted) Object.assign(e, { done: i, parts: requests.length });
+      throw e;
+    }
     before += size;
     keys.forEach((k) => have.set(k, detail));
   }

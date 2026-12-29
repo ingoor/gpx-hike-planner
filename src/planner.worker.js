@@ -14,6 +14,7 @@ const KEEP_NODES = 1500000; // with more map points than this in memory, a new a
 let store = createStore();
 let have = new Map();
 let graph = null;
+let unfinished = false; // loading stopped halfway: the parts that came in are kept for the next try
 let current = null; // { id, stop: AbortController }
 
 const pause = () => new Promise((resolve) => { setTimeout(resolve, 0); });
@@ -21,8 +22,10 @@ const pause = () => new Promise((resolve) => { setTimeout(resolve, 0); });
 // Loads what is missing of the map and heights for these cells, and gets the network ready
 async function prepare(cells, req, signal, onProgress) {
   const tick = async () => { await pause(); signal.throwIfAborted(); };
-  if (store.lat.length > KEEP_NODES && [...cells.keys()].some((k) => !have.has(k))) { store = createStore(); have = new Map(); graph = null; }
+  if (!unfinished && store.lat.length > KEEP_NODES && [...cells.keys()].some((k) => !have.has(k))) { store = createStore(); have = new Map(); graph = null; }
+  unfinished = true;
   await loadCells(cells, have, (els) => { addElements(store, els); graph = null; }, signal, onProgress);
+  unfinished = false;
   onProgress({ stage: 'heights' });
   const heights = await loadHeights(boxesOf(cells), signal);
   if (!graph) { onProgress({ stage: 'network' }); await tick(); graph = buildGraph(store); }
@@ -118,7 +121,7 @@ onmessage = async ({ data }) => {
     if (stop.signal.aborted) return;
     let code = e instanceof PlanError ? e.code : 'load';
     if (e instanceof PlanError && !edit && [req.start, req.finish, ...req.waypoints].some((p) => p && inMilitaryArea(store, ...p))) code = 'military';
-    postMessage({ id, type: 'error', code, n: e.n, detail: e.message });
+    postMessage({ id, type: 'error', code, n: e.n, detail: e.message, done: e.done, parts: e.parts });
   } finally {
     if (current?.id === id) current = null;
   }

@@ -180,7 +180,9 @@ export function compareRows(sums, shared) {
   };
   const words = (label, get) => ({ label, ...each((s) => get(s) ?? '–'), diff: sides.length === 2 && get(sums.a) === get(sums.b) ? 'Same' : '', better: [] });
   const section = (x) => (x ? `${m0(Math.abs(x.heightM))} over ${km1(x.lengthKm)}, ${Math.abs(x.avgSlope).toFixed(0)} %` : 'None over 20 m');
-  const finishText = (s) => (!s.finish ? null : s.days > 1 ? formatDateTime(s.finish) : clock24(s.finish));
+  // With the date when the routes do not all end on the day they start, or on different days
+  const dated = some((s) => s.days > 1) || new Set(sides.map((k) => sums[k].finish?.toDateString())).size > 1;
+  const finishText = (s) => (!s.finish ? null : dated ? formatDateTime(s.finish) : clock24(s.finish));
   const wx = (get) => (s) => (s.weather ? get(s.weather) : null);
   const pts = (label, key, noun) => [
     num(label, (s) => s[key]?.count ?? null, (v) => String(v), sameFor(key) ? { dir: 1, min: 1 } : {}),
@@ -297,6 +299,12 @@ const HOUR = 3600000;
 export function plannedHiker({ analysis, dayPlan, t }) {
   const stages = dayPlan.legs.map((d) => ({ start: d.start.getTime(), end: computeFinish(d.start, d.hours).getTime(), from: t[d.fromIndex], to: t[d.toIndex] }));
   return { points: analysis.points, slopes: analysis.slopes, hoursAt: t, stages, kinds: null };
+}
+
+// The same hiker, with times counted from the own start instead of the clock
+export function fromOwnStart(hiker) {
+  const t0 = hiker.stages[0]?.start ?? 0;
+  return { ...hiker, stages: hiker.stages.map((x) => ({ ...x, start: x.start - t0, end: x.end - t0 })) };
 }
 
 // A hiker walking exactly as recorded, from time 0 on, rests included
