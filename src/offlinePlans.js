@@ -2,6 +2,7 @@
 // and the map along the trail are stored on this device together. One plan at a time.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { listPlans, savePlan, setPlanSaved } from './savedPlans.js';
+import { connectionState, onConnection } from './connection.js';
 import { cellsAlong } from './routeData.js';
 import { AREA_KM, dropArea, listAreas, storeArea } from './offlineArea.js';
 import { downloadTiles, tilesAlongTrail } from './onTrail.js';
@@ -19,7 +20,11 @@ export const areaCells = (points) => [...cellsAlong([], points.map((p) => [p.lat
 function storePaths(cells, again, signal, onProgress) {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./offline.worker.js', import.meta.url), { type: 'module' });
-    const end = (fn, x) => { worker.terminate(); fn(x); };
+    // The worker cannot see for itself whether the connection works
+    const tell = () => worker.postMessage({ connection: connectionState() });
+    const forget = onConnection(tell);
+    const end = (fn, x) => { forget(); worker.terminate(); fn(x); };
+    tell();
     worker.onmessage = ({ data }) => {
       if (data.type === 'progress') onProgress(data);
       else if (data.type === 'done') end(resolve, data);
@@ -105,7 +110,8 @@ export function useOfflinePlans({ readPoints, readItem, layer, canKeepMap, onPla
         const tiles = tilesAlongTrail(points, 12, layer.maxZoom, MAX_TILES);
         const r = await downloadTiles(tiles, layer.url, (done, total) => say(`Saving the map… ${done} / ${total}`), signal);
         signal.throwIfAborted();
-        if (r.failed) missing.push(r.failed === tiles.length ? 'the map' : `${r.failed} of ${tiles.length} map tiles`);
+        const left = tiles.length - r.done + r.failed;
+        if (left) missing.push(left === tiles.length ? 'the map' : `${left} of ${tiles.length} map tiles`);
       } else missing.push('the map');
       await storeArea({ id, at: Date.now(), done: true, cells: paths.cells, heights: paths.heights, bytes: paths.bytes, layer: layer.name, missing });
       setJob(null);
@@ -113,6 +119,7 @@ export function useOfflinePlans({ readPoints, readItem, layer, canKeepMap, onPla
       setJob(signal.aborted ? null : { id, error: {
         full: 'The storage of this browser is full. Remove the offline data of another plan, then try again.',
         plan: 'This plan could not be read.',
+        offline: 'The connection was lost. What was loaded is kept: press the button again when you are connected.',
       }[e?.code ?? (e?.name === 'QuotaExceededError' ? 'full' : '')] ?? 'The map servers did not answer. What was loaded is kept: try again in a few minutes to go on from there.' });
     } finally {
       if (running.current === controller) running.current = null;

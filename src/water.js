@@ -1,5 +1,7 @@
 // Water and weather helpers for the Hike Planner (no React, so they can be tested on their own)
 
+import { netFetch } from './connection.js';
+
 export const LPH_COOL_TEMP = 10; // °C at or below which the lowest rate applies
 export const LPH_HOT_TEMP = 35; // °C at or above which the highest rate applies
 export const LPH_MIN = 0.4; // litres per hour per person when cool
@@ -105,7 +107,7 @@ export function parseWaterPoints(elements) {
 
 export async function queryOverpass(url, query, signal) {
   const timeout = AbortSignal.timeout(OVERPASS_TIMEOUT_MS);
-  const res = await fetch(url, {
+  const res = await netFetch(url, {
     method: 'POST',
     body: new URLSearchParams({ data: query }),
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,

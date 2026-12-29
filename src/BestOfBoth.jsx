@@ -3,6 +3,7 @@ import React, { useMemo, useState } from 'react';
 import { MapContainer, Marker, Polyline, ScaleControl, TileLayer, Tooltip as MapTooltip } from 'react-leaflet';
 import L from 'leaflet';
 import { analyzePointGroups, clock24, formatDateTime, hm, waterPointsAlongTrail } from './trail.js';
+import { OfflineMap } from './OfflineSign.jsx';
 import { planRoute } from './routePlan.js';
 import { indexFrom, judge, longestGap, routeSummary, slopeKm } from './compare.js';
 import { cutTrail, findBranches, mixRoutes, oppositeWays, placeAt, togetherKm, trackGpx } from './mixRoute.js';
@@ -70,6 +71,7 @@ function MixMap({ routes, show, branches, picks, onPick, tiles }) {
     <div className="h-72 sm:h-96 rounded-xl overflow-hidden border border-slate-200 relative z-0">
       <MapContainer bounds={shapes.bounds} className="h-full w-full" scrollWheelZoom>
         <TileLayer url={tiles.url} maxZoom={19} maxNativeZoom={tiles.maxZoom} attribution={tiles.attribution} />
+        <OfflineMap />
         <ScaleControl imperial={false} />
         <FitBoth bounds={shapes.bounds} />
         <Polyline positions={shapes.shared} pathOptions={{ color: '#fff', weight: 9, opacity: 0.8 }} interactive={false} />

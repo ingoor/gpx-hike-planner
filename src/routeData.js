@@ -2,6 +2,7 @@
 // The map is loaded in small cells that are kept, so changing the plan loads only what is new.
 // There is no limit on the length of a route: a very large area is loaded without its smallest streets.
 
+import { OfflineError, isOnline, netFetch, reachable } from './connection.js';
 import { OVERPASS_URLS } from './water.js';
 import { metres } from './router.js';
 import { FRESH_MS, readCells, storedCells } from './offlineArea.js';
@@ -88,7 +89,7 @@ export function cellsAlong(points, around, have, margin = NEAR_M / 2) {
 // Without a connection only stored parts of the map can be used. The margin around a change is left out where it is not
 // stored; cells that are `needed` stay, so that loading them says what is wrong. All are Maps of cells
 export async function withinReach(cells, needed, have) {
-  if (navigator.onLine) return cells;
+  if (isOnline()) return cells;
   const stored = await storedCells([...cells.keys()]);
   return new Map([...cells].filter(([k]) => needed.has(k) || have.has(k) || stored.has(k)));
 }
@@ -144,7 +145,7 @@ async function ask(query, signal, onBytes) {
   const errors = [];
   const stop = new AbortController(); // ends the other requests once one has answered
   const one = async (url, started) => {
-    const res = await fetch(url, { method: 'POST', body: new URLSearchParams({ data: query }), signal: AbortSignal.any([signal, stop.signal, AbortSignal.timeout(TIMEOUT_MS)]) });
+    const res = await netFetch(url, { method: 'POST', body: new URLSearchParams({ data: query }), signal: AbortSignal.any([signal, stop.signal, AbortSignal.timeout(TIMEOUT_MS)]) });
     if (!res.ok) throw new Error(`status ${res.status}`);
     const chunks = [];
     let n = 0;
@@ -170,12 +171,13 @@ async function ask(query, signal, onBytes) {
       next += 1; open += 1;
       let waiting = true;
       const goOn = () => { if (waiting && !stop.signal.aborted) { waiting = false; begin(); } };
-      const timer = setTimeout(goOn, PATIENCE_MS);
+      // No answer yet: a slow server, or no internet at all
+      const timer = setTimeout(async () => { if (await reachable()) goOn(); else if (waiting) stop.abort(new OfflineError()); }, PATIENCE_MS);
       const answered = () => { waiting = false; clearTimeout(timer); };
       one(url, answered).then(resolve, (e) => {
         clearTimeout(timer);
         open -= 1;
-        if (signal.aborted) { resolve(null); return; }
+        if (signal.aborted || stop.signal.aborted || e.name === 'OfflineError') { resolve(null); return; }
         errors.push(`${new URL(url).hostname}: ${e.message}`);
         if (waiting) goOn(); else if (!open) { waiting = true; goOn(); }
       });
@@ -201,7 +203,10 @@ export async function askPatiently(query, signal, onBytes, onWait) {
     try {
       return await ask(query, signal, onBytes);
     } catch (e) {
-      if (signal.aborted || tries === WAITS_S.length || !navigator.onLine) throw e;
+      if (signal.aborted) throw e;
+      // Waiting only helps with busy servers
+      if (!isOnline() || !(await reachable())) throw new OfflineError();
+      if (tries === WAITS_S.length) throw e;
       for (let s = WAITS_S[tries]; s > 0; s--) {
         onWait(s);
         await new Promise((resolve) => { setTimeout(resolve, 1000); });
@@ -217,7 +222,7 @@ export async function loadCells(cells, have, addElements, signal, onProgress) {
   const missingNow = () => new Map([...cells].filter(([k, d]) => have.get(k) !== d && have.get(k) !== 'full'));
   // First what is stored on this device for use offline
   const takeStored = (maxAge) => readCells([...missingNow().keys()], maxAge, (k, elements) => { addElements(elements); have.set(k, 'full'); });
-  await takeStored(navigator.onLine ? FRESH_MS : Infinity);
+  await takeStored(isOnline() ? FRESH_MS : Infinity);
   signal.throwIfAborted();
   const requests = requestsFor(missingNow());
   let before = 0;
