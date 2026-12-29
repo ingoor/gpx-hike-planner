@@ -1028,7 +1028,10 @@ export default function TrailAnalyzer() {
   const [legendOpen, setLegendOpen] = useState(() => {
     try { return localStorage.getItem('mapLegendShown') === '1'; } catch { return false; }
   });
+  // Over the whole screen the legend is open, unless that is a phone's; that is not remembered
+  const [fullLegend, setFullLegend] = useState(() => window.innerWidth >= 640 && window.innerHeight >= 600);
   const toggleLegend = (open) => {
+    if (full) { setFullLegend(open); return; }
     setLegendOpen(open);
     try { localStorage.setItem('mapLegendShown', open ? '1' : '0'); } catch { /* no storage */ }
   };
@@ -1072,7 +1075,10 @@ export default function TrailAnalyzer() {
   };
   // One screen: the map stays, and one panel at a time opens beside it (on a phone: below it)
   // tile: 'plans' | 'route' | 'time' | 'days' | 'climbs' | 'weather' | 'water' | 'ontrail', or null for none
-  const [tile, setTile] = useState('plans');
+  const [openedTile, setTile] = useState('plans');
+  // Only the map and the elevation profile. The panel that was open comes back afterwards
+  const [full, setFull] = useState(false);
+  const tile = full ? null : openedTile;
   const [bigPanel, setBigPanel] = useState(false);
   const [editRoute, setEditRoute] = useState(false); // whether a tap on the map changes the route
   const [comparing, setComparing] = useState(false);
@@ -3270,7 +3276,7 @@ export default function TrailAnalyzer() {
       )}
     </>
   );
-  const mapLegend = !legendOpen ? (
+  const mapLegend = !(full ? fullLegend : legendOpen) ? (
                   <button
                     type="button"
                     onClick={() => toggleLegend(true)}
@@ -3377,6 +3383,7 @@ export default function TrailAnalyzer() {
                   </button>
                 );
               })()}
+              {profZoom && wide && <span className="shrink-0 text-slate-500">{profZoom[0].toFixed(1)} to {profZoom[1].toFixed(1)} of {s.totalDistance.toFixed(1)} km</span>}
               {profZoom && (
                 <button type="button" onClick={() => setProfZoom(null)}
                   className="shrink-0 px-2 py-0.5 rounded-full border border-emerald-600 text-emerald-700 font-medium hover:bg-emerald-50">
@@ -4404,6 +4411,7 @@ export default function TrailAnalyzer() {
   const panel = tile && panelBody && (
     <Panel title={panelTitle} panelKey={tile} wide={wide} big={bigPanel} onBig={setBigPanel} onClose={() => openTile(null)}>
       {['time', 'days'].includes(tile) && dayPlan.startMoved && <p className="mb-2 text-sm text-amber-800">The start is too close to sunset, so hiking begins the next morning.</p>}
+      {!online && has && ['weather', 'water'].includes(tile) && <p className="mb-2 text-sm text-amber-800">Offline: this is the data saved with the plan.</p>}
       {panelBody}
     </Panel>
   );
@@ -4413,7 +4421,7 @@ export default function TrailAnalyzer() {
   return (
     <div ref={rootRef} className={`one-screen fixed inset-0 flex flex-col overflow-hidden bg-slate-50 text-slate-800 ${wide ? '' : 'narrow'} ${landscape === 'rotated' ? 'force-landscape' : ''}`}
       onDragOver={handleDragOver} onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDragOver(false); }} onDrop={handleDrop}>
-      <header className={`relative z-[1500] flex shrink-0 items-center gap-1 border-b border-slate-200 bg-white px-1.5 ${wide ? 'h-16' : 'h-12'}`}>
+      <header className={`relative z-[1500] shrink-0 items-center gap-1 border-b border-slate-200 bg-white px-1.5 ${full ? 'hidden' : 'flex'} ${wide ? 'h-16' : 'h-12'}`}>
         <h1 className="sr-only">Hike Planner</h1>
         <button type="button" aria-pressed={tile === 'plans' && !comparing} onClick={() => pressTile('plans')} title="Your plans, open a file, or plan a new hike"
           className={`${headButton} ${tile === 'plans' && !comparing ? 'bg-emerald-600 text-white' : 'text-slate-700 hover:bg-slate-100'}`}>
@@ -4484,6 +4492,7 @@ export default function TrailAnalyzer() {
                       <MenuItem icon="gpx" onClick={() => { setMenuOpen(false); setExportName({ kind: 'gpx', name: defaultExportName }); }}
                         title="Trail with one segment per day, and waypoints for day starts and ends, key climbs and descents, and water points">Export GPX</MenuItem>
                       <MenuItem icon="pdf" onClick={() => { setMenuOpen(false); setShowReport(new Date()); }}>Export PDF</MenuItem>
+                      {ready && shownPlan && <OfflineButton plan={shownPlan} offline={offline} online={online} onDrop={dropOffline} onUpdate={refreshData} className="px-3 py-2" />}
                     </>
                   )}
                   <div className="my-1 border-t border-slate-200" role="separator" />
@@ -4546,10 +4555,13 @@ export default function TrailAnalyzer() {
             editing={editRoute}
             onEditing={(on) => {
               // On a phone the map gets the whole screen while the route is changed
-              if (on) openTile(wide ? 'route' : null); else if (tile === 'route') openTile(null);
+              if (full) { if (!on && openedTile === 'route') setTile(null); } else if (on) openTile(wide ? 'route' : null); else if (tile === 'route') openTile(null);
               setEditRoute(on);
             }}
             ready={ready}
+            full={full}
+            onFull={setFull}
+            offlineButton={ready && shownPlan && <OfflineButton plan={shownPlan} offline={offline} online={online} onDrop={dropOffline} onUpdate={refreshData} />}
             overlays={mapOverlays}
             layers={mapLayers}
             legend={ready && map ? mapLegend : null}
@@ -4582,7 +4594,7 @@ export default function TrailAnalyzer() {
           )}
         </button>
       )}
-      {!wide && <div className="relative z-[1150] flex h-[60px] shrink-0 items-stretch border-t border-slate-200 bg-white px-1 py-0.5">{tileBar}</div>}
+      {!wide && !full && <div className="relative z-[1150] flex h-[60px] shrink-0 items-stretch border-t border-slate-200 bg-white px-1 py-0.5">{tileBar}</div>}
       {showParams && paramsSheet}
       {calDialog}
       {shareDialog}

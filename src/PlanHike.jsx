@@ -525,7 +525,7 @@ function RouteDetails({ route }) {
 // editing: whether taps change the route; onEditing turns that on and off. overlays, layers, legend: what the results show on
 // the map. ready: the results are those of the chosen route. onOpen is called at once for every route shown, onRename for its name.
 // recorded: the loaded file is a recorded hike. heightsFound: its heights were looked up. note: shown on top (a shared, read-only plan)
-export default function PlanHike({ session, prepared, current, currentName, recorded, heightsFound, note, pace, startDateTime, onStartDateTime, stopBeforeSunset, times, baseLayer, onBaseLayer, online, onShown, onOpen, onSave, onCompare, onRename, slot, editing: editable, onEditing, overlays, layers, legend: resultsLegend, ready: live, children, ref }) {
+export default function PlanHike({ session, prepared, current, currentName, recorded, heightsFound, note, pace, startDateTime, onStartDateTime, stopBeforeSunset, times, baseLayer, onBaseLayer, online, onShown, onOpen, onSave, onCompare, onRename, slot, editing: editable, onEditing, overlays, layers, legend: resultsLegend, ready: live, full, onFull, offlineButton, ref }) {
   const { loaded } = session;
   const [first] = useState(() => firstDraft(session));
   const [form, setForm] = useState(first.form);
@@ -872,7 +872,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
   const onKey = useRef(null);
   useEffect(() => {
     onKey.current = (e) => {
-      if (e.key === 'Escape') { setDrawing(false); }
+      if (e.key === 'Escape') { if (drawing) setDrawing(false); else onFull(false); }
       if (!(e.ctrlKey || e.metaKey) || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName ?? '')) return;
       const key = e.key.toLowerCase();
       if (key !== 'z' && key !== 'y') return;
@@ -1004,14 +1004,17 @@ export default function PlanHike({ session, prepared, current, currentName, reco
                 )}
               </div>
             )}
-            {editable && (
             <div className="map-tools absolute left-[10px] z-[1000] grid gap-1.5">
+              <MapButton label={full ? 'Back to normal view (Esc)' : 'Maximise the map'} onClick={() => onFull(!full)}>
+                <path d={full ? 'M6 1v5H1M10 1v5h5M6 15v-5H1M10 15v-5h5' : 'M1 6V1h5M15 6V1h-5M1 10v5h5M15 10v5h-5'} />
+              </MapButton>
+              {editable && <>
               <MapButton label="Undo" disabled={!past.length || Boolean(editing || progress)} onClick={undo}><path d="M5 2L2 5l3 3M2 5h7.5a4 4 0 0 1 0 8H6" /></MapButton>
               <MapButton label="Redo" disabled={!future.length || Boolean(editing || progress)} onClick={redo}><path d="M11 2l3 3-3 3M14 5H6.5a4 4 0 0 0 0 8H10" /></MapButton>
               <MapButton label={drawNow ? 'Stop drawing (Esc)' : 'Draw a line where the map has no path'} pressed={drawNow} disabled={!canDraw || Boolean(editing || progress)} onClick={() => { setEditFailure(null); setDrawing(!drawNow); }}><path d="M2 14l.8-3.4L11 2.4a1.4 1.4 0 0 1 2 0l.6.6a1.4 1.4 0 0 1 0 2L5.4 13.2zM9.5 4l2.5 2.5" strokeWidth="1.6" /></MapButton>
               <MapButton label="Clear all: the route, all points and all limits" disabled={empty} onClick={clear}><path d="M2.5 4.2h11M6 4V2.3h4V4M4 4.4l.7 9.3h6.6l.7-9.3M6.8 7v4M9.2 7v4" strokeWidth="1.6" /></MapButton>
+              </>}
             </div>
-            )}
             {working && (
               <div className="absolute inset-x-14 top-3 z-[1001] flex justify-center pointer-events-none">
                 <div className="pointer-events-auto flex items-center gap-3 rounded-2xl border-2 border-emerald-600 bg-white shadow-lg px-4 py-3" role="status">
@@ -1055,7 +1058,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
                     {result.routes.map((r, i) => (
                       <button key={i} type="button" aria-label={`Show route ${i + 1}`} aria-pressed={i === chosen} onClick={() => setChosen(i)}
                         className={`flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1.5 ${i === chosen ? 'bg-emerald-50 font-semibold text-emerald-800 ring-1 ring-emerald-600' : 'text-slate-700'}`}>
-                        <span className="inline-block h-1.5 w-4 rounded-full" style={{ background: ROUTE_COLORS[i] }} aria-hidden="true" />{r.km.toFixed(1)} km
+                        <span className="inline-block h-1.5 w-4 rounded-full" style={{ background: ROUTE_COLORS[i] }} aria-hidden="true" />{r.km.toFixed(1)} km{full && r.up !== null && ` · ↑ ${Math.round(r.up)} m`}
                       </button>
                     ))}
                   </div>
@@ -1067,13 +1070,12 @@ export default function PlanHike({ session, prepared, current, currentName, reco
               routes={(result?.routes ?? []).map((r, i) => ({ color: ROUTE_COLORS[i], label: `${result.loaded ? 'Your trail' : `Route ${i + 1}`}: ${r.km.toFixed(1)} km` }))}
               placed={Boolean(route?.vias.some((v) => !v.fixed))} road={Boolean(route && roadNote(route))} drawn={Boolean(route && drawnNote(route))} />
             ) : resultsLegend}
-            {children}
       </div>
       {slot && createPortal(
         <div>
           {note}
           {farBox || apartBox}
-          {!online && <p className="mb-2 text-sm text-amber-800">{offlineText()} Finding places and routes needs the internet.{route && (prepared ? ' The route can be changed up to 4 km from the trail.' : ' The route can only be changed where its paths are saved: “Make available offline” in Start does that.')}</p>}
+          {!online && <p className="mb-2 text-sm text-amber-800">{offlineText()} Finding places and routes needs the internet.{route && (prepared ? ' The route can be changed up to 4 km from the trail.' : ' The route can only be changed where its paths are saved: “Make available offline” in Plans does that.')}</p>}
           <div className="mb-3 flex gap-1 scroll-mt-16" role="tablist" aria-label="Find a route, or see the routes">
             {[['find', 'Find'], ['routes', result?.loaded ? 'Your trail' : `Routes${result?.routes.length > 1 ? ` (${result.routes.length})` : ''}`]].map(([id, label]) => (
               <button key={id} type="button" role="tab" id={`tab-${id}`} aria-selected={shownPanel === id} aria-controls="planPanel" disabled={id === 'routes' && !route} onClick={(e) => openPanel(id, e.currentTarget.parentElement)}
@@ -1281,6 +1283,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
               {recorded && !unchanged && <p className="mt-2 text-sm text-amber-800">Your recorded times belong to the recorded trail. With this route, Planned vs Actual is not available.</p>}
               <label className={LABEL + ' mt-4'} htmlFor="planName">Name</label>
               <input id="planName" className={INPUT} value={names[chosen] ?? autoName} onChange={(e) => { setNames({ ...names, [chosen]: e.target.value }); if (route === current && e.target.value.trim()) onRename(e.target.value.trim()); }} />
+              {offlineButton && <div className="mt-3">{offlineButton}</div>}
               {!(result.loaded && unchanged && !route.vias.length) && <p className={HINT + ' !mt-3'}>{result.loaded ? 'The changed parts are from' : 'From'} OpenStreetMap, not checked on the ground. A new fence, a locked gate or a closed firing zone may not be on the map: check locally before you go. Heights: Terrain Tiles (Mapzen, SRTM) or Open-Meteo.</p>}
             </div>
           )}
