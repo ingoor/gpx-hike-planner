@@ -318,13 +318,18 @@ export const WATER_POINT_MAX_M = 2000; // water points farther than this from th
 // Points more than maxM from the trail are dropped. Sorted by distance along the trail.
 export function waterPointsAlongTrail(waterPoints, trailPoints, maxM = WATER_POINT_MAX_M) {
   return waterPoints.map((wp) => {
+    // The nearest trail point on a flat map, which is quick; then the distance to it exactly
     let best = Infinity;
     let atIndex = 0;
-    trailPoints.forEach((p, i) => {
-      const d = calculateDistance(wp.lat, wp.lon, p.lat, p.lon);
+    const width = Math.cos(wp.lat * (Math.PI / 180));
+    for (let i = 0; i < trailPoints.length; i += 1) {
+      const y = trailPoints[i].lat - wp.lat;
+      const x = (trailPoints[i].lon - wp.lon) * width;
+      const d = y * y + x * x;
       if (d < best) { best = d; atIndex = i; }
-    });
-    return { ...wp, offTrailM: best * 1000, atIndex, atKm: trailPoints[atIndex]?.distance ?? 0 };
+    }
+    const at = trailPoints[atIndex];
+    return { ...wp, offTrailM: at ? calculateDistance(wp.lat, wp.lon, at.lat, at.lon) * 1000 : Infinity, atIndex, atKm: trailPoints[atIndex]?.distance ?? 0 };
   }).filter((wp) => wp.offTrailM <= maxM).sort((a, b) => a.atKm - b.atKm);
 }
 

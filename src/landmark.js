@@ -1,5 +1,5 @@
 // The landmark or place nearest to the start of a route, for the route's name. From OpenStreetMap, asked once for each start.
-import { OVERPASS_URLS, queryOverpass } from './water.js';
+import { OVERPASS_URLS, queryOverpass } from './overpass.js';
 
 const NEAR_M = 3000; // landmarks and named car parks
 const PLACE_M = 6000; // towns and villages; a place is wide, so it counts as half as far away

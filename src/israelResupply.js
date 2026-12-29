@@ -3,8 +3,10 @@
 // with saturday 0 = unknown, 1 = open, 2 = closed; derived from OpenStreetMap (© OpenStreetMap contributors, ODbL).
 // Loaded only when needed; also kept for offline use.
 
+import { saturdayOf } from './places.js';
+
 // category -> [type label, group (for the day table and the map legend), confidence, note]
-const CATEGORIES = {
+export const CATEGORIES = {
   supermarket: ['Supermarket', 'Shop', 'confirmed', 'Full food resupply; most close Friday afternoon to Saturday night'],
   supermarket_ampm: ['Supermarket', 'Shop', 'confirmed', 'AM:PM chain, usually 24/7 including Saturday'],
   convenience: ['Convenience store', 'Shop', 'confirmed', 'Basic food and drinks; some open late or 24/7'],
@@ -32,7 +34,7 @@ export function resupplyInBox(data, [[s, w], [n, e]], padDeg = 0.025) {
       const hours = data.hours[h];
       return {
         id: `${osmType[id[0]]}/${id.slice(1)}`, lat, lon, group, kind, name, confidence, note,
-        hours: hours === 'varies' ? '' : hours, saturday: SATURDAY[sat] ?? '',
+        hours: hours === 'varies' ? '' : hours, saturday: saturdayOf(hours) || (SATURDAY[sat] ?? ''),
       };
     });
 }

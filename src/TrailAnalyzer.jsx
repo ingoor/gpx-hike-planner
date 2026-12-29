@@ -6,7 +6,7 @@ import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import {
   LPH_FALLBACK, LPH_MIN, LPH_MAX, LPH_COOL_TEMP, LPH_HOT_TEMP,
-  WATER_TYPES, ASCENT_ML_DEFAULT, ASCENT_ML_MAX, fetchWaterPoints,
+  WATER_LIST_VERSION, WATER_TYPES, ASCENT_ML_DEFAULT, ASCENT_ML_MAX, fetchWaterPoints, waterCovers, waterLine,
 } from './water.js';
 import {
   SLOPE_WINDOW_M, SLOPE_LEGEND, QUARTER_TIMES, WATER_POINT_MAX_M, toDateTimeLocalValue, parseDateTimeLocal, hoursToMinutes,
@@ -41,7 +41,7 @@ import { PAIRING, copyOfLive } from './proto.js';
 import { HeightHandle, Panel, Tile, useBoxSize } from './OneScreen.jsx';
 import { findHeights, hasHeights, putHeights } from './trailHeights.js';
 import { trackRoute } from './trackEdit.js';
-import { fetchResupply, RESUPPLY_GROUPS, RESUPPLY_COLOR, RESUPPLY_MAX_M, PLACE_MAX_M } from './resupply.js';
+import { fetchResupply, RESUPPLY_LIST_VERSION, RESUPPLY_GROUPS, RESUPPLY_COLOR, RESUPPLY_MAX_M, PLACE_MAX_M } from './resupply.js';
 import { ISRAEL_RESUPPLY_TYPES, loadIsraelResupply } from './israelResupply.js';
 import { setSectionOpen, loadFilters, saveFilter } from './viewState.js';
 import { buildPlanGpx, downloadText } from './gpxExport.js';
@@ -139,13 +139,14 @@ const WATER_POINT_FILTER_DEFAULT_M = 500;
 const SPRING = 'Spring'; // water point type hidden by the "Hide springs" setting (#29)
 
 const WATER_POINT_COLOR = { true: '#0284c7', false: '#9ca3af', null: '#38bdf8' };
-// Points of the fixed Israel dataset (#93) are coloured by confidence instead
+// Points with a confidence are coloured by it; only lists saved with older plans have none
 const CONFIDENCE_COLOR = { confirmed: '#0284c7', likely: '#38bdf8', possible: '#f59e0b' };
 const waterColor = (wp) => (wp.confidence && wp.drinkable !== false ? CONFIDENCE_COLOR[wp.confidence] : WATER_POINT_COLOR[wp.drinkable]);
 // The line of the legend a water point belongs to, by its colour: a confidence level, or 'true', 'null', 'false' (drinkable)
 const waterKind = (wp) => (wp.confidence && wp.drinkable !== false ? wp.confidence : String(wp.drinkable ?? null));
 const waterQuality = (wp) => (wp.confidence ? `Water ${wp.confidence}: ${wp.note}`
   : wp.drinkable === true ? 'Drinking water' : wp.drinkable === false ? 'Not drinking water' : 'Drinkable: unknown');
+const SURE_WATER = (wp) => wp.drinkable !== false && wp.confidence !== 'possible'; // to rely on when a day has nothing else
 const ISRAEL_ONLINE_LIMIT_MS = 20000; // in Israel the online water and resupply searches get this long before the fixed dataset is used
 // Resupply points of the fixed Israel dataset (#97) are coloured by confidence, in shades of the shop colour
 const RESUPPLY_CONFIDENCE_COLOR = { confirmed: '#c2410c', likely: '#fb923c', possible: '#fcd34d' };
@@ -311,8 +312,9 @@ const nameOfFile = (fileName) => fileName.replace(/\.[^/.]+$/, '').replace(/[-_]
 
 const NO_DAY_ENDS = [];
 // Saved points, unless they are older than WATER_CACHE_DAYS (#59)
-// Without a connection every age is good
-const freshPoints = (cache) => (cache?.points && (!isOnline() || Date.now() - cache.fetchedAt < WATER_CACHE_DAYS * 86400000) ? cache : null);
+// Without a connection every age is good. A list of the older, shorter search is replaced when the online one answers
+const freshPoints = (cache, version) => (cache?.points && (!isOnline() || Date.now() - cache.fetchedAt < WATER_CACHE_DAYS * 86400000)
+  ? { ...cache, restored: true, gen: isOnline() && cache.version !== version ? -1 : 0 } : null);
 // Body weight in kg from its typed text
 const bodyWeightOf = (text) => clampNumber(text === '' ? String(BODY_WEIGHT_DEFAULT_KG) : text, BODY_WEIGHT_MIN, BODY_WEIGHT_MAX);
 
@@ -336,14 +338,6 @@ function MapHover({ points, onHover }) {
   });
   return null;
 }
-
-// The box around points, and whether one lies in another
-const boxOf = (points) => {
-  const lats = points.map((p) => p.lat); const lons = points.map((p) => p.lon);
-  const [least, most] = [(v) => v.reduce((a, b) => Math.min(a, b)), (v) => v.reduce((a, b) => Math.max(a, b))];
-  return [[least(lats), least(lons)], [most(lats), most(lons)]];
-};
-const within = (a, b) => Boolean(b) && a[0][0] >= b[0][0] && a[0][1] >= b[0][1] && a[1][0] <= b[1][0] && a[1][1] <= b[1][1];
 
 // ---------- Component ----------
 const NEW_HIKE = { id: 'new', loaded: null };
@@ -1334,17 +1328,15 @@ export default function TrailAnalyzer() {
       setResupplyOffline(Boolean(restore?.settings?.resupplyOffline));
       // Weather and other online data saved with the plan (#63), so it opens without internet
       onlineDelay.current = 0;
-      waterBox.current = result ? boxOf(result.points) : null;
+      waterAlong.current = result ? waterLine(result.points) : null;
       netCacheRef.current = restore?.net ? { ...restore.net } : { weather: {}, countries: {} };
       setPlanRestored(Boolean(restore));
       setRefreshKey(0);
       if (!restore) { setStartKm(0); setLocating(null); }
       openFilters(restore?.settings ?? {}, locked);
       // A saved plan brings its water points, unless they are older than WATER_CACHE_DAYS (#59)
-      const cached = freshPoints(restore?.water);
-      setWaterCache(cached && { ...cached, restored: true });
-      const rsCached = freshPoints(restore?.resupply);
-      setResupplyCache(rsCached && { ...rsCached, restored: true });
+      setWaterCache(freshPoints(restore?.water, WATER_LIST_VERSION));
+      setResupplyCache(freshPoints(restore?.resupply, RESUPPLY_LIST_VERSION));
       setReverseDraft(null);
       setSecond(null);
       setSecondError('');
@@ -1429,13 +1421,13 @@ export default function TrailAnalyzer() {
   const plannedRoutes = useRef(new WeakSet()); // made in the planner, not opened from a file or the lists
   const usedStart = useRef(null); // the search whose start time was taken over already
   const onlineDelay = useRef(0); // how long to wait before water and resupply are asked for: a route may change again
-  const waterBox = useRef(null); // the area the water points in waterCache were loaded for
+  const waterAlong = useRef(null); // the line the water points in waterCache were loaded along
   const takeRoute = async ({ file, startAt, route, name, planner }) => {
     const turn = ++takeTurn.current;
     if (current && analysis) {
       keptRoutes.current.set(current.route, {
         fileAnalysis, loadedFile, fileName, trailName, readOnly, foundHeights, reversed, waterCache, resupplyCache, waterOffline, resupplyOffline,
-        planRestored, startKm, dayEndsState, planner: current.planner, net: netCacheRef.current, waterBox: waterBox.current,
+        planRestored, startKm, dayEndsState, planner: current.planner, net: netCacheRef.current, waterAlong: waterAlong.current,
       });
     }
     if (startAt && planner.result.req !== usedStart.current) {
@@ -1449,7 +1441,7 @@ export default function TrailAnalyzer() {
       setLoadedFile(k.loadedFile); setFileName(k.fileName); setTrailName(k.trailName); setReadOnly(k.readOnly); setFoundHeights(k.foundHeights);
       setReversed(k.reversed); setWaterCache(k.waterCache); setResupplyCache(k.resupplyCache); setWaterOffline(k.waterOffline); setResupplyOffline(k.resupplyOffline);
       setPlanRestored(k.planRestored); setStartKm(k.startKm); if (k.dayEndsState) setDayEndsState(k.dayEndsState);
-      netCacheRef.current = k.net; waterBox.current = k.waterBox;
+      netCacheRef.current = k.net; waterAlong.current = k.waterAlong;
       if (!k.waterCache) setWaterPoints({ status: 'loading', points: [] });
       if (!k.resupplyCache) setResupply({ status: 'loading', points: [] });
       setAnalysis(k.fileAnalysis);
@@ -1464,15 +1456,14 @@ export default function TrailAnalyzer() {
       if (heights) result = putHeights(result, heights);
       if (readOnly) openFilters({}, false);
       plannedRoutes.current.add(route);
-      const area = boxOf(result.points);
       const sameHike = current?.id === session.id;
-      // Without a connection the data of the route it was made from goes on; with one, water points loaded for an area around it do
-      const nearby = sameHike && waterCache && (!isOnline() || within(area, waterBox.current));
+      // Without a connection the data of the route it was made from goes on; with one, water points loaded along a route close to it do
+      const nearby = sameHike && waterCache && (!isOnline() || waterCovers(waterAlong.current, result.points));
       onlineDelay.current = 2500;
       show({
         fileAnalysis: result, loadedFile: file, fileName: file.name, trailName: name, readOnly: false, foundHeights: heights, reversed: false,
         waterCache: nearby ? waterCache : null, resupplyCache: sameHike && !isOnline() ? resupplyCache : null, waterOffline: sameHike && waterOffline, resupplyOffline: sameHike && resupplyOffline,
-        planRestored: false, startKm: 0, dayEndsState: null, net: sameHike ? netCacheRef.current : { weather: {}, countries: {} }, waterBox: nearby ? waterBox.current : area,
+        planRestored: false, startKm: 0, dayEndsState: null, net: sameHike ? netCacheRef.current : { weather: {}, countries: {} }, waterAlong: nearby ? waterAlong.current : waterLine(result.points),
       });
     } catch {
       if (turn === takeTurn.current) setError('The results of this route could not be worked out.');
@@ -1921,17 +1912,20 @@ export default function TrailAnalyzer() {
   const shownWaterPoints = waterShown(waterPoints.points);
   const fixedWater = waterPoints.status === 'ok' && waterPoints.fixedDate; // the fixed Israel dataset is shown (#93)
   const countOfType = (label) => waterPoints.points.filter((wp) => wp.type === label).length;
-  // The fixed dataset has many types: only those near this trail are listed
-  const waterTypeLabels = fixedWater ? ISRAEL_WATER_TYPES.filter((t) => countOfType(t) > 0) : WATER_TYPES.map(([, , label]) => label);
+  // Only the types near this trail are listed
+  const waterTypeLabels = [...new Set([...WATER_TYPES, ...ISRAEL_WATER_TYPES])].filter((t) => countOfType(t) > 0);
+  // Points come with a confidence, except in lists saved with older plans, which say whether the water is drinkable
+  const gradedWater = waterPoints.points.length === 0 || waterPoints.points.some((wp) => wp.confidence);
+  const gradedResupply = resupply.points.some((r) => r.confidence);
   // Resupply points shown (#57): same shape as water points (type = kind), with their group colour
-  // The fixed Israel dataset (#97) is filtered by its own types and by confidence instead of by group
+  // The fixed Israel dataset (#97) is filtered by its own types instead of by group
   const fixedResupply = resupply.status === 'ok' && resupply.fixedDate;
   const resupplyShown = (points, fixed) => points.filter((r) => (fixed
-    ? !rsHiddenTypes.includes(r.kind) && !rsHiddenConfidence.includes(r.confidence)
-    : !rsHiddenGroups.includes(r.group))
+    ? !rsHiddenTypes.includes(r.kind) : !rsHiddenGroups.includes(r.group))
+    && !(r.confidence && rsHiddenConfidence.includes(r.confidence))
     && r.offTrailM <= (r.group === 'Village / town' ? PLACE_MAX_M : RESUPPLY_MAX_M));
   const shownResupply = resupplyShown(resupply.points, fixedResupply)
-    .map((r) => ({ ...r, id: `r:${r.id}`, type: r.kind, color: r.confidence ? RESUPPLY_CONFIDENCE_COLOR[r.confidence] : RESUPPLY_COLOR[r.group] }));
+    .map((r) => ({ ...r, id: `r:${r.id}`, type: r.kind, color: fixedResupply ? RESUPPLY_CONFIDENCE_COLOR[r.confidence] : RESUPPLY_COLOR[r.group] }));
   const countOfKind = (label) => resupply.points.filter((r) => r.kind === label).length;
   // Only the types of the fixed dataset found near this trail are listed
   const resupplyTypeLabels = ISRAEL_RESUPPLY_TYPES.filter((t) => countOfKind(t) > 0);
@@ -1939,7 +1933,7 @@ export default function TrailAnalyzer() {
   const switchIn = (filter, hidden, key) => ({ shown: !hidden.includes(key), show: (on) => changeFilter(filter, on ? hidden.filter((x) => x !== key) : [...new Set([...hidden, key])]) });
   const confidenceKind = ([key, label]) => ({ key, label, shape: 'h-3 w-3 rounded-full', color: CONFIDENCE_COLOR[key], ...switchIn('wpHiddenConfidence', wpHiddenConfidence, key) });
   const drinkableKind = ([key, label, short]) => ({ key, label, short, shape: 'h-3 w-3 rounded-full', color: WATER_POINT_COLOR[key], ...switchIn('wpHiddenQuality', wpHiddenQuality, key) });
-  const waterKinds = fixedWater ? [...CONFIDENCE.map(confidenceKind), drinkableKind(['false', 'Not drinking water'])]
+  const waterKinds = gradedWater ? [...CONFIDENCE.map(confidenceKind), drinkableKind(['false', 'Not drinking water'])]
     : [['true', 'Drinking water', 'Yes'], ['null', 'Drinkable: unknown', 'Unknown'], ['false', 'Not drinking water', 'No']].map(drinkableKind);
   const resupplyKinds = fixedResupply
     ? CONFIDENCE.map(([key, label]) => ({ key, label, shape: 'mx-0.5 h-2.5 w-2.5 rotate-45', color: RESUPPLY_CONFIDENCE_COLOR[key], ...switchIn('rsHiddenConfidence', rsHiddenConfidence, key) }))
@@ -1980,11 +1974,12 @@ export default function TrailAnalyzer() {
         return;
       }
       if (waterCache && (waterCache.gen ?? 0) >= refreshKey) { show(waterCache); return; }
-      setWaterPoints({ status: 'loading', points: [] });
+      // A list of the older, shorter search stays until the new one is there
+      if (waterCache?.gen < 0) show(waterCache); else setWaterPoints({ status: 'loading', points: [] });
       // In Israel a fixed dataset stands in when the online search fails or takes too long (#93)
       const israel = !waterCache && trailInIsrael(analysis.points);
-      fetchWaterPoints(map.bounds, israel ? AbortSignal.any([controller.signal, AbortSignal.timeout(ISRAEL_ONLINE_LIMIT_MS)]) : controller.signal)
-        .then((wps) => { waterBox.current = map.bounds; setWaterCache({ fetchedAt: Date.now(), points: wps, gen: refreshKey }); })
+      fetchWaterPoints(analysis.points, israel ? AbortSignal.any([controller.signal, AbortSignal.timeout(ISRAEL_ONLINE_LIMIT_MS)]) : controller.signal)
+        .then((wps) => { waterAlong.current = waterLine(analysis.points); setWaterCache({ fetchedAt: Date.now(), version: WATER_LIST_VERSION, points: wps, gen: refreshKey }); })
         .catch(async () => {
           if (controller.signal.aborted) return;
           if (waterCache) { show({ ...waterCache, restored: true }, { refreshFailed: true }); return; }
@@ -2011,11 +2006,11 @@ export default function TrailAnalyzer() {
         return;
       }
       if (resupplyCache && (resupplyCache.gen ?? 0) >= refreshKey) { show(resupplyCache); return; }
-      setResupply({ status: 'loading', points: [] });
+      if (resupplyCache?.gen < 0) show(resupplyCache); else setResupply({ status: 'loading', points: [] });
       // In Israel a fixed dataset stands in when the online search fails or takes too long (#97)
       const israel = !resupplyCache && trailInIsrael(fileAnalysis.points);
       fetchResupply(fileAnalysis.points, israel ? AbortSignal.any([controller.signal, AbortSignal.timeout(ISRAEL_ONLINE_LIMIT_MS)]) : controller.signal)
-        .then((pts) => setResupplyCache({ fetchedAt: Date.now(), points: pts, gen: refreshKey }))
+        .then((pts) => setResupplyCache({ fetchedAt: Date.now(), version: RESUPPLY_LIST_VERSION, points: pts, gen: refreshKey }))
         .catch(async () => {
           if (controller.signal.aborted) return;
           if (resupplyCache) { show({ ...resupplyCache, restored: true }, { refreshFailed: true }); return; }
@@ -3833,6 +3828,23 @@ export default function TrailAnalyzer() {
       <Card title="Weather Forecast"><WeatherSection state={dayWeather} /></Card>
     </div>
   ) : noRoute;
+  const confidenceOfResupply = (
+    <fieldset className="flex flex-wrap items-center gap-x-3 gap-y-2">
+      <legend className="float-left mr-3">Confidence:</legend>
+      {CONFIDENCE.map(([key, label]) => (
+        <label key={key} className="flex items-center gap-1">
+          <input
+            type="checkbox"
+            disabled={readOnly}
+            checked={!rsHiddenConfidence.includes(key)}
+            onChange={(e) => changeFilter('rsHiddenConfidence', e.target.checked ? rsHiddenConfidence.filter((c) => c !== key) : [...rsHiddenConfidence, key])}
+          />
+          {fixedResupply && <span className="inline-block w-2.5 h-2.5 rotate-45" style={{ background: RESUPPLY_CONFIDENCE_COLOR[key] }} />}
+          {label} ({resupply.points.filter((r) => r.confidence === key).length})
+        </label>
+      ))}
+    </fieldset>
+  );
   const waterPanel = (
     <div className="grid gap-3">
       {has ? waterTab : noRoute}
@@ -3877,7 +3889,7 @@ export default function TrailAnalyzer() {
                     </label>
                   ))}
                   <fieldset className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                    <legend className="float-left mr-3">{fixedWater ? 'Confidence:' : 'Drinkable:'}</legend>
+                    <legend className="float-left mr-3">{gradedWater ? 'Confidence:' : 'Drinkable:'}</legend>
                     {waterKinds.map(({ key, label, short = label, color, shown, show }) => (
                       <label key={key} className="flex items-center gap-1">
                         <input type="checkbox" disabled={readOnly} checked={shown} onChange={(e) => show(e.target.checked)} />
@@ -3916,7 +3928,7 @@ export default function TrailAnalyzer() {
                       <th className="font-semibold">At km</th>
                       <th className="font-semibold">Type</th>
                       <th className="font-semibold">Name</th>
-                      {fixedWater ? <><th className="font-semibold">Confidence</th><th className="font-semibold">Open</th></> : <th className="font-semibold">Drinkable</th>}
+                      {gradedWater ? <><th className="font-semibold">Confidence</th><th className="font-semibold">Open</th></> : <th className="font-semibold">Drinkable</th>}
                       <th className="font-semibold text-right">Off trail</th>
                     </tr>
                   </thead>
@@ -3931,9 +3943,9 @@ export default function TrailAnalyzer() {
                         <td>{wp.atKm.toFixed(1)}</td>
                         <td>{wp.type}</td>
                         <td>{wp.name || '–'}</td>
-                        {fixedWater ? (
+                        {gradedWater ? (
                           <>
-                            <td title={wp.note}><span className="inline-block w-2.5 h-2.5 rounded-full mr-1" style={{ background: waterColor(wp) }} />{CONFIDENCE_LABEL[wp.confidence]}</td>
+                            <td title={wp.note}><span className="inline-block w-2.5 h-2.5 rounded-full mr-1" style={{ background: waterColor(wp) }} />{wp.drinkable === false ? 'Not drinking water' : CONFIDENCE_LABEL[wp.confidence]}</td>
                             <td className="max-w-[14rem] truncate" title={wp.hours}>{wp.hours || '–'}</td>
                           </>
                         ) : <td>{wp.drinkable === true ? 'Yes' : wp.drinkable === false ? 'No' : 'Unknown'}</td>}
@@ -3945,8 +3957,8 @@ export default function TrailAnalyzer() {
                 </div>
               )}
               <Note>
-                {fixedWater
-                  ? `Places with water up to ${WATER_POINT_MAX_M / 1000} km off the trail, derived from OpenStreetMap (© OpenStreetMap contributors, ODbL). Confirmed: a mapped drinking water point or tap. Likely: a place that usually has a tap. Possible: a tap is not certain.`
+                {gradedWater
+                  ? `Places with water up to ${WATER_POINT_MAX_M / 1000} km off the trail, from OpenStreetMap${fixedWater ? ' (© OpenStreetMap contributors, ODbL)' : ', searched online for this route'}. Confirmed: a mapped drinking water point or tap. Likely: a place that usually has a tap. Possible: a tap is not certain${fixedWater ? '' : ', or a spring that may be dry'}. Hover a confidence for details.`
                   : `Springs, taps and drinking water up to ${WATER_POINT_MAX_M / 1000} km off the trail, from OpenStreetMap.`}{' '}
                 The filters also apply to the map and the graph. Click a row to show the point on the map and the elevation graph; click again to clear. Check locally that they flow.
               </Note>
@@ -3985,21 +3997,7 @@ export default function TrailAnalyzer() {
                 {label} ({countOfKind(label)})
               </label>
             ))}
-            <fieldset className="flex flex-wrap items-center gap-x-3 gap-y-2">
-              <legend className="float-left mr-3">Confidence:</legend>
-              {CONFIDENCE.map(([key, label]) => (
-                <label key={key} className="flex items-center gap-1">
-                  <input
-                    type="checkbox"
-                    disabled={readOnly}
-                    checked={!rsHiddenConfidence.includes(key)}
-                    onChange={(e) => changeFilter('rsHiddenConfidence', e.target.checked ? rsHiddenConfidence.filter((c) => c !== key) : [...rsHiddenConfidence, key])}
-                  />
-                  <span className="inline-block w-2.5 h-2.5 rotate-45" style={{ background: RESUPPLY_CONFIDENCE_COLOR[key] }} />
-                  {label} ({resupply.points.filter((r) => r.confidence === key).length})
-                </label>
-              ))}
-            </fieldset>
+            {confidenceOfResupply}
             <span className="text-gray-600">{shownResupply.length} shown</span>
           </div>
         )}
@@ -4017,6 +4015,7 @@ export default function TrailAnalyzer() {
                 {g} ({resupply.points.filter((r) => r.group === g).length})
               </label>
             ))}
+            {gradedResupply && confidenceOfResupply}
             <span className="text-gray-600">{shownResupply.length} shown</span>
           </div>
         )}
@@ -4038,7 +4037,7 @@ export default function TrailAnalyzer() {
                   {multiDay && <th className="font-semibold">Day</th>}
                   <th className="font-semibold">Type</th>
                   <th className="font-semibold">Name</th>
-                  {fixedResupply && <th className="font-semibold">Confidence</th>}
+                  {gradedResupply && <th className="font-semibold">Confidence</th>}
                   <th className="font-semibold">Opening hours</th>
                   <th className="font-semibold text-right">Off trail</th>
                 </tr>
@@ -4055,7 +4054,7 @@ export default function TrailAnalyzer() {
                     {multiDay && <td>{weatherDays.find((d, i) => r.atKm >= d.fromKm && (i === weatherDays.length - 1 || r.atKm < d.toKm))?.day ?? '–'}</td>}
                     <td><span className="inline-block w-2 h-2 mr-1.5 rotate-45" style={{ background: r.color }} />{r.type}</td>
                     <td>{r.name || '–'}</td>
-                    {fixedResupply && <td title={r.note}>{CONFIDENCE_LABEL[r.confidence]}</td>}
+                    {gradedResupply && <td title={r.note}>{CONFIDENCE_LABEL[r.confidence]}</td>}
                     <td className="whitespace-normal min-w-[10rem] text-slate-600">{resupplyHours(r) || '–'}</td>
                     <td className="text-right">{Math.round(r.offTrailM)} m</td>
                   </tr>
@@ -4067,7 +4066,7 @@ export default function TrailAnalyzer() {
         <Note>
           {fixedResupply
             ? `Shops and fuel stations up to ${RESUPPLY_MAX_M / 1000} km off the trail, derived from OpenStreetMap (© OpenStreetMap contributors, ODbL). Confirmed: a mapped food shop. Likely: usually sells food or drinks (bakeries, kiosks, fuel stations). Possible: food not certain. Hover a confidence for details.`
-            : `Shops, cafés, restaurants and fuel stations up to ${RESUPPLY_MAX_M / 1000} km off the trail, and villages and towns up to ${PLACE_MAX_M / 1000} km, from OpenStreetMap.`}{' '}
+            : `Shops, cafés, restaurants and fuel stations up to ${RESUPPLY_MAX_M / 1000} km off the trail, and villages and towns up to ${PLACE_MAX_M / 1000} km, from OpenStreetMap, searched online for this route.${gradedResupply ? ' Confirmed: a mapped food shop. Likely: usually sells food or drinks. Possible: food not certain. Hover a confidence for details.' : ''}`}{' '}
           Opening hours are as mapped; check them before relying on a shop. Click a row to show it on the map and the elevation graph.
         </Note>
       </Section>
@@ -4402,7 +4401,10 @@ export default function TrailAnalyzer() {
   const okDays = dayWeather.status === 'ok' ? dayWeather.days.filter((d) => !d.error) : [];
   const temps = okDays.flatMap((d) => [d.summary.minTemp, d.summary.maxTemp]).filter(Number.isFinite);
   const rainChance = Math.max(-1, ...okDays.map((d) => d.summary.rainChance).filter(Number.isFinite));
-  const dryDays = waterPoints.status === 'ok' ? weatherDays.filter((d, i) => waterPointsOnDay(d, i).length === 0).map((d) => d.day) : [];
+  const daysWithout = (keep) => (waterPoints.status === 'ok' ? weatherDays.filter((d, i) => !waterPointsOnDay(d, i).some(keep)).map((d) => d.day) : []);
+  const dryDays = daysWithout((wp) => wp.drinkable !== false);
+  const unsureDays = daysWithout(SURE_WATER); // only a possible tap, such as a cemetery, or a spring
+  const where = (list) => (multiDay ? `on day ${list.join(', ')}` : 'along the trail');
   const darkDays = daylight.flatMap((dl) => darkness(dl).map((x) => x.text));
   const hotDays = heatDays.filter((h) => ['hot', 'very-hot'].includes(h.heat.level?.key));
   const weatherWarnings = [...okDays.flatMap((d) => d.summary.warnings), ...(hotDays.length ? ['Heat risk'] : [])];
@@ -4419,7 +4421,7 @@ export default function TrailAnalyzer() {
     { id: 'weather', label: 'Weather', value: !has ? '–' : temps.length ? `${Math.round(Math.min(...temps))}–${Math.round(Math.max(...temps))}°` : dayWeather.status === 'loading' ? '…' : '–',
       sub: has && okDays[0] ? `${describeCode(okDays[0].summary.code).symbol}${rainChance >= 0 ? ` ${Math.round(rainChance)} %` : ''}` : '', warn: has ? weatherWarnings[0] ?? '' : '' },
     { id: 'water', label: 'Water', value: has ? waterL(water.perPerson) : '–', sub: !has ? '' : waterPoints.status === 'ok' ? `${shownWaterPoints.length} ${shownWaterPoints.length === 1 ? 'point' : 'points'}` : waterPoints.status === 'loading' ? '…' : '',
-      n: ready ? water.perPerson : null, change: unitChange('L', 1, 0.05), warn: has && dryDays.length ? `No water points ${multiDay ? `on day ${dryDays.join(', ')}` : 'along the trail'}` : '' },
+      n: ready ? water.perPerson : null, change: unitChange('L', 1, 0.05), warn: !has ? '' : dryDays.length ? `No water points ${where(dryDays)}` : unsureDays.length ? `Only possible water points ${where(unsureDays)}` : '' },
   ];
   const tileBar = (
     <nav aria-label="Results and settings" className={`flex min-w-0 flex-1 gap-0.5 ${wide ? 'justify-center' : ''}`}>

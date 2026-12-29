@@ -3,7 +3,7 @@
 // There is no limit on the length of a route: a very large area is loaded without its smallest streets.
 
 import { OfflineError, isOnline, netFetch, reachable } from './connection.js';
-import { OVERPASS_URLS } from './water.js';
+import { OVERPASS_URLS } from './overpass.js';
 import { metres } from './router.js';
 import { FRESH_MS, readCells, storedCells } from './offlineArea.js';
 

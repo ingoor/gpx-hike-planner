@@ -3,7 +3,7 @@
 // derived from OpenStreetMap (© OpenStreetMap contributors, ODbL). Loaded only when needed; also kept for offline use.
 
 // category -> [label, confidence, note]
-const CATEGORIES = {
+export const CATEGORIES = {
   water_point: ['Drinking water or tap', 'confirmed', 'Mapped drinking water or tap'],
   toilets: ['Public toilets', 'likely', 'Toilets usually have a tap'],
   synagogue: ['Synagogue', 'likely', 'Outdoor hand-washing sink'],

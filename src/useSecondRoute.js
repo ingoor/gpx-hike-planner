@@ -19,11 +19,13 @@ async function loadPoints({ points, offline, saved, online, israel, limitMs, max
   const inIsrael = trailInIsrael(points);
   const fixed = async () => ({ status: 'ok', points: waterPointsAlongTrail((await israel()).points, points, maxM.israel), fixedDate: true });
   if (offline && inIsrael) return fixed();
-  if (saved) return { status: 'ok', points: waterPointsAlongTrail(saved.points, points, maxM.online) };
+  const kept = () => ({ status: 'ok', points: waterPointsAlongTrail(saved.points, points, maxM.online) });
+  if (saved && !(saved.gen < 0)) return kept();
   try {
     const found = await online(inIsrael ? AbortSignal.any([signal, AbortSignal.timeout(limitMs)]) : signal);
     return { status: 'ok', points: waterPointsAlongTrail(found, points, maxM.online) };
   } catch (e) {
+    if (!signal.aborted && saved) return kept();
     if (signal.aborted || !inIsrael) throw e;
     return fixed();
   }
@@ -80,7 +82,7 @@ export function useSecondRoute(second, shared) {
       const fresh = (saved) => (refreshKey === 0 ? saved : null);
       load(setWaterPoints, {
         offline: waterOffline, saved: fresh(savedWater), maxM: {},
-        online: (s) => fetchWaterPoints(bounds, s), israel: () => loadIsraelWater(bounds),
+        online: (s) => fetchWaterPoints(file.points, s), israel: () => loadIsraelWater(bounds),
       });
       load(setResupply, {
         offline: resupplyOffline, saved: fresh(savedResupply), maxM: { online: PLACE_MAX_M, israel: RESUPPLY_MAX_M },

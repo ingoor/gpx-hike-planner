@@ -2,13 +2,15 @@
 // No React, so it can be tested on its own.
 import { formatDateTime, parseDateTimeLocal, readTrailFile, reverseAnalysis, trimAnalysis } from './trail.js';
 import { findHeights, hasHeights, putHeights } from './trailHeights.js';
+import { RESUPPLY_LIST_VERSION } from './resupply.js';
+import { WATER_LIST_VERSION } from './water.js';
 
 export const MAX_TICKED = 3;
 const MODE_LABEL = { km: 'By max km', hours: 'By max hours', daylight: 'Morning to evening' };
 
 // A saved plan as the Compare page needs it, or null when its trail cannot be read.
 // defaults: settings an older plan does not have; bodyWeightOf(text): the body weight in kg;
-// fresh(cache): the saved points, or null when they are too old; roadKm: km along roads of its route, or null
+// fresh(cache, version): the saved points, or null when they are too old, with gen -1 when a newer kind of list exists; roadKm: km along roads of its route, or null
 export async function planItem(plan, { defaults, bodyWeightOf, fresh, roadKm }) {
   const own = Object.fromEntries(Object.entries(plan.settings ?? {}).filter(([, v]) => v !== undefined));
   const st = { ...defaults, ...own };
@@ -23,7 +25,7 @@ export async function planItem(plan, { defaults, bodyWeightOf, fresh, roadKm }) 
     plan, settings: st, label: st.trailName || plan.fileName,
     analysis: trimmed ?? directed, dayEnds: plan.dayEnds ?? [],
     reversed: false, canReverse: !trimmed, // turned round on the Compare page
-    water: fresh(plan.water), resupply: fresh(plan.resupply), netRef: { current: { weather: { ...plan.net?.weather } } },
+    water: fresh(plan.water, WATER_LIST_VERSION), resupply: fresh(plan.resupply, RESUPPLY_LIST_VERSION), netRef: { current: { weather: { ...plan.net?.weather } } },
     roadKm: trimmed ? null : roadKm,
     rules: {
       pace: {
