@@ -62,18 +62,29 @@ const gradeKey = (g) => Math.round(Math.max(-60, Math.min(60, g)) * 2) / 2;
 
 // Speeds (km/h) per grade, by flat speed without a pack: { walk: without the pack, loaded: with it }.
 // Grades are rounded to 0.5 % and remembered, since the solver is the slow part.
-export function gradeSpeeds(speedKmh, packKg, bodyKg, eta = TERRAIN_FACTOR) {
+// slowdown: from sharedSlowdown, used in place of the body weight for the speed and pack it was made for, or null
+export function gradeSpeeds(speedKmh, packKg, bodyKg, slowdown = null, eta = TERRAIN_FACTOR) {
   const cache = new Map();
+  const given = slowdown?.speed === speedKmh && slowdown.pack === packKg ? slowdown.by : null;
   return (gradePct) => {
     const key = gradeKey(gradePct);
     let v = cache.get(key);
     if (!v) {
       const walk = speedKmh * gradeSpeedFactor(key);
-      v = { walk, loaded: packKg > 0 && bodyKg > 0 ? loadedSpeed(bodyKg, packKg, walk / 3.6, key, eta) * 3.6 : walk };
+      const part = given?.[(key + 60) * 2] / 10000;
+      v = { walk, loaded: part > 0 ? walk * part : packKg > 0 && bodyKg > 0 ? loadedSpeed(bodyKg, packKg, walk / 3.6, key, eta) * 3.6 : walk };
       cache.set(key, v);
     }
     return v;
   };
+}
+
+// What a shared plan carries in place of the body weight, so that it shows the same times: for each grade from -60 to
+// 60 %, in steps of 0.5, the speed with the pack in 1/10000 of the speed without it. null without a pack.
+export function sharedSlowdown(speedKmh, packKg, bodyKg, slowdown = null) {
+  if (!(packKg > 0)) return null;
+  const speeds = gradeSpeeds(speedKmh, packKg, bodyKg, slowdown);
+  return { speed: speedKmh, pack: packKg, by: Array.from({ length: 241 }, (_, i) => { const v = speeds(i / 2 - 60); return Math.round((v.loaded / v.walk) * 10000); }) };
 }
 
 // Moving time over a trail, by the steepness of each piece and the pack.
@@ -81,8 +92,8 @@ export function gradeSpeeds(speedKmh, packKg, bodyKg, eta = TERRAIN_FACTOR) {
 // speedKmh: moving speed on flat ground without a pack.
 // Returns { movingAt (hours at each point), hours, gradeFactor and packFactor (>= 1: how much steepness and
 // pack make the moving time longer) }.
-export function movingProfile(points, slopes, speedKmh, packKg, bodyKg) {
-  const speeds = gradeSpeeds(speedKmh, packKg, bodyKg);
+export function movingProfile(points, slopes, speedKmh, packKg, bodyKg, slowdown = null) {
+  const speeds = gradeSpeeds(speedKmh, packKg, bodyKg, slowdown);
   let flat = 0;
   let walk = 0;
   let loaded = 0;

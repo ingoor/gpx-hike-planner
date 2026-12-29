@@ -27,10 +27,11 @@ import { isBackupFile, readBackup } from './planBackup.js';
 import PlanLists, { Bookmark } from './PlanLists.jsx';
 import { SYNC_ADDRESS, onPlansReceived, setOpenPlan, syncNow, useSync } from './syncControl.js';
 import { PAIR_PREFIX } from './syncCode.js';
+import { SHORT_PREFIX, browserKey, makeShortLink, readShortLink } from './shareLink.js';
 import OfflineButton from './OfflineButton.jsx';
 import { areaCells, useOfflinePlans } from './offlinePlans.js';
 import { fetchCountries } from './countries.js';
-import { isOnline, offlineText } from './connection.js';
+import { isOnline, netFetch, offlineText } from './connection.js';
 import { useConnection, useRetryKey } from './useConnection.js';
 import { OfflineMap, OfflineSign } from './OfflineSign.jsx';
 import PlanHike, { chooseRoute } from './PlanHike.jsx';
@@ -51,7 +52,7 @@ import {
 } from './timing.js';
 import {
   BODY_WEIGHT_DEFAULT_KG, BODY_WEIGHT_MIN, BODY_WEIGHT_MAX, PACK_WEIGHT_MAX, PACK_WEIGHT_DEFAULT_KG,
-  PACK_BREAK_MIN_PER_KG_HOUR_DEFAULT, PACK_BREAK_INPUT_MAX,
+  PACK_BREAK_MIN_PER_KG_HOUR_DEFAULT, PACK_BREAK_INPUT_MAX, sharedSlowdown,
 } from './pack.js';
 import {
   sunTimes, STOP_BEFORE_SUNSET_MIN_DEFAULT, MORNING_START_DEFAULT,
@@ -934,6 +935,9 @@ function WeatherSection({ state }) {
   );
 }
 
+// Requests for shared plans; without an answer after a while, the app goes on without the online storage
+const sendShare = (url, options) => netFetch(url, { ...options, signal: AbortSignal.timeout(30000) });
+
 export default function TrailAnalyzer() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -961,6 +965,10 @@ export default function TrailAnalyzer() {
   // Body weight is kept as typed, so typing e.g. 88.8 is not clamped after its first digit
   const [bodyWeightText, setBodyWeightText] = useState(String(BODY_WEIGHT_DEFAULT_KG));
   const bodyWeight = bodyWeightOf(bodyWeightText);
+  // A shared plan has the slowdown by the pack in place of the sender's body weight. It is used until a weight is typed
+  const [givenSlowdown, setGivenSlowdown] = useState(null);
+  const packSlowdown = bodyWeightText === '' ? givenSlowdown : null;
+  const slowdownUsed = packSlowdown?.pack === packWeight && packSlowdown.speed === movingSpeed;
   const [startDateTime, setStartDateTime] = useState(() => toDateTimeLocalValue(nextQuarter(new Date())));
   // The trail point under the mouse, in either the graph or the map: { index, source: 'chart' | 'map' }
   const [hover, setHover] = useState(null);
@@ -1182,13 +1190,21 @@ export default function TrailAnalyzer() {
   // A plan opened from a shared link is read-only (#68): everything can be looked at, no setting changed.
   // It stays read-only when opened again from Start.
   const [readOnly, setReadOnly] = useState(false);
-  // A shared plan link (#58): "#plan=…" opens the plan, then the link part is removed from the address
+  // A shared plan link (#58): "#plan=…" (the plan itself) or "#s=…" (the key of a plan in the online storage) opens the
+  // plan, then the link part is removed from the address
   useEffect(() => {
-    if (!window.location.hash.startsWith(LINK_PREFIX)) return;
-    const hash = window.location.hash;
-    window.history.replaceState(null, '', window.location.pathname + window.location.search);
-    readPlanLink(hash).then((shared) => {
-      if (shared) setSharedFile(new File([shared.gpxText], `${safeFileName(shared.name)} - plan.gpx`, { type: 'application/gpx+xml' }));
+    const { hash } = window.location;
+    const short = hash.startsWith(SHORT_PREFIX);
+    if (!short && !hash.startsWith(LINK_PREFIX)) return;
+    const clear = () => window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    if (!short) clear();
+    if (short) setLoading(true);
+    (short ? readShortLink({ address: SYNC_ADDRESS, send: sendShare, hash }) : readPlanLink(hash)).then((shared) => {
+      if (short) setLoading(false);
+      if (shared?.error === 'unreachable') { setError('The shared plan could not be loaded. Check the internet connection, then reload this page.'); return; }
+      if (short) clear();
+      if (shared?.error) setError('This plan link has expired or is incomplete. Ask for a new link, or for the plan file.');
+      else if (shared) setSharedFile(new File([shared.gpxText], `${safeFileName(shared.name)} - plan.gpx`, { type: 'application/gpx+xml' }));
       else setError('This plan link is incomplete or damaged. Ask for the link again, or for the plan file.');
     });
   }, []);
@@ -1396,13 +1412,14 @@ export default function TrailAnalyzer() {
     packWeight, packBreakRate, bodyWeightText, lphOverride, groupSize, hideSprings, morningStart,
     stopBeforeSunset, overnightLitres, ascentMl, wpHiddenTypes, wpHiddenConfidence, wpMaxM, reversed, rsHiddenGroups, rsHiddenTypes, rsHiddenConfidence,
     waterOffline, resupplyOffline, startKm, paramSet: activeSet, calibration,
+    ...(packSlowdown && { packSlowdown }),
   };
   const applySettings = (st = {}, ends = [], result = null) => {
     const set = (v, fn) => { if (v !== undefined) fn(v); };
     set(st.trailName, setTrailName); set(st.startDateTime, setStartDateTime); set(st.planMode && (['km', 'hours', 'daylight'].includes(st.planMode) ? st.planMode : 'hours'), setPlanMode);
     set(st.maxDayHours, setMaxDayHours); set(st.maxDayKm, setMaxDayKm); set(st.movingSpeed, setMovingSpeed);
     set(st.breakPerKm, setBreakPerKm); set(st.breakPer100m, setBreakPer100m); set(st.packWeight, setPackWeight);
-    set(st.packBreakRate, setPackBreakRate); set(st.bodyWeightText, setBodyWeightText); set(st.lphOverride, setLphOverride);
+    set(st.packBreakRate, setPackBreakRate); set(st.bodyWeightText, setBodyWeightText); setGivenSlowdown(st.packSlowdown ?? null); set(st.lphOverride, setLphOverride);
     set(st.groupSize, setGroupSize); set(st.morningStart, setMorningStart);
     set(st.stopBeforeSunset, setStopBeforeSunset); set(st.overnightLitres, setOvernightLitres); set(st.ascentMl, setAscentMl);
     set(st.paramSet, setActiveSet); setCalibration(st.calibration ?? null);
@@ -1623,8 +1640,8 @@ export default function TrailAnalyzer() {
   const coarsePointer = typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches;
 
   // Everything that depends on speed, breaks or start time is derived, so it updates on any trail.
-  const pace = useMemo(() => ({ movingSpeed, packWeight, bodyWeight, packBreakRate, breakPerKm, breakPer100m, startDateTime }),
-    [movingSpeed, packWeight, bodyWeight, packBreakRate, breakPerKm, breakPer100m, startDateTime]);
+  const pace = useMemo(() => ({ movingSpeed, packWeight, bodyWeight, packSlowdown, packBreakRate, breakPerKm, breakPer100m, startDateTime }),
+    [movingSpeed, packWeight, bodyWeight, packSlowdown, packBreakRate, breakPerKm, breakPer100m, startDateTime]);
   const timing = useMemo(() => (analysis ? planTiming(analysis, pace) : null), [analysis, pace]);
   const recorded = recordedMinutes(s);
 
@@ -2089,9 +2106,21 @@ export default function TrailAnalyzer() {
     </section>
   );
 
+  // A plan from someone else becomes a plan of one's own, in the Saved list; theirs stays as it is
+  const makeOwnCopy = async () => {
+    const plan = { ...openPlan(loadedFile, planSettings, dayEnds), readOnly: false, saved: true };
+    if (!await savePlan(plan)) { setError('The copy could not be stored. The storage of this browser may be full.'); return; }
+    setReadOnly(false);
+    setSavedPlans(await listPlans());
+    askToProtect();
+  };
+  const ownCopyButton = readOnly && analysis && loadedFile && (
+    <button type="button" className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-sm font-medium hover:bg-emerald-700" onClick={makeOwnCopy}>Make my own copy</button>
+  );
   const readOnlyNote = readOnly && (
     <p className="mb-3 rounded-xl bg-sky-50 border border-sky-200 text-sky-900 text-sm px-3 py-2">
       <strong>Shared plan, read only.</strong> You can look at everything, but not change the settings.
+      <span className="mt-2 block">{ownCopyButton}</span>
     </p>
   );
 
@@ -2528,7 +2557,7 @@ export default function TrailAnalyzer() {
           <ParamGroup title="Weight">
             <NumberField id="packWeight" label="Pack weight (kg)" hint={`Default ${PACK_WEIGHT_DEFAULT_KG}. Slows moving speed, most on steep climbs and descents`} min={0} max={PACK_WEIGHT_MAX} step={0.5}
               value={packWeight} onChange={(v) => setPackWeight(clampNumber(v, 0, PACK_WEIGHT_MAX))} />
-            <NumberField id="bodyWeight" label="Body weight (kg)" hint={`Default ${BODY_WEIGHT_DEFAULT_KG} (Garmin Index S2), ${BODY_WEIGHT_MIN} to ${BODY_WEIGHT_MAX}`} min={BODY_WEIGHT_MIN} max={BODY_WEIGHT_MAX} step={0.1}
+            <NumberField id="bodyWeight" label="Body weight (kg)" hint={packSlowdown ? `Not shared by the sender. ${slowdownUsed ? "The times use the sender's slowdown by the pack until you enter your own weight." : `Enter your own weight. Until then ${BODY_WEIGHT_DEFAULT_KG} kg is used, because the pack or the speed was changed.`}` : `Default ${BODY_WEIGHT_DEFAULT_KG} (Garmin Index S2), ${BODY_WEIGHT_MIN} to ${BODY_WEIGHT_MAX}`} min={BODY_WEIGHT_MIN} max={BODY_WEIGHT_MAX} step={0.1}
               value={bodyWeightText} onChange={setBodyWeightText} />
           </ParamGroup>
 
@@ -3681,21 +3710,27 @@ export default function TrailAnalyzer() {
   );
   // Share the plan (#58): a GPX file with the settings inside, or a link
   // The shared settings say which browser shared them and from which saved plan (#77)
+  // The body weight stays here: the plan carries the slowdown that results from it
   const sharePlan = () => ({
-    settings: { ...planSettings, sharedBy: browserId(), sharedFrom: loadedFile ? planId(loadedFile.name, loadedFile.size) : null },
+    settings: { ...planSettings, bodyWeightText: '', packSlowdown: sharedSlowdown(movingSpeed, packWeight, bodyWeight, packSlowdown), sharedBy: browserId(), sharedFrom: loadedFile ? planId(loadedFile.name, loadedFile.size) : null },
     dayEnds,
   });
   const shareFileText = () => buildPlanFile({ name: trailName, points: fileAnalysis.points, plan: { ...sharePlan(), water: waterCache, resupply: resupplyCache } });
-  const openShare = async () => {
+  const openShare = () => setShare({ status: 'asking' });
+  const makeShareLink = async () => {
     setShare({ status: 'building' });
     const base = window.location.origin + window.location.pathname;
+    let link = null;
     try {
-      const link = await buildPlanLink({ base, name: trailName, points: fileAnalysis.points, plan: sharePlan() });
-      setShare({ status: 'ready', ...link, copied: false });
+      link = { url: await makeShortLink({ address: SYNC_ADDRESS, send: sendShare, base, name: trailName, gpxText: shareFileText(), browserKey: browserKey() }), short: true };
     } catch {
-      setShare({ status: 'ready', url: null, copied: false });
+      // The online storage cannot take it now: a long link, with the plan inside
+      link = await buildPlanLink({ base, name: trailName, points: fileAnalysis.points, plan: sharePlan() }).catch(() => null);
     }
+    // Not when the dialog was closed meanwhile
+    setShare((v) => (v?.status === 'building' ? { status: 'ready', url: null, ...link, copied: false } : v));
   };
+  const sendShareLink = () => navigator.share({ title: trailName, url: share.url }).catch(() => {});
   const copyShareLink = async () => {
     try {
       await navigator.clipboard.writeText(share.url);
@@ -3722,9 +3757,15 @@ export default function TrailAnalyzer() {
           <button type="button" className="text-2xl leading-none px-2 text-slate-500" aria-label="Close" onClick={() => setShare(null)}>×</button>
         </div>
         <div className="px-4 sm:px-6 py-4 space-y-5 text-sm">
-          <p className="text-slate-600">The trail and every setting (start, days, pace, pack, water) open the same way on another device. The plan then shows under Recent in Start there.</p>
+          <p className="text-slate-600">The trail and every setting (start, days, pace, pack, water) open the same way on another device, except your body weight: only the slowdown by the pack is shared. Others can look at the plan, or make their own copy of it to change. Your plan stays as it is.</p>
           <div>
             <h3 className="font-semibold mb-1">Link</h3>
+            {share.status === 'asking' && (
+              <>
+                <button type="button" className={BTN_PRIMARY + ' !py-2'} onClick={makeShareLink}>Make a link</button>
+                <p className={HINT + ' mt-1'}>The plan as it is now is encrypted and stored online. Only people with the link can open it. It is deleted when nobody has opened it for a year.</p>
+              </>
+            )}
             {share.status === 'building' && <p className="text-slate-500">Making the link…</p>}
             {share.status === 'ready' && !share.url && <p className="text-red-700">This browser cannot make links. Send the plan file instead.</p>}
             {share.status === 'ready' && share.url && (
@@ -3735,12 +3776,13 @@ export default function TrailAnalyzer() {
                   <button type="button" className={BTN_PRIMARY + ' !py-1.5 !px-3'} onClick={copyShareLink}>
                     {share.copied === true ? 'Copied' : 'Copy link'}
                   </button>
+                  {typeof navigator !== 'undefined' && navigator.share && <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3'} onClick={sendShareLink}>Send</button>}
                 </div>
                 {share.copied === 'failed' && <p className="text-red-700 mt-1">Could not copy. Select the link and copy it.</p>}
                 <p className={HINT + ' mt-1'}>
-                  {(share.url.length / 1000).toFixed(1)} thousand characters.
+                  {share.short ? 'Later changes to your plan are not in this link. Make a new one to share them.'
+                    : `The online storage could not be used, so the plan is inside the link itself: ${(share.url.length / 1000).toFixed(1)} thousand characters. Some messengers cut such links.`}
                   {share.thinnedM > 0 && ` To keep the link short, the track keeps points about ${share.thinnedM} m apart; the plan file keeps every point.`}
-                  {' '}The plan is inside the link itself: it is not uploaded anywhere.
                 </p>
               </>
             )}
@@ -3890,6 +3932,7 @@ export default function TrailAnalyzer() {
             </button>
           )}
           {readOnly && <span className="text-xs rounded-full bg-sky-100 text-sky-900 px-3 py-1" title="Opened from a shared link: you can look at everything, but not change the settings">Shared plan · read only</span>}
+          {ownCopyButton}
           {!online && <span className="text-xs rounded-full bg-amber-100 text-amber-900 px-3 py-1" title="Weather, water points and other online data are the ones saved with the plan">Offline: saved data</span>}
         </div>
       </div>
@@ -4237,7 +4280,7 @@ export default function TrailAnalyzer() {
               <tr><td>Break minutes per 100 m ascent</td><td>{breakPer100m}</td><td>Max hours / km per day</td><td>{dayHours} h / {dayKm} km</td></tr>
               <tr><td>Pack break min per moving hour per kg</td><td>{packBreakRate}</td><td>Number of people</td><td>{groupSize}</td></tr>
               <tr><td>Pack weight</td><td>{packWeight} kg</td><td>Water per hour per person</td><td>{litresPerHour.toFixed(2)} L/h{ratesDiffer && ' on average, by the temperature of each day'}</td></tr>
-              <tr><td>Body weight</td><td>{bodyWeight} kg</td><td>Extra water per 100 m ascent</td><td>{ascentMl} ml</td></tr>
+              <tr><td>Body weight</td><td>{slowdownUsed ? 'Not shared' : `${bodyWeight} kg`}</td><td>Extra water per 100 m ascent</td><td>{ascentMl} ml</td></tr>
               <tr><td>Hide springs</td><td>{hideSprings ? 'Yes' : 'No'}</td><td>Overnight water per person</td><td>{overnightLitres} L per night</td></tr>
               <tr><td>Direction</td><td>{reversed ? 'Reversed (end to start)' : 'As in the file'}</td><td>Plan starts at</td><td>km {Number(startKm).toFixed(1)}</td></tr>
               <tr><td>Water points from</td><td>{fixedWater ? 'Offline Israel list' : 'OpenStreetMap (online)'}</td><td>Resupply from</td><td>{fixedResupply ? 'Offline Israel list' : 'OpenStreetMap (online)'}</td></tr>
@@ -4396,9 +4439,10 @@ export default function TrailAnalyzer() {
             note={readOnly && session.loaded && (
               <p className="mb-3 rounded-xl bg-sky-50 border border-sky-200 text-sky-900 text-sm px-3 py-2">
                 <strong>Shared plan, read only.</strong> If you change the route here, it becomes a new plan of your own; the shared plan stays as it is.
+                <span className="mt-2 block">{ownCopyButton}</span>
               </p>
             )}
-            pace={{ movingSpeed, packWeight, bodyWeight, breakPerKm, breakPer100m, packBreakRate }}
+            pace={{ movingSpeed, packWeight, bodyWeight, packSlowdown, breakPerKm, breakPer100m, packBreakRate }}
             startDateTime={startDateTime}
             onStartDateTime={setStartDateTime}
             stopBeforeSunset={stopBeforeSunset}
