@@ -13,11 +13,12 @@ import {
   trimAnalysis, nearestOnTrail, nextQuarter, directionArrows, waterPointsAlongTrail,
 } from './trail.js';
 import {
-  NO_PLAN, pruneCache, netKey, planTiming, recordedMinutes, planDays, planDaylight, planFinish, loadPlanWeather, planWater, planHeat, planDifficulty, isLoopTrail,
+  NO_PLAN, pruneCache, netKey, planTiming, recordedMinutes, planDays, planDaylight, planFinish, loadPlanWeather, planWater, planHeat, isLoopTrail,
 } from './routePlan.js';
 import CompareTab from './CompareTab.jsx';
 import { FoundChoice, FoundPicker } from './FoundRoutes.jsx';
 import { useSecondRoute } from './useSecondRoute.js';
+import { RATING_RULE, effortText, rateTrip } from './difficulty.js';
 import { CompareIcon, PlanSettings } from './ComparePlans.jsx';
 import { planItem } from './planItems.js';
 import { HINT, INPUT, LABEL, BTN_PRIMARY, BTN_SECONDARY, CARD, Section, Card, Stat, DifficultyBadge } from './ui.jsx';
@@ -575,6 +576,11 @@ function HeatBadge({ level, title }) {
   return <span className={`inline-block px-2 py-0.5 rounded-full text-xs font-medium ${HEAT_STYLE[level.key]}`} title={title}>☀ {level.label}</span>;
 }
 
+// Difficulty of one day: the level, and the effort km behind it
+const DayRating = ({ rating }) => (rating ? (
+  <span title={effortText(rating)}><DifficultyBadge level={rating.level} /><span className="block text-xs text-slate-500">{rating.effort.toFixed(1)} effort</span></span>
+) : '–');
+
 function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm, onReset, fixedEnds = [], daylight, difficulty = [], heat = [], resupply = [], waterPoints = [], weatherDays, sections, onOpenSection, only = null, onClose }) {
   const fmtTime = (d) => d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
   const litres = waterL;
@@ -621,7 +627,7 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
       <div><dt className="text-xs text-slate-500">km</dt><dd>{leg.fromKm.toFixed(1)}–{endKm(leg, i)} ({leg.distance.toFixed(1)} km)</dd></div>
       <div><dt className="text-xs text-slate-500">Hiking time</dt><dd>{formatDuration(hoursToMinutes(leg.hours))}</dd></div>
       <div><dt className="text-xs text-slate-500">Ascent / descent</dt><dd>{Math.round(leg.ascent)} / {Math.round(leg.descent)} m</dd></div>
-      <div><dt className="text-xs text-slate-500">Difficulty</dt><dd><DifficultyBadge level={difficulty[i]} /></dd></div>
+      <div><dt className="text-xs text-slate-500">Difficulty</dt><dd><DayRating rating={difficulty[i]} /></dd></div>
       <div><dt className="text-xs text-slate-500">{groupSize > 1 ? 'Water per person' : 'Water'}</dt><dd>{waterText(wtr)}</dd></div>
       <div><dt className="text-xs text-slate-500">Water pts</dt><dd>{resupplyText(wps)}</dd></div>
       <div><dt className="text-xs text-slate-500">Resupply pts</dt><dd>{resupplyText(shops)}</dd></div>
@@ -694,7 +700,7 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
               >
                 <td><strong>{leg.day}</strong><span className="block text-xs text-slate-500">{dateLabel(leg.start)}</span></td>
                 <td>{leg.fromKm.toFixed(1)}–{endKm(leg, i)} <span className="text-slate-500">({leg.distance.toFixed(1)} km)</span></td>
-                <td><DifficultyBadge level={difficulty[i]} /></td>
+                <td><DayRating rating={difficulty[i]} /></td>
                 <td className="text-right">{Math.round(leg.ascent)} / {Math.round(leg.descent)} m</td>
                 <td className="text-right">{shortDuration(hoursToMinutes(leg.hours))}</td>
                 <td>{fmtTime(leg.start)}–{fmtTime(computeFinish(leg.start, leg.hours))}</td>
@@ -1919,7 +1925,9 @@ export default function TrailAnalyzer() {
     [STEP.start]: true, [STEP.route]: planning || Boolean(analysis), [STEP.details]: step === STEP.route ? canGoOn : routeReady, [STEP.results]: routeReady && canCalculate,
     [STEP.compare]: Boolean(parseDateTimeLocal(startDateTime)) && (step === STEP.route ? canGoOn : step === STEP.compare || routeReady),
   })[n];
-  const [difficultyLevel, difficultyText] = s ? s.difficulty.split(' - ') : ['', ''];
+  // The hardest day rates the trip
+  const rating = useMemo(() => (analysis ? rateTrip(analysis, weatherDays) : null), [analysis, weatherDays]);
+  const effortNote = rating && (rating.split ? `Hardest is day ${rating.hardestDay}: ${effortText(rating.hardest)}` : effortText(rating.hardest));
 
   // ---------- Start: load a file, plan a new hike, or open a recent plan ----------
   // Saves the plan whenever the results are shown or a setting changes there (#43), half a second after the last change
@@ -2492,14 +2500,16 @@ export default function TrailAnalyzer() {
 
   // ---------- Results ----------
   // Overview (#81): difficulty, the trip at a glance, duration, then the climb data
-  const DIFFICULTY_TEXT = { Hard: 'text-red-700', Moderate: 'text-amber-700', 'Easy to Moderate': 'text-emerald-700' };
+  const DIFFICULTY_TEXT = { Hard: 'text-red-700', Moderate: 'text-amber-700', Easy: 'text-emerald-700' };
   const overviewTab = s && timing && (
     <div className="grid gap-4 md:grid-cols-2">
       <Card title="Trail Difficulty" className="md:col-span-2">
         <p className="text-lg">
-          <strong className={DIFFICULTY_TEXT[difficultyLevel] ?? ''}>{difficultyLevel}</strong>
-          {difficultyText && <span className="text-slate-600"> · {difficultyText}</span>}
+          <strong className={DIFFICULTY_TEXT[rating.level]}>{rating.level}</strong>
+          {rating.split && <span className="text-slate-600"> · {rating.split}</span>}
         </p>
+        <p className="text-slate-600">{effortNote}</p>
+        <p className="mt-1 text-xs text-slate-500">{rating.split && 'The hardest day decides. '}{RATING_RULE}</p>
       </Card>
       <Card title="Trail">
         <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
@@ -2651,7 +2661,6 @@ export default function TrailAnalyzer() {
     else setMorningStart(clock24(h.suggestion.start));
   };
 
-  const dayDifficulty = analysis ? planDifficulty(analysis, weatherDays) : [];
   const daysTab = weatherDays.length > 0 && s && (
     <DaySplit
       legs={weatherDays}
@@ -2670,7 +2679,7 @@ export default function TrailAnalyzer() {
       onReset={readOnly || !dayEnds.some((x) => Number.isFinite(x)) ? null : () => setDayEndsState({ for: splitKey, ends: [] })}
       fixedEnds={dayEnds}
       daylight={daylight}
-      difficulty={dayDifficulty}
+      difficulty={rating.days}
       heat={heatDays.map((h) => ({ day: h.day, level: h.heat.level, peak: h.heat.peak }))}
       resupply={resupply.status === 'ok' ? weatherDays.map((d, i) => resupplyOnDay(d, i)) : []}
       waterPoints={waterPoints.status === 'ok' ? weatherDays.map((d, i) => waterPointsOnDay(d, i)) : []}
@@ -3897,7 +3906,7 @@ export default function TrailAnalyzer() {
               ['Ascent / descent', `${Math.round(s.totalAscent)} / ${Math.round(s.totalDescent)} m`],
               ['Days', `${effectiveDays} (${effectiveDays - 1} ${effectiveDays - 1 === 1 ? 'night' : 'nights'})`],
               ['Total hiking time', formatDuration(timing.minutes)],
-              ['Difficulty', difficultyLevel],
+              ['Difficulty', rating.level],
               ['Average moving speed', `${timing.packSpeed.toFixed(1)} km/h`],
               ...(solo ? [['Water needed', `${waterL(water.perPerson)}`]]
                 : [['Water per person', `${waterL(water.perPerson)}`], [`Water for ${groupSize} people`, `${waterL(water.group)}`]]),
@@ -3909,7 +3918,7 @@ export default function TrailAnalyzer() {
               </div>
             ))}
           </div>
-          <p className="mt-2 text-slate-600">{difficultyLevel}{difficultyText && ` · ${difficultyText}`}.</p>
+          <p className="mt-2 text-slate-600">{rating.level}{rating.split && ` · ${rating.split}`}. {effortNote}.</p>
         </section>
 
         <section className="report-section mt-4">
