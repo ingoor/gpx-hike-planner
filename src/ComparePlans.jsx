@@ -19,7 +19,7 @@ export function PlanTick({ name, on, count, onToggle }) {
 }
 
 export function TickHint({ count, onClear }) {
-  const button = <span className="inline-flex items-center gap-1 font-medium text-slate-900 whitespace-nowrap"><CompareIcon className="w-4 h-4" />Compare{count > 1 && ` (${count})`}</span>;
+  const button = <span className="inline-flex items-center gap-1 align-bottom font-medium text-slate-900 whitespace-nowrap"><CompareIcon className="w-4 h-4" />Compare{count > 1 && ` (${count})`}</span>;
   return (
     <p className="mt-6 -mb-3 text-sm text-slate-600" aria-live="polite">
       {count === 0 && <>To compare plans, tick 2 or {MAX_TICKED} of them and press {button} at the top.</>}
@@ -47,7 +47,7 @@ export function PlanSettings({ sides }) {
         <thead>
           <tr className="text-left">
             <th aria-label="Setting" />
-            {sides.map(({ side, name }) => <th key={side} className="px-1 sm:px-2 py-1 font-semibold"><span className="flex items-center gap-1.5"><RouteBadge side={side} /><span className="truncate" title={name}>{name}</span></span></th>)}
+            {sides.map(({ side, name }) => <th key={side} className="px-1 sm:px-2 py-1 font-semibold align-bottom"><span className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-1.5"><RouteBadge side={side} /><span className="min-w-0 break-words">{name}</span></span></th>)}
           </tr>
         </thead>
         <tbody>

@@ -185,7 +185,9 @@ function Mix({ routes, show, sums, names, tiles, keys, rules, waterMaxM, ownSett
   const mixName = `${names.a} + ${names.b}`;
   const fileName = `${safeFileName(mixName)}.gpx`;
   const gpx = () => trackGpx(mixName, mix.plan.analysis.points);
-  const finish = (s) => (!s.finish ? '–' : s.days > 1 ? formatDateTime(s.finish) : clock24(s.finish));
+  const all3 = [mix.sum, sums.a, sums.b];
+  const dated = all3.some((s) => s.days > 1) || new Set(all3.map((s) => s.finish?.toDateString())).size > 1;
+  const finish = (s) => (!s.finish ? '–' : dated ? formatDateTime(s.finish) : clock24(s.finish));
   const rows = [
     ['Distance', (s) => `${s.km.toFixed(1)} km`], ['Ascent', (s) => `${Math.round(s.ascent)} m`], ['Steeper than 15 %', (s) => `${s.steepKm.toFixed(1)} km`],
     ['Total time', (s) => hm(s.minutes)], ['Hiking days', (s) => String(s.days)], ['Finish', finish],
@@ -228,7 +230,8 @@ function Mix({ routes, show, sums, names, tiles, keys, rules, waterMaxM, ownSett
         <button type="button" className={BTN_PRIMARY} disabled={Boolean(onlyOne)} onClick={() => onOpen(new File([gpx()], fileName, { type: 'application/gpx+xml' }))}>Plan the new route</button>
         <button type="button" className={BTN_SECONDARY + ' disabled:opacity-40'} disabled={Boolean(onlyOne)} onClick={() => downloadText(gpx(), fileName)}>Export GPX</button>
       </div>
-      {onlyOne && <p className="mt-2 text-sm text-slate-600">All parts now follow {LETTER[show[onlyOne]]}. Choose at least one part of {LETTER[show[onlyOne === 'a' ? 'b' : 'a']]} to make a new route.</p>}
+      {onlyOne && branches.length === 1 && <p className="mt-2 text-sm text-slate-600">The routes split only once, so either choice is one of the two routes as it is.</p>}
+      {onlyOne && branches.length > 1 && <p className="mt-2 text-sm text-slate-600">All parts now follow {LETTER[show[onlyOne]]}. Choose at least one part of {LETTER[show[onlyOne === 'a' ? 'b' : 'a']]} to make a new route.</p>}
       <p className="mt-3 text-xs text-slate-500">
         A change from one route to the other happens where they are closest, at most 40 m apart. Check on the map that you can walk across there. Where both routes run together, the new route follows {LETTER[show.a]}.{ownSettings && ` It is planned with the date, pack and speed of ${LETTER[show.a]}.`}
       </p>
