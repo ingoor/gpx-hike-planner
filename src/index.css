@@ -197,3 +197,7 @@
 @keyframes hiker-arm { from { transform: rotate(10deg); } to { transform: rotate(-12deg); } }
 @keyframes hiker-bob { from { transform: translateY(0); } to { transform: translateY(-1.2px); } }
 @keyframes hiker-ground { to { stroke-dashoffset: 10; } }
+
+/* A number field that looks like text, beside a slider */
+.no-spin { appearance: textfield; -moz-appearance: textfield; }
+.no-spin::-webkit-inner-spin-button, .no-spin::-webkit-outer-spin-button { appearance: none; margin: 0; }

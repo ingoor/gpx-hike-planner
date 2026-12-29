@@ -54,6 +54,10 @@ const errorText = ({ code, n }) => { const text = ERRORS[code] ?? ERRORS.load; r
 // What was planned last stays while the app is open, so the Route step leads back to the same routes: the new hike,
 // and the hike loaded last. { [id]: { form, result, chosen, place, name, history } }
 let drafts = {};
+// Another of the routes was chosen on the Compare screen
+export function chooseRoute(id, i) {
+  if (drafts[id] && drafts[id].chosen !== i) drafts = { ...drafts, [id]: { ...drafts[id], chosen: i, name: null } };
+}
 
 const freshForm = () => ({ ...DEFAULTS, start: null, finish: null, view: FIRST_VIEW });
 // The form for the trail of a file: its start and finish, and the kinds of path chosen last
@@ -216,6 +220,38 @@ function Choice({ name, options, value, onChange }) {
   );
 }
 
+// The stops of the sliders: fine for day hikes, coarser for long ones. Behind the last one: no limit
+const upTo = (from, to, by) => Array.from({ length: Math.floor((to - from) / by) + 1 }, (_, i) => from + i * by);
+const KM_STEPS = [...upTo(3, 30, 1), ...upTo(35, 100, 5), ...upTo(110, 300, 10)];
+const UP_STEPS = upTo(50, 2000, 50);
+
+// A limit to slide, or to type into the field beside its name. value: as typed, '' = no limit
+function LimitSlider({ id, label, unit, steps, value, onChange }) {
+  const none = steps.length;
+  const n = Number(value);
+  const at = n > 0 ? steps.reduce((best, x, i) => (Math.abs(x - n) < Math.abs(steps[best] - n) ? i : best), 0) : none;
+  const [min, max] = [steps[0], steps[none - 1]];
+  return (
+    <div className="col-span-2">
+      <div className="flex items-center justify-between gap-2">
+        <label className="text-sm font-medium text-slate-700" htmlFor={id}>{label}</label>
+        <span className="flex items-center gap-1 text-slate-900">
+          <input id={id} type="number" inputMode="numeric" min={min} max={max} step="any" placeholder="No limit" value={value} title="Tap to type a number"
+            className="no-spin w-24 rounded-lg border border-transparent bg-transparent px-2 py-0.5 text-right text-lg font-semibold placeholder:text-slate-900 placeholder:opacity-100 hover:border-slate-300 focus:border-slate-300 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            onChange={(e) => onChange(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+            onBlur={() => { if (value !== '') onChange(n > 0 ? String(Math.min(max, Math.max(min, n))) : ''); }} />
+          {n > 0 && <span className="text-sm">{unit}</span>}
+        </span>
+      </div>
+      <input type="range" className="w-full h-8 accent-emerald-600 cursor-pointer" min={0} max={none} step={1} value={at} aria-label={`${label}, slider`}
+        aria-valuetext={n > 0 ? `${n.toLocaleString('en')} ${unit}` : 'No limit'}
+        onChange={(e) => onChange(Number(e.target.value) === none ? '' : String(steps[e.target.value]))} />
+      <div className="-mt-1 flex justify-between text-xs text-slate-500" aria-hidden="true"><span>{min} {unit}</span><span>No limit</span></div>
+    </div>
+  );
+}
+
 function Select({ id, label, options, value, onChange }) {
   return (
     <div>
@@ -301,7 +337,7 @@ function RouteDetails({ route }) {
 // pace: { movingSpeed, packWeight, bodyWeight, breakPerKm, breakPer100m, packBreakRate } from Hike Plan Parameters
 // session: see firstDraft. current: the route Details and Results are about, currentName: its name.
 // recorded: the loaded file is a recorded hike. heightsFound: its heights were looked up. note: shown on top (a shared, read-only plan)
-export default function PlanHike({ session, current, currentName, recorded, heightsFound, note, pace, startDateTime, onStartDateTime, stopBeforeSunset, times, baseLayer, onBaseLayer, online, onShown, onOpen, onBack, ref }) {
+export default function PlanHike({ session, current, currentName, recorded, heightsFound, note, pace, startDateTime, onStartDateTime, stopBeforeSunset, times, baseLayer, onBaseLayer, online, onShown, onOpen, onCompare, onBack, ref }) {
   const { loaded } = session;
   const [first] = useState(() => firstDraft(session));
   const [form, setForm] = useState(first.form);
@@ -515,28 +551,37 @@ export default function PlanHike({ session, current, currentName, recorded, heig
     || (result.req.limit.hours && result.shortest.hours > result.req.limit.hours && hm(result.shortest.hours)));
   const moveStart = () => { change({ startWithin: 3 }); run({ wish: { ...req, startWithin: 3 } }); };
   const unchanged = Boolean(route) && route === current; // what Details and Results are about already
-  const planName = route && !result.loaded ? `${{ loop: 'Loop', direct: 'Route', back: 'Out and back' }[result.type]} ${route.km.toFixed(1)} km${placeName ? ` ${placeName}` : ''}` : '';
-  const autoName = !route ? '' : unchanged ? currentName : result.loaded ? `${loaded.name.replace(/ \(changed\)$/, '')} (changed)` : planName;
+  const nameOf = (r) => (r === current ? currentName : result.loaded ? `${loaded.name.replace(/ \(changed\)$/, '')} (changed)`
+    : `${{ loop: 'Loop', direct: 'Route', back: 'Out and back' }[result.type]} ${r.km.toFixed(1)} km${placeName ? ` ${placeName}` : ''}`);
+  const autoName = route ? nameOf(route) : '';
   const routeName = (name ?? autoName).trim() || autoName;
   const gpx = () => buildRouteGpx(routeName, route.points);
   const fileName = `${safeFileName(routeName)}.gpx`;
-  const open = () => {
-    if (result.byTime && !unchanged) onStartDateTime(result.startAt);
+  // One of the routes, as Details takes it over
+  const packed = (i) => {
+    const r = result.routes[i];
+    const title = i === chosen ? routeName : nameOf(r);
     // Saved with the plan, so it can be edited the same way when it is opened again
-    const planner = { form, result: { ...result, before: null, routes: result.routes }, chosen, place: placeName, name: null };
-    onOpen(new File([gpx()], fileName, { type: 'application/gpx+xml' }), { oneDay: result.byTime, route, name: routeName, planner });
+    const planner = { form, result: { ...result, before: null, routes: result.routes }, chosen: i, place: placeName, name: null };
+    const file = new File([buildRouteGpx(title, r.points)], `${safeFileName(title)}.gpx`, { type: 'application/gpx+xml' });
+    return { file, startAt: result.byTime ? result.startAt : null, route: r, name: title, planner };
   };
 
   // On to Details, with the button here or the step at the top. Points or limits changed since the search are not in
   // the route yet, so the person is asked first
-  const [asking, setAsking] = useState(false);
-  const goOn = () => { if (outdated) setAsking(true); else open(); };
+  const [asking, setAsking] = useState(null); // null, or where to: 'details' | 'compare'
+  const leave = (to) => {
+    if (to === 'details') onOpen(packed(chosen));
+    // Only the hike that Details and Results are about already: compared as it is there
+    else onCompare(unchanged && result.routes.length === 1 ? null : result.routes.map((r, i) => packed(i)), chosen);
+  };
+  const goOn = (to) => { if (outdated) setAsking(to); else leave(to); };
   const canGoOn = Boolean(route) && !editing && !progress;
   useEffect(() => { onShown(route ?? null, canGoOn); }, [route, canGoOn, onShown]);
   useImperativeHandle(ref, () => ({ goOn, outdated }));
   useEffect(() => {
     if (!asking) return undefined;
-    const onKey = (e) => { if (e.key === 'Escape') setAsking(false); };
+    const onKey = (e) => { if (e.key === 'Escape') setAsking(null); };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [asking]);
@@ -741,14 +786,8 @@ export default function PlanHike({ session, current, currentName, recorded, heig
             <Select id="planWithin" label="Start of the route" options={START_WITHIN} value={form.startWithin} onChange={(startWithin) => change({ startWithin })} />
 
             <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className={LABEL} htmlFor="planKm">Maximum length (km)</label>
-                <input id="planKm" type="number" inputMode="decimal" min="1" step="1" placeholder="No limit" className={INPUT} value={form.km} onChange={(e) => change({ km: e.target.value })} />
-              </div>
-              <div>
-                <label className={LABEL} htmlFor="planUp">Maximum ascent (m)</label>
-                <input id="planUp" type="number" inputMode="numeric" min="50" step="50" placeholder="No limit" className={INPUT} value={form.up} onChange={(e) => change({ up: e.target.value })} />
-              </div>
+              <LimitSlider id="planKm" label="Maximum length" unit="km" steps={KM_STEPS} value={form.km} onChange={(v) => change({ km: v })} />
+              <LimitSlider id="planUp" label="Maximum ascent" unit="m" steps={UP_STEPS} value={form.up} onChange={(v) => change({ up: v })} />
               <div className="col-span-2">
                 <label className={LABEL} htmlFor="planBack">{type === 'direct' ? 'Arrive by' : 'Back by'}</label>
                 <select id="planBack" className={INPUT} value={form.until} onChange={(e) => change({ until: e.target.value })}>
@@ -866,6 +905,7 @@ export default function PlanHike({ session, current, currentName, recorded, heig
                   {progress && others ? progressBox : (
                     <div className="flex flex-wrap gap-2">
                       {!result.loaded && <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3'} disabled={!ready || Boolean(progress)} onClick={() => run({ more: true })}>Show other routes</button>}
+                      {result.routes.length > 1 && <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3'} disabled={!canGoOn} onClick={() => goOn('compare')}>Compare the routes</button>}
                       {result.before && <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3'} onClick={() => { forgetRoutes(); setResult(result.before); setChosen(0); setName(null); setError(null); if (result.before.loaded) setPicking('via'); }}>{result.before.loaded ? 'Back to your trail' : 'Back to the routes before'}</button>}
                     </div>
                   )}
@@ -886,7 +926,7 @@ export default function PlanHike({ session, current, currentName, recorded, heig
               <label className={LABEL + ' mt-4'} htmlFor="planName">Name</label>
               <input id="planName" className={INPUT} value={name ?? autoName} onChange={(e) => setName(e.target.value)} />
               <div className="mt-3 flex flex-wrap gap-2">
-                <button type="button" className={BTN_PRIMARY + ' flex-1'} disabled={!canGoOn} onClick={goOn}>Continue to details</button>
+                <button type="button" className={BTN_PRIMARY + ' flex-1'} disabled={!canGoOn} onClick={() => goOn('details')}>Continue to details</button>
                 <button type="button" className={BTN_SECONDARY} onClick={() => downloadText(gpx(), fileName)}>Save GPX</button>
               </div>
               {!(result.loaded && unchanged && !route.vias.length) && <p className={HINT + ' !mt-3'}>{result.loaded ? 'The changed parts are from' : 'From'} OpenStreetMap, not checked on the ground. A new fence, a locked gate or a closed firing zone may not be on the map: check locally before you go. Heights: Terrain Tiles (Mapzen, SRTM) or Open-Meteo.</p>}
@@ -897,13 +937,13 @@ export default function PlanHike({ session, current, currentName, recorded, heig
       </div>
       <button type="button" className="mt-3 text-sm text-slate-600 underline" onClick={onBack}>← Back to the start</button>
       {asking && (
-        <div className="fixed inset-0 z-[3000] bg-black/40 flex items-end sm:items-center justify-center" onClick={() => setAsking(false)}>
+        <div className="fixed inset-0 z-[3000] bg-black/40 flex items-end sm:items-center justify-center" onClick={() => setAsking(null)}>
           <div role="dialog" aria-modal="true" aria-labelledby="oldRouteTitle" className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl shadow-xl p-4 sm:p-6" onClick={(e) => e.stopPropagation()}>
             <h2 id="oldRouteTitle" className="text-lg font-semibold mb-2">The changes have not been calculated yet</h2>
-            <p className="text-sm text-slate-600">The route on the map is from before you changed points or settings. Do you want to calculate it first, or continue to Details with the route as it is?</p>
+            <p className="text-sm text-slate-600">The route on the map is from before you changed points or settings. Do you want to calculate it first, or {asking === 'compare' ? 'compare the routes as they are' : 'continue to Details with the route as it is'}?</p>
             <div className="mt-4 flex flex-wrap justify-end gap-2">
-              <button type="button" className={BTN_SECONDARY} onClick={() => { setAsking(false); open(); }}>Continue to details</button>
-              <button type="button" autoFocus className={BTN_PRIMARY} disabled={!ready} onClick={() => { setAsking(false); run(); }}>Calculate first</button>
+              <button type="button" className={BTN_SECONDARY} onClick={() => { setAsking(null); leave(asking); }}>{asking === 'compare' ? 'Compare as they are' : 'Continue to details'}</button>
+              <button type="button" autoFocus className={BTN_PRIMARY} disabled={!ready} onClick={() => { setAsking(null); run(); }}>Calculate first</button>
             </div>
           </div>
         </div>

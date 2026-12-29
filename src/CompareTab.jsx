@@ -548,8 +548,9 @@ function MapAndRace({ routes, names, tiles }) {
 }
 
 // ---------- The tab ----------
+// foot: for routes found in the Route step, what to do next; they are chosen above the tab then
 // routes: { a, b } as routeSummary needs them (b null until a second trail is chosen), with t for the race
-export default function CompareTab({ routes, names, tiles, plans, busy, error, reversed, onFile, onPlan, onReverse, onRemove, onOpenSecond }) {
+export default function CompareTab({ routes, names, tiles, plans, busy, error, reversed, onFile, onPlan, onReverse, onRemove, onOpenSecond, foot = null }) {
   const [keys, setKeys] = useState([]);
   const [changing, setChanging] = useState(false);
   const { a, b } = routes;
@@ -569,7 +570,7 @@ export default function CompareTab({ routes, names, tiles, plans, busy, error, r
   const link = 'text-emerald-700 underline';
   return (
     <div className="space-y-4">
-      <div className={`${CARD} !py-3 flex flex-wrap items-center gap-x-6 gap-y-2 text-sm`}>
+      {!foot && <div className={`${CARD} !py-3 flex flex-wrap items-center gap-x-6 gap-y-2 text-sm`}>
         <span className="inline-flex items-center gap-2 min-w-0"><RouteBadge side="a" /><span className="break-words min-w-0">{names.a} <span className="text-slate-500">(open trail)</span></span></span>
         <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
           <span className="inline-flex items-center gap-2 min-w-0"><RouteBadge side="b" /><span className="break-words min-w-0">{names.b}{reversed && ' (other direction)'}</span></span>
@@ -577,7 +578,7 @@ export default function CompareTab({ routes, names, tiles, plans, busy, error, r
           <button type="button" className={link} onClick={onReverse}>Switch direction</button>
           <button type="button" className={link} onClick={onRemove}>Remove</button>
         </span>
-      </div>
+      </div>}
       {sameRoute && <p className="rounded-xl bg-sky-50 border border-sky-200 text-sky-900 text-sm px-3 py-2">Both files follow almost the same path, so most results are close to each other.</p>}
       <Answer sums={sums} names={names} keys={keys} onKeys={setKeys} loading={loading} />
       <Section title="Side by Side" className={CARD}><SideBySide groups={compareRows(sums.a, sums.b, shared)} names={names} /></Section>
@@ -586,10 +587,10 @@ export default function CompareTab({ routes, names, tiles, plans, busy, error, r
       </Section>
       <Section title="Steepness" className={CARD}><Steepness sums={sums} names={names} /></Section>
       {(sums.a.days > 1 || sums.b.days > 1) && <Section title="Days Side by Side" className={CARD}><DayByDay routes={routes} /></Section>}
-      <div className="text-sm text-slate-600">
+      {foot ?? <div className="text-sm text-slate-600">
         <button type="button" className={BTN_SECONDARY} onClick={onOpenSecond}>Open B as the main trail</button>
         <p className="mt-1">Your plan for A stays in your recent plans.</p>
-      </div>
+      </div>}
     </div>
   );
 }
