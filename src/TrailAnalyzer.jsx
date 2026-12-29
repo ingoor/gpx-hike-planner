@@ -319,6 +319,8 @@ function MapHover({ points, onHover }) {
 // ---------- Component ----------
 const STEP = { start: 1, route: 2, details: 3, results: 4, compare: 5 }; // compare: beside the steps, optional
 const NEW_HIKE = { id: 'new', loaded: null };
+// km along roads of a route made in this app; null for the trail of a file
+const roadKmOf = (route) => (route && !route.loaded && Number.isFinite(route.roadM) ? route.roadM / 1000 : null);
 const foundAnalyses = new WeakMap(); // route of the planner -> its analysis, so its online data is not loaded again
 const STEP_NAMES = [[STEP.start, 'Start'], [STEP.route, 'Route'], [STEP.details, 'Details'], [STEP.results, 'Results']];
 
@@ -1146,8 +1148,7 @@ export default function TrailAnalyzer() {
   const [secondBusy, setSecondBusy] = useState(false);
   const [secondError, setSecondError] = useState('');
   // Compare, opened from the Route step: the routes found there, { list: [{ analysis, label, file, startAt, route, name,
-  // planner }], a, b (which two; b null: compared with `second`), reversed (b the other way round) }. null: the open
-  // trail is compared.
+  // planner }], a, b, c (which ones; b null: compared with `second`; c null: only two) }. null: the open trail is compared.
   const [found, setFound] = useState(null);
   // A plan opened from a shared link is read-only (#68): everything can be looked at, no setting changed.
   // It stays read-only when opened again from Recent plans.
@@ -1276,6 +1277,7 @@ export default function TrailAnalyzer() {
       setSecond({
         file, plan, analysis: result,
         name: saved?.settings?.trailName || nameOfFile(file.name),
+        roadKm: roadKmOf(saved?.planner?.result?.routes[saved.planner.chosen]),
         reversed: Boolean(saved?.settings?.reversed), water: fresh(saved?.water), resupply: fresh(saved?.resupply),
       });
       return true;
@@ -1287,8 +1289,8 @@ export default function TrailAnalyzer() {
     }
   };
 
-  // Opens Compare from the Route step. list: its routes, or null for the open trail; chosen: which one is chosen there
-  const compareFound = async (list, chosen) => {
+  // Opens Compare from the Route step. list: its routes, or null for the open trail; picks: which of them, up to three
+  const compareFound = async (list, picks = []) => {
     setSecondError('');
     if (list) {
       const read = await Promise.all(list.map(async (r) => {
@@ -1299,7 +1301,7 @@ export default function TrailAnalyzer() {
         }
         return { ...r, analysis: foundAnalyses.get(r.route), label: list.length > 1 ? `Route ${list.indexOf(r) + 1}` : r.name };
       }));
-      setFound({ list: read, a: chosen, b: read.length > 1 ? (chosen === 0 ? 1 : 0) : null, reversed: false });
+      setFound({ list: read, a: picks[0], b: picks[1] ?? null, c: picks[2] ?? null });
     } else setFound(null);
     setStep(STEP.compare);
   };
@@ -1853,7 +1855,8 @@ export default function TrailAnalyzer() {
     ...(recorded ? [['actual', 'Planned vs Actual']] : []),
   ];
   const activeTab = tabs.some(([id]) => id === tab) ? tab : 'overview';
-  const routeReady = Boolean(analysis) && current?.id === session.id && shownRoute === current.route;
+  const routeReadyFor = (route) => Boolean(analysis) && current?.id === session.id && route === current.route;
+  const routeReady = routeReadyFor(shownRoute);
   const canOpen = (n) => ({
     [STEP.start]: true, [STEP.route]: planning || Boolean(analysis), [STEP.details]: step === STEP.route ? canGoOn : routeReady, [STEP.results]: routeReady && canCalculate,
     [STEP.compare]: Boolean(parseDateTimeLocal(startDateTime)) && (step === STEP.route ? canGoOn : step === STEP.compare || routeReady),
@@ -1864,22 +1867,45 @@ export default function TrailAnalyzer() {
 
   // ---------- Start: load a file, plan a new hike, or open a recent plan ----------
   // Saves the plan whenever the results are shown or a setting changes there (#43), half a second after the last change
+  const openPlan = (file, settings, ends) => ({
+    id: planId(file.name, file.size), fileName: file.name, trailName: settings.trailName, savedAt: Date.now(),
+    distanceKm: analysis.stats.totalDistance, days: effectiveDays, settings, dayEnds: ends, file, water: waterCache, resupply: resupplyCache,
+    net: { ...netCacheRef.current, savedAt: Date.now() }, planner: current?.planner ?? null, heights: foundHeights,
+    readOnly,
+  });
+  // "Save for later" in the Route step (#107): a route goes on the list without opening it, and stays there
+  // until the person deletes it. Returns whether it worked
+  const saveRoute = async ({ file, startAt, route, name, planner }) => {
+    let plan;
+    if (loadedFile && analysis && routeReadyFor(route)) plan = openPlan(loadedFile, { ...planSettings, trailName: name }, dayEnds);
+    else {
+      try {
+        const { analysis: read } = await readTrailFile(file, file.name);
+        const start = startAt ?? startDateTime;
+        const mode = startAt ? 'daylight' : planMode;
+        const days = planDays(read, planTiming(read, { ...pace, startDateTime: start }), { ...dayRules, planMode: mode }).legs.length;
+        plan = {
+          id: planId(file.name, file.size), fileName: file.name, trailName: name, savedAt: Date.now(), distanceKm: read.stats.totalDistance, days: Math.max(1, days),
+          settings: { ...planSettings, trailName: name, startDateTime: start, planMode: mode, reversed: false, startKm: 0, waterOffline: false, resupplyOffline: false },
+          dayEnds: [], file, water: null, resupply: null, net: null, planner, heights: null, readOnly: false,
+        };
+      } catch { return false; }
+    }
+    const ok = await savePlan({ ...plan, saved: true });
+    if (ok) setSavedPlans(await listPlans());
+    return ok;
+  };
   const planKey = (step === STEP.results || (step === STEP.compare && !found)) && analysis && loadedFile ? JSON.stringify([planSettings, dayEnds]) : null;
   useEffect(() => {
     if (!planKey) return undefined;
     const file = loadedFile;
     const [settings, ends] = JSON.parse(planKey);
     const timer = setTimeout(async () => {
-      const ok = await savePlan({
-        id: planId(file.name, file.size), fileName: file.name, trailName: settings.trailName, savedAt: Date.now(),
-        distanceKm: analysis.stats.totalDistance, days: effectiveDays, settings, dayEnds: ends, file, water: waterCache, resupply: resupplyCache,
-        net: { ...netCacheRef.current, savedAt: Date.now() }, planner: current?.planner ?? null, heights: foundHeights,
-        readOnly,
-      });
+      const ok = await savePlan(openPlan(file, settings, ends));
       if (ok) setSavedPlans(await listPlans());
     }, 500);
     return () => clearTimeout(timer);
-  }, [planKey, analysis, effectiveDays, loadedFile, waterCache, resupplyCache, dayWeather.status, countries.status, readOnly, current, foundHeights]);
+  }, [planKey, analysis, effectiveDays, loadedFile, waterCache, resupplyCache, dayWeather.status, countries.status, readOnly, current, foundHeights]); // eslint-disable-line react-hooks/exhaustive-deps -- openPlan reads only these
 
   // Back to the hike that Details and Results are about, with changes not taken over yet. Opened afresh if the
   // Route step has moved on to another hike or is empty
@@ -1946,7 +1972,7 @@ export default function TrailAnalyzer() {
               </li>
             ))}
           </ul>
-          <p className="text-xs text-slate-500 mt-1">Plans are saved automatically, only in this browser on this device. Tap one to open its results.</p>
+          <p className="text-xs text-slate-500 mt-1">Plans are saved automatically, only in this browser on this device. Tap one to open it.</p>
         </div>
       )}
     </section>
@@ -1959,6 +1985,9 @@ export default function TrailAnalyzer() {
   );
 
   // ---------- Details: main planning parameters ----------
+  // On the start day the time is enough
+  const finishText = finishAt && (toDateTimeLocalValue(finishAt).slice(0, 10) === startDateTime.slice(0, 10) ? finishAt.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+    : finishAt.toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }));
   const planModes = [
     ['km', 'By max km per day', 'Each day ends at this distance, or earlier before sunset.'],
     ['hours', 'By max hiking hours per day', 'Each day ends at this hiking time (breaks included), or earlier before sunset.'],
@@ -2109,15 +2138,15 @@ export default function TrailAnalyzer() {
           </p>
         </div>
 
-        <div className="mt-6 flex justify-end">
-          <button
-            type="button"
-            className={BTN_PRIMARY}
-            disabled={!canCalculate}
-            onClick={() => { setTab('overview'); setStep(STEP.results); }}
-          >
-            {readOnly ? 'Show results' : 'Calculate Plan'}
-          </button>
+        {/* The outcome of every change, always in view; 4 Results has the rest */}
+        <div className="sticky bottom-0 z-10 mt-6 -mx-4 -mb-4 sm:-mx-6 sm:-mb-6 rounded-b-2xl border-t border-slate-200 bg-white px-4 py-3 sm:px-6" role="status" aria-label="Your plan">
+          {canCalculate && timing && finishAt ? (
+            <>
+              <p className="font-semibold text-slate-900">{hm(timing.minutes)} · {effectiveDays} {effectiveDays === 1 ? 'day' : 'days'} · finish {finishText}</p>
+              {dayPlan.startMoved && <p className="text-sm text-amber-800">The start is too close to sunset, so hiking begins the next morning.</p>}
+              {dayPlan.tooLong && <p className="text-sm text-red-700">The trail needs more than 30 days at this pace.</p>}
+            </>
+          ) : <p className="text-sm text-amber-800">Choose a start date and time.</p>}
         </div>
       </div>
       <button type="button" className="mt-3 text-sm text-slate-600 underline" onClick={() => setStep(STEP.route)}>← Back to the route</button>
@@ -2492,13 +2521,15 @@ export default function TrailAnalyzer() {
   }, [analysis, timing]);
   const heatDays = useMemo(() => planHeat({ dayWeather, t: timeProfile?.t, keySections, legs: weatherDays, daylight, stopBeforeSunset }),
     [dayWeather, timeProfile, keySections, weatherDays, daylight, stopBeforeSunset]);
-  // ---------- Compare: the open trail (A) and the second one (B), planned with the same settings; or two routes found ----------
+  // ---------- Compare: the open trail (A) and the second one (B), planned with the same settings; or two or three routes found ----------
   const secondRules = { pace, dayRules, refreshKey, waterOffline, resupplyOffline, limitMs: ISRAEL_ONLINE_LIMIT_MS };
-  const foundB = found && found.b !== null ? found.list[found.b] : null;
-  const firstRoute = useSecondRoute(found ? { analysis: found.list[found.a].analysis } : null, secondRules);
-  const secondRoute = useSecondRoute(foundB ? { analysis: foundB.analysis, reversed: found.reversed } : second, secondRules);
-  const compareRoute = (r) => ({
+  const [foundA, foundB, foundC] = ['a', 'b', 'c'].map((side) => (found && found[side] !== null ? found.list[found[side]] : null));
+  const firstRoute = useSecondRoute(foundA, secondRules);
+  const secondRoute = useSecondRoute(foundB ?? second, secondRules);
+  const thirdRoute = useSecondRoute(foundC, secondRules);
+  const compareRoute = (r, roadKm) => ({
     ...r,
+    roadKm,
     recorded: recordedMinutes(r.analysis.stats),
     heat: planHeat({ dayWeather: r.dayWeather, t: r.t, keySections: r.keySections, legs: r.dayPlan.legs, daylight: r.daylight, stopBeforeSunset }),
     ...planWater(r.analysis, r.timing, r.dayPlan.legs, r.dayWeather, { lphOverride, overnightLitres, ascentMl, groupSize }),
@@ -2506,8 +2537,10 @@ export default function TrailAnalyzer() {
     resupply: { status: r.resupply.status, points: resupplyShown(r.resupply.points, r.resupply.fixedDate), source: r.resupply.fixedDate ? 'israel' : 'osm' },
   });
   const compareRoutes = step === STEP.compare && (found || (analysis && timing)) ? {
-    a: compareRoute(found ? firstRoute : { analysis, timing, dayPlan, daylight, finishAt, dayWeather, keySections, countries, waterPoints, resupply, t: timeProfile.t }),
-    b: secondRoute && compareRoute(secondRoute),
+    a: compareRoute(found ? firstRoute : { analysis, timing, dayPlan, daylight, finishAt, dayWeather, keySections, countries, waterPoints, resupply, t: timeProfile.t },
+      roadKmOf(foundA ? foundA.route : startKm > 0 ? null : current?.route)),
+    b: secondRoute && compareRoute(secondRoute, foundB ? roadKmOf(foundB.route) : second?.roadKm),
+    ...(thirdRoute && { c: compareRoute(thirdRoute, roadKmOf(foundC.route)) }),
   } : null;
   // Goes on with one of the routes found; the Route step shows it as the chosen one from now on
   const planFound = (i) => {
@@ -2516,8 +2549,8 @@ export default function TrailAnalyzer() {
     setShownRoute(route);
     planRouteFound(found.list[i]);
   };
-  const compareNames = { a: found ? found.list[found.a].label : trailName, b: (foundB?.label ?? second?.name) || '' };
-  const turnSecond = () => (foundB ? setFound((x) => ({ ...x, reversed: !x.reversed })) : setSecond((x) => ({ ...x, reversed: !x.reversed })));
+  const compareNames = { a: foundA ? foundA.label : trailName, b: (foundB?.label ?? second?.name) || '', c: foundC?.label };
+  const turnSecond = () => setSecond((x) => ({ ...x, reversed: !x.reversed }));
   const compareTab = compareRoutes && (
     <CompareTab
       routes={compareRoutes}
@@ -2526,7 +2559,7 @@ export default function TrailAnalyzer() {
       plans={savedPlans.filter((p) => !loadedFile || p.id !== planId(loadedFile.name, loadedFile.size))}
       busy={secondBusy}
       error={secondError}
-      reversed={Boolean(foundB ? found.reversed : second?.reversed)}
+      reversed={Boolean(second?.reversed)}
       onFile={(file) => loadSecond(file)}
       onPlan={(p) => loadSecond(new File([p.file], p.fileName), p)}
       onReverse={turnSecond}
@@ -2536,8 +2569,8 @@ export default function TrailAnalyzer() {
         window.scrollTo({ top: 0 });
       }}
       foot={found && (
-        <FoundChoice names={compareNames} onPlanA={() => planFound(found.a)} onPlanB={foundB ? () => planFound(found.b) : null}
-          onOpenB={() => (second.plan ? openSavedPlan(second.plan) : loadFile(second.file))} />
+        <FoundChoice names={compareNames} plans={['a', 'b', 'c'].filter((side) => found[side] !== null).map((side) => [side, () => planFound(found[side])])}
+          onOpenB={foundB ? null : () => (second.plan ? openSavedPlan(second.plan) : loadFile(second.file))} />
       )}
     />
   );
@@ -2545,15 +2578,14 @@ export default function TrailAnalyzer() {
     <section>
       <div className="mb-3 flex flex-wrap items-end justify-between gap-2">
         <div>
-          <h2 className="text-2xl font-semibold">Compare two routes</h2>
-          <p className="text-sm text-slate-600">{compareRoutes.b ? 'Both get the same start time, speed, breaks and pack.' : 'Optional: see which of two routes suits you better.'}</p>
+          <h2 className="text-2xl font-semibold">Compare {found?.list.length > 2 ? 'two or three' : 'two'} routes</h2>
+          <p className="text-sm text-slate-600">{compareRoutes.b ? `${compareRoutes.c ? 'All' : 'Both'} get the same start time, speed, breaks and pack.` : 'Optional: see which of two routes suits you better.'}</p>
         </div>
         <button type="button" className="text-sm text-slate-600 underline" onClick={() => setStep(found ? STEP.route : STEP.results)}>← Back to {found ? 'the routes' : 'the results'}</button>
       </div>
       {found && (
-        <FoundPicker list={found.list} a={found.a} b={found.b} other={second?.name ?? ''} reversed={foundB ? found.reversed : Boolean(second?.reversed)}
-          onA={(a) => setFound((x) => ({ ...x, a }))}
-          onB={(b) => { if (b === null) { setSecond(null); setSecondError(''); } setFound((x) => ({ ...x, b, reversed: false })); }}
+        <FoundPicker list={found.list} a={found.a} b={found.b} c={found.c} other={second?.name ?? ''} reversed={Boolean(second?.reversed)}
+          onPick={(pick) => { if (pick.b === null) { setSecond(null); setSecondError(''); } setFound((x) => ({ ...x, ...pick })); }}
           onReverse={turnSecond} />
       )}
       {compareTab}
@@ -4079,37 +4111,40 @@ export default function TrailAnalyzer() {
       <header className="sticky top-0 z-[1500] bg-white border-b border-slate-200">
         <div className="max-w-6xl mx-auto px-3 sm:px-4 h-14 flex items-center justify-between gap-1 sm:gap-2">
           <h1 className="font-bold text-lg flex items-center gap-2 shrink-0">
-            <svg viewBox="0 0 24 24" className="hidden min-[400px]:block w-6 h-6 text-emerald-600" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <svg viewBox="0 0 24 24" className="hidden min-[480px]:block w-6 h-6 text-emerald-600" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M3 20l6-11 4 6 3-4 5 9z" />
             </svg>
             <span className="hidden md:inline">Hike Planner</span>
           </h1>
-          <ol className="flex items-center min-[360px]:gap-0.5 sm:gap-1 text-sm">
+          <ol className="flex items-center min-[380px]:gap-0.5 sm:gap-1 text-sm">
             {STEP_NAMES.map(([n, label]) => {
               const reachable = canOpen(n);
+              // Route and Details have no button to go on: the next step stands out instead
+              const next = (step === STEP.route || step === STEP.details) && n === step + 1 && reachable;
               return (
-                <li key={n}>
+                <li key={n} className="flex items-center min-[380px]:gap-0.5 sm:gap-1">
+                  {n > 1 && <svg viewBox="0 0 8 12" className="w-1 min-[380px]:w-1.5 h-2.5 sm:w-2 sm:h-3 shrink-0 text-slate-400" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2 2l4 4-4 4" /></svg>}
                   <button
                     type="button"
                     disabled={!reachable}
                     onClick={() => {
-                      // From Route, Details takes over the chosen route, just like the button there. Results asks as well
+                      // From Route, Details takes over the chosen route. Results asks as well
                       // when there are changes that are not calculated yet
                       if (step === STEP.route && (n === STEP.details || (n === STEP.results && plannerRef.current?.outdated))) plannerRef.current?.goOn('details');
-                      else setStep(n);
+                      else { if (step === STEP.details && n === STEP.results) setTab('overview'); setStep(n); }
                     }}
                     title={label}
                     aria-label={`Step ${n}: ${label}`}
                     aria-current={step === n ? 'step' : undefined}
-                    className={`flex items-center gap-1 px-1 min-[360px]:px-1.5 sm:px-2 py-1 rounded-full ${step === n ? 'bg-emerald-600 text-white' : reachable ? 'text-slate-700 hover:bg-slate-100' : 'text-slate-400'}`}
+                    className={`flex items-center gap-1 px-1 min-[360px]:px-1.5 sm:px-2 py-1 rounded-full ${step === n ? 'bg-emerald-600 text-white' : next ? 'bg-emerald-50 text-emerald-800 font-semibold ring-2 ring-emerald-600' : reachable ? 'text-slate-700 hover:bg-slate-100' : 'text-slate-400'}`}
                   >
                     <span className={`w-5 h-5 rounded-full text-xs flex items-center justify-center ${step === n ? 'bg-white text-emerald-700' : 'border border-current'}`}>{n}</span>
-                    <span className={step === n ? '' : 'hidden md:inline'}>{label}</span>
+                    <span className={step === n ? '' : next ? 'hidden min-[380px]:inline' : 'hidden md:inline'}>{label}</span>
                   </button>
                 </li>
               );
             })}
-            {/* Not a step: two routes side by side, whenever there is one */}
+            {/* Not a step: routes side by side, whenever there is one */}
             <li className="ml-0.5 sm:ml-1 border-l border-slate-300 pl-1 sm:pl-2">
               <button
                 type="button"
@@ -4118,7 +4153,7 @@ export default function TrailAnalyzer() {
                   if (step === STEP.route) plannerRef.current?.goOn('compare');
                   else if (step !== STEP.compare) compareFound(null);
                 }}
-                title="Compare two routes (optional)"
+                title="Compare routes (optional)"
                 aria-label="Compare"
                 aria-current={step === STEP.compare ? 'step' : undefined}
                 className={`flex items-center gap-1 px-1 min-[360px]:px-1.5 sm:px-2 py-1 rounded-full ${step === STEP.compare ? 'bg-emerald-600 text-white' : canOpen(STEP.compare) ? 'text-slate-700 hover:bg-slate-100' : 'text-slate-400'}`}
@@ -4212,6 +4247,7 @@ export default function TrailAnalyzer() {
             ref={plannerRef}
             onShown={onShown}
             onOpen={planRouteFound}
+            onSave={saveRoute}
             onCompare={compareFound}
             onBack={() => setStep(STEP.start)}
           />

@@ -39,12 +39,14 @@ export async function listPlans() {
   }
 }
 
-// Saves (or updates) a plan, then keeps only the newest MAX_SAVED_PLANS
+// Saves (or updates) a plan, then keeps only the newest MAX_SAVED_PLANS of those saved automatically. Plans the
+// person saved ("Save for later", saved: true) are not counted and never deleted here; an update keeps that mark.
 export async function savePlan(plan) {
   try {
-    await run('readwrite', (store) => store.put(plan));
+    const before = await run('readonly', (store) => store.get(plan.id));
+    await run('readwrite', (store) => store.put({ ...plan, saved: Boolean(plan.saved ?? before?.saved) }));
     const all = await listPlans();
-    const old = all.slice(MAX_SAVED_PLANS);
+    const old = all.filter((p) => !p.saved).slice(MAX_SAVED_PLANS);
     if (old.length) await run('readwrite', (store) => old.forEach((p) => store.delete(p.id)));
     return true;
   } catch {

@@ -1,4 +1,4 @@
-// Comparing two routes (Compare tab): the figures of each route, which one is easier and why, how much path
+// Comparing two or three routes (Compare tab): the figures of each route, which one is easier and why, how much path
 // they share, and where a hiker is at any moment (ghost race). No React, so it can be tested on its own.
 import { clock24, computeFinish, formatDateTime, hm, roundUpHalf, waterL } from './trail.js';
 import { isLoopTrail } from './routePlan.js';
@@ -35,7 +35,7 @@ export function slopeKm({ points, slopes }) {
 
 // Every figure of one route.
 // r: { analysis, timing, dayPlan, daylight, finishAt, dayWeather, heat, water, dayWater, keySections, countries,
-//      waterPoints and resupply: { status, points, source } }
+//      waterPoints and resupply: { status, points, source }, roadKm (km along roads; missing when not known) }
 export function routeSummary(r) {
   const s = r.analysis.stats;
   const { legs } = r.dayPlan;
@@ -69,7 +69,7 @@ export function routeSummary(r) {
     peak, heat: heatLevel(peak),
     water: r.water, maxDayWater: maxOf(r.dayWater.map((d) => d.perPerson)),
     waterPoints: along(r.waterPoints, drinkable), resupply: along(r.resupply, r.resupply.points),
-    recorded: r.recorded,
+    recorded: r.recorded, roadKm: r.roadKm ?? null,
     startMoved: r.dayPlan.startMoved, tooLong: r.dayPlan.tooLong,
   };
 }
@@ -93,8 +93,11 @@ export const CRITERIA = [
     reason: (w, l) => `${m0(Math.round(l.ascent) - Math.round(w.ascent))} less climbing (${m0(w.ascent)})` },
   { key: 'steep', chip: 'Gentler slopes', value: (s) => s.steepKm, min: () => 0.3,
     reason: (w, l) => `${w.steepKm < 0.05 ? 'Nothing' : km1(w.steepKm)} steeper than ${STEEP_PCT} % instead of ${km1(l.steepKm)}` },
+  // Known for routes made in this app; left out when no route has it
+  { key: 'road', chip: 'Less road', optional: true, value: (s) => s.roadKm ?? null, min: () => 0.3,
+    reason: (w, l) => `${w.roadKm < 0.05 ? 'Nothing' : km1(w.roadKm)} along roads instead of ${km1(l.roadKm)}` },
   { key: 'daylight', chip: 'Daylight', value: (s) => s.dark, min: () => 1,
-    reason: (w) => (w.dark === 0 ? 'Walked in daylight; the other route is partly after sunset or before sunrise' : 'Less walking in the dark') },
+    reason: (w) => (w.dark === 0 ? 'Walked in daylight, not partly after sunset or before sunrise' : 'Less walking in the dark') },
   { key: 'heat', chip: 'Cooler', value: (s, other) => (s.peak === null || other.peak === null ? null : Math.max(HEAT_FROM_C, s.peak)), min: () => 1,
     reason: (w, l) => `Feels like ${Math.round(w.peak)} °C in the sun at the hottest moment instead of ${Math.round(l.peak)} °C` },
   { key: 'weather', chip: 'Better weather', value: (s) => (s.weather ? notHeat(s) * 100 + s.weather.rain : null), min: () => 2,
@@ -106,21 +109,33 @@ export const CRITERIA = [
     reason: (w, l) => `Longest stretch without a shop, café, fuel station or village ${km1(w.resupply.gap.km)} instead of ${km1(l.resupply.gap.km)}` },
 ];
 
-// Which route is easier. keys: the criteria that matter to the person; none = all of them.
-// Returns { winner: 'a' | 'b' | null, a: [reasons], b: [reasons], same: [chips], unknown: [chips] }
-export function judge(a, b, keys = []) {
-  const out = { winner: null, a: [], b: [], same: [], unknown: [] };
-  CRITERIA.filter((c) => keys.length === 0 || keys.includes(c.key)).forEach((c) => {
-    const va = c.value(a, b);
-    const vb = c.value(b, a);
-    if (va === null || vb === null) out.unknown.push(c.chip);
-    else if (Math.abs(va - vb) < c.min(va, vb) - 1e-9) out.same.push(c.chip);
-    else if (va < vb) out.a.push(c.reason(a, b));
-    else out.b.push(c.reason(b, a));
+export const criteriaFor = (sums) => CRITERIA.filter((c) => !c.optional || sums.some((s) => c.value(s) !== null));
+
+// Which of two or three routes is easier. sums: { a, b, c? }; keys: the criteria that matter to the person; none = all
+// of them. On each criterion the best route gets a point if another is clearly worse, and so does one about as good that is clearly better than another too.
+// Returns { winner: 'a' | 'b' | 'c' | null, a: [reasons], b, c, same: [chips], unknown: [chips], total: criteria that differ }
+export function judgeAll(sums, keys = []) {
+  const sides = Object.keys(sums);
+  const out = { winner: null, ...Object.fromEntries(sides.map((k) => [k, []])), same: [], unknown: [], total: 0 };
+  criteriaFor(Object.values(sums)).filter((c) => keys.length === 0 || keys.includes(c.key)).forEach((c) => {
+    // Every pair must be comparable
+    const known = sides.every((k) => sides.every((o) => o === k || c.value(sums[k], sums[o]) !== null));
+    if (!known) { out.unknown.push(c.chip); return; }
+    const v = Object.fromEntries(sides.map((k) => [k, c.value(sums[k], sums[sides.find((o) => o !== k)])]));
+    const best = Math.min(...Object.values(v));
+    // The routes that one is clearly better than, the nearest first
+    const beats = (k) => sides.filter((o) => v[o] > v[k] && v[o] - v[k] >= c.min(v[k], v[o]) - 1e-9).sort((x, y) => v[x] - v[y]);
+    const good = sides.filter((k) => beats(k).length && (v[k] === best || v[k] - best < c.min(best, v[k]) - 1e-9));
+    if (!good.length) { out.same.push(c.chip); return; }
+    out.total += 1;
+    good.forEach((k) => { const [next] = beats(k); out[k].push(c.reason(sums[k], sums[next]) + (sides.length > 2 ? ` (against ${next.toUpperCase()})` : '')); });
   });
-  if (out.a.length !== out.b.length) out.winner = out.a.length > out.b.length ? 'a' : 'b';
+  const most = Math.max(...sides.map((k) => out[k].length));
+  const first = sides.filter((k) => out[k].length === most);
+  if (first.length === 1) [out.winner] = first;
   return out;
 }
+export const judge = (a, b, keys = []) => judgeAll({ a, b }, keys);
 
 // Things to know before choosing a route, whatever else speaks for it
 export function cautions(s) {
@@ -138,37 +153,47 @@ export function cautions(s) {
 const to1 = (v) => Math.round(v * 10) / 10;
 const signed = (v, text) => (v > 0 ? `+${text}` : v < 0 ? `−${text}` : 'Same');
 
-// Rows of the table, in groups: [{ title, rows: [{ label, a, b, diff, better: 'a' | 'b' | null, badge }] }].
-// diff: B compared with A. better: only where less is clearly easier.
-export function compareRows(a, b, shared) {
+// Rows of the table, in groups: [{ title, rows: [{ label, a, b, c?, diff, better: ['a', …], badge }] }].
+// sums: { a, b, c? }. diff: B compared with A, for two routes. better: only where less is clearly easier.
+export function compareRows(sums, shared) {
+  const sides = Object.keys(sums);
+  const each = (fn) => Object.fromEntries(sides.map((k) => [k, fn(sums[k], k)]));
+  const some = (fn) => sides.some((k) => fn(sums[k]));
+  const sameFor = (key) => sides.every((k) => sameSource(sums.a[key], sums[k][key]));
+  // The best sides of a row, each better than another one by at least `min`
+  const bestOf = (v, dir, min) => {
+    const best = dir < 0 ? Math.min(...Object.values(v)) : Math.max(...Object.values(v));
+    const apart = (x, y) => x !== y && Math.abs(x - y) >= min - 1e-9;
+    return sides.filter((k) => !apart(v[k], best) && sides.some((o) => (v[o] - v[k]) * dir < 0 && apart(v[o], v[k])));
+  };
   // A number: text of a value, direction (-1 = lower is easier, 0 = neither), smallest difference to mark,
   // and how the text rounds it, so that the difference fits the two values shown
   const num = (label, get, text, { dir = 0, min = 0, round = Math.round } = {}) => {
-    const va = get(a);
-    const vb = get(b);
-    if (!finite(va) && !finite(vb)) return null;
-    const row = { label, a: finite(va) ? text(va) : '–', b: finite(vb) ? text(vb) : '–', diff: '', better: null };
-    if (!finite(va) || !finite(vb)) return row;
-    const d = round(vb) - round(va);
-    row.diff = Math.abs(d) < 1e-9 ? 'Same' : signed(d, text(Math.abs(d)));
-    if (dir && row.diff !== 'Same' && Math.abs(d) >= min - 1e-9) row.better = (d < 0) === (dir < 0) ? 'b' : 'a';
+    const v = each(get);
+    if (!some((s) => finite(get(s)))) return null;
+    const row = { label, ...each((_, k) => (finite(v[k]) ? text(v[k]) : '–')), diff: '', better: [] };
+    if (!sides.every((k) => finite(v[k]))) return row;
+    const r = each((_, k) => round(v[k]));
+    if (sides.length === 2) { const d = r.b - r.a; row.diff = Math.abs(d) < 1e-9 ? 'Same' : signed(d, text(Math.abs(d))); }
+    if (dir) row.better = bestOf(r, dir, min);
     return row;
   };
-  const words = (label, get) => ({ label, a: get(a) ?? '–', b: get(b) ?? '–', diff: get(a) === get(b) ? 'Same' : '', better: null });
+  const words = (label, get) => ({ label, ...each((s) => get(s) ?? '–'), diff: sides.length === 2 && get(sums.a) === get(sums.b) ? 'Same' : '', better: [] });
   const section = (x) => (x ? `${m0(Math.abs(x.heightM))} over ${km1(x.lengthKm)}, ${Math.abs(x.avgSlope).toFixed(0)} %` : 'None over 20 m');
   const finishText = (s) => (!s.finish ? null : s.days > 1 ? formatDateTime(s.finish) : clock24(s.finish));
   const wx = (get) => (s) => (s.weather ? get(s.weather) : null);
   const pts = (label, key, noun) => [
-    num(label, (s) => s[key]?.count ?? null, (v) => String(v), sameSource(a[key], b[key]) ? { dir: 1, min: 1 } : {}),
-    num(`Longest stretch without ${noun}`, (s) => s[key]?.gap.km ?? null, km1, { round: to1, ...(sameSource(a[key], b[key]) ? { dir: -1, min: 1 } : {}) }),
+    num(label, (s) => s[key]?.count ?? null, (v) => String(v), sameFor(key) ? { dir: 1, min: 1 } : {}),
+    num(`Longest stretch without ${noun}`, (s) => s[key]?.gap.km ?? null, km1, { round: to1, ...(sameFor(key) ? { dir: -1, min: 1 } : {}) }),
   ];
   const groups = [
     ['Route', [
       num('Distance', (s) => s.km, km1, { dir: -1, min: 0.5, round: to1 }),
       num('Ascent', (s) => s.ascent, m0, { dir: -1, min: 25 }),
       num('Descent', (s) => s.descent, m0, { dir: -1, min: 25 }),
-      { ...words('Difficulty', (s) => s.difficulty), badge: true, better: a.difficulty === b.difficulty ? null : levelRank(a.difficulty) < levelRank(b.difficulty) ? 'a' : 'b' },
-      num(a.days > 1 || b.days > 1 ? 'Effort of the hardest day' : 'Effort', (s) => s.hardestEffort, (v) => `${v.toFixed(1)} effort km`, { dir: -1, min: 1, round: to1 }),
+      { ...words('Difficulty', (s) => s.difficulty), badge: true, better: bestOf(each((s) => levelRank(s.difficulty)), -1, 1) },
+      num(some((s) => s.days > 1) ? 'Effort of the hardest day' : 'Effort', (s) => s.hardestEffort, (v) => `${v.toFixed(1)} effort km`, { dir: -1, min: 1, round: to1 }),
+      num('Along roads', (s) => s.roadKm, km1, { dir: -1, min: 0.3, round: to1 }),
       num(`Steeper than ${STEEP_PCT} %`, (s) => s.steepKm, km1, { dir: -1, min: 0.3, round: to1 }),
       num('Steepest uphill', (s) => s.maxUp, (v) => `${v.toFixed(0)} %`, { dir: -1, min: 3 }),
       num('Steepest downhill', (s) => s.maxDown, (v) => `${v.toFixed(0)} %`, { dir: -1, min: 3 }),
@@ -177,8 +202,8 @@ export function compareRows(a, b, shared) {
       num('Highest point', (s) => s.maxElevation, m0),
       num('Lowest point', (s) => s.minElevation, m0),
       words('Shape', (s) => (s.loop ? 'Loop' : 'One way')),
-      a.countries && b.countries ? words('Countries', (s) => s.countries.join(' → ') || 'Unknown') : null,
-      { label: 'On the same path as the other', a: km1(shared.a), b: km1(shared.b), diff: '', better: null },
+      sides.every((k) => sums[k].countries) ? words('Countries', (s) => s.countries.join(' → ') || 'Unknown') : null,
+      { label: sides.length > 2 ? 'On the same path as another' : 'On the same path as the other', ...each((_, k) => km1(shared[k])), diff: '', better: [] },
     ]],
     ['Time', [
       num('Hiking days', (s) => s.days, String, { dir: -1, min: 1 }),
@@ -187,11 +212,11 @@ export function compareRows(a, b, shared) {
       num('Break time', (s) => s.breakMinutes, hm),
       num('Average moving speed', (s) => s.kmh, (v) => `${v.toFixed(1)} km/h`, { round: to1 }),
       words('Finish', finishText),
-      num('Time left before sunset', (s) => s.marginMin, (v) => (v < 0 ? `−${hm(-v)}` : hm(v)), Math.min(a.marginMin ?? 0, b.marginMin ?? 0) < TIGHT_MIN ? { dir: 1, min: 15 } : {}),
+      num('Time left before sunset', (s) => s.marginMin, (v) => (v < 0 ? `−${hm(-v)}` : hm(v)), some((s) => (s.marginMin ?? 0) < TIGHT_MIN) ? { dir: 1, min: 15 } : {}),
     ]],
     ['Weather while hiking', [
-      a.weather || b.weather ? words('Temperature', wx((w) => (finite(w.min) ? `${w.min.toFixed(0)} to ${w.max.toFixed(0)} °C` : null))) : null,
-      num('Hottest moment, in the sun', (s) => s.peak, (v) => `${v.toFixed(0)} °C`, Math.max(a.peak ?? 0, b.peak ?? 0) >= HEAT_FROM_C ? { dir: -1, min: 1 } : {}),
+      some((s) => s.weather) ? words('Temperature', wx((w) => (finite(w.min) ? `${w.min.toFixed(0)} to ${w.max.toFixed(0)} °C` : null))) : null,
+      num('Hottest moment, in the sun', (s) => s.peak, (v) => `${v.toFixed(0)} °C`, some((s) => (s.peak ?? 0) >= HEAT_FROM_C) ? { dir: -1, min: 1 } : {}),
       num('Rain', wx((w) => w.rain), (v) => `${v.toFixed(1)} mm`, { dir: -1, min: 1, round: to1 }),
       num('Chance of rain', wx((w) => w.rainChance), (v) => `${Math.round(v)} %`, { dir: -1, min: 10 }),
       num('Strongest gusts', wx((w) => w.gust), (v) => `${Math.round(v)} km/h`, { dir: -1, min: 10 }),
@@ -199,11 +224,11 @@ export function compareRows(a, b, shared) {
     ]],
     ['Water and food', [
       num('Water needed per person', (s) => s.water?.perPerson ?? null, waterL, { dir: -1, min: 0.5, round: roundUpHalf }),
-      a.days > 1 || b.days > 1 ? num('Most on one day, per person', (s) => s.maxDayWater, waterL, { dir: -1, min: 0.5, round: roundUpHalf }) : null,
+      some((s) => s.days > 1) ? num('Most on one day, per person', (s) => s.maxDayWater, waterL, { dir: -1, min: 0.5, round: roundUpHalf }) : null,
       ...pts('Water points', 'waterPoints', 'a water point'),
       ...pts('Resupply points', 'resupply', 'resupply'),
     ]],
-    ['As recorded in the file', a.recorded || b.recorded ? [
+    ['As recorded in the file', some((s) => s.recorded) ? [
       num('Total time', (s) => s.recorded?.minutes ?? null, hm),
       num('Moving time', (s) => s.recorded?.movingMinutes ?? null, hm),
       num('Break time', (s) => s.recorded?.breakMinutes ?? null, hm),
@@ -231,9 +256,10 @@ function samples(points, fn) {
   }
 }
 
-// km of each trail that runs on the other one: { a, b }
-export function sharedPath(ptsA, ptsB, maxM = SAME_PATH_M) {
-  const cos = Math.cos((ptsA[0].lat * Math.PI) / 180);
+// km of each trail that runs on another one: { a, b, c? }. trails: { a: points, b: points, c? }
+export function sharedPath(trails, maxM = SAME_PATH_M) {
+  const sides = Object.keys(trails);
+  const cos = Math.cos((trails.a[0].lat * Math.PI) / 180);
   const xy = (lat, lon) => [lon * 111195 * cos, lat * 111195];
   const cell = (v) => Math.floor(v / maxM);
   const grid = (points) => {
@@ -246,19 +272,21 @@ export function sharedPath(ptsA, ptsB, maxM = SAME_PATH_M) {
     });
     return cells;
   };
-  const kmNear = (points, cells) => {
+  const kmNear = (points, grids) => {
     let km = 0;
     samples(points, (lat, lon, length) => {
       const [x, y] = xy(lat, lon);
       for (let i = -1; i <= 1; i++) {
         for (let j = -1; j <= 1; j++) {
-          if (cells.get(`${cell(x) + i},${cell(y) + j}`)?.some(([u, v]) => (u - x) ** 2 + (v - y) ** 2 <= maxM * maxM)) { km += length; return; }
+          const key = `${cell(x) + i},${cell(y) + j}`;
+          if (grids.some((cells) => cells.get(key)?.some(([u, v]) => (u - x) ** 2 + (v - y) ** 2 <= maxM * maxM))) { km += length; return; }
         }
       }
     });
     return km;
   };
-  return { a: kmNear(ptsA, grid(ptsB)), b: kmNear(ptsB, grid(ptsA)) };
+  const grids = Object.fromEntries(sides.map((k) => [k, grid(trails[k])]));
+  return Object.fromEntries(sides.map((k) => [k, kmNear(trails[k], sides.filter((o) => o !== k).map((o) => grids[o]))]));
 }
 
 // ---------- Ghost race ----------
@@ -315,7 +343,7 @@ export function hikerAt(hiker, now) {
   return { index: i, km, lat: mix('lat'), lon: mix('lon'), elevation: mix('elevation'), hours, done: km / (points[points.length - 1].distance || 1), state };
 }
 
-// The race of two hikers: { start, end } in ms, and skip(now): when nobody is walking (nights), the moment
+// The race of the hikers: { start, end } in ms, and skip(now): when nobody is walking (nights), the moment
 // the next one starts; otherwise now
 export function raceTimes(hikers) {
   const stages = hikers.flatMap((h) => h.stages);
