@@ -216,3 +216,6 @@
 /* Looking at the map, not changing the route: move it by hand as usual */
 .planner-map:not(.is-editing) .leaflet-grab { cursor: grab; }
 .planner-map:not(.is-editing) .leaflet-interactive { cursor: pointer; }
+
+/* Mountain bike trails (extraLayers.jsx): the same colours as the marked trails, turned to teal to tell them apart */
+.mtb-trails { filter: grayscale(1) brightness(0.85) sepia(1) hue-rotate(140deg) saturate(5); }

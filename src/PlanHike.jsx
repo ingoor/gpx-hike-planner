@@ -526,10 +526,11 @@ function RouteDetails({ route }) {
 // pace: { movingSpeed, packWeight, bodyWeight, packSlowdown, breakPerKm, breakPer100m, packBreakRate } from Hike Plan Parameters
 // session: see firstDraft. current: the route Details and Results are about, currentName: its name.
 // One screen: slot: the element of the panel its settings and routes go to, or null while another panel or none is open.
+// switches: more lines for the legend while the route is edited.
 // editing: whether taps change the route; onEditing turns that on and off. overlays, layers, legend: what the results show on
 // the map. ready: the results are those of the chosen route. onOpen is called at once for every route shown, onRename for its name.
 // recorded: the loaded file is a recorded hike. heightsFound: its heights were looked up. note: shown on top (a shared, read-only plan)
-export default function PlanHike({ session, prepared, current, currentName, recorded, heightsFound, note, pace, startDateTime, onStartDateTime, stopBeforeSunset, times, baseLayer, onBaseLayer, online, onShown, onOpen, onSave, onCompare, onRename, slot, editing: editable, onEditing, overlays, layers, legend: resultsLegend, ready: live, full, onFull, onWhole, offlineButton, ref }) {
+export default function PlanHike({ session, prepared, current, currentName, recorded, heightsFound, note, pace, startDateTime, onStartDateTime, stopBeforeSunset, times, baseLayer, onBaseLayer, online, onShown, onOpen, onSave, onCompare, onRename, slot, editing: editable, onEditing, overlays, layers, legend: resultsLegend, switches, ready: live, full, onFull, onWhole, offlineButton, ref }) {
   const { loaded } = session;
   const [first] = useState(() => firstDraft(session));
   const [form, setForm] = useState(first.form);
@@ -1071,7 +1072,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
               </div>
             )}
             {editable ? (
-            <MapLegend open={legendOpen} onToggle={setLegendOpen} baseLayer={baseLayer}
+            <MapLegend open={legendOpen} onToggle={setLegendOpen} baseLayer={baseLayer} switches={switches}
               routes={(result?.routes ?? []).map((r, i) => ({ color: ROUTE_COLORS[i], label: `${result.loaded ? 'Your trail' : `Route ${i + 1}`}: ${r.km.toFixed(1)} km` }))}
               placed={Boolean(route?.vias.some((v) => !v.fixed))} road={Boolean(route && roadNote(route))} drawn={Boolean(route && drawnNote(route))} />
             ) : resultsLegend}

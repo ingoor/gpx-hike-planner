@@ -62,6 +62,8 @@ import {
 } from './daylight.js';
 import { findKeySections } from './climbs.js';
 import { describeCode, trailProfile, weatherIsOld } from './weather.js';
+import { EXTRA, ExtraSwitches, LIGHT_COLOR, LightNote, TrailLayers } from './extraLayers.jsx';
+import { hoursIn, routeLight } from './shade.js';
 import { loadDark, applyDark, enterLandscape, leaveLandscape } from './theme.js';
 import { PROFILE_TOUCH, oneFinger, useProfileRelease } from './profileTouch.js';
 import { clampRange, zoomAround, panRange, elevationDomain, rangeInBox, zoomTicks } from './profileZoom.js';
@@ -1104,9 +1106,12 @@ export default function TrailAnalyzer() {
   // Layer names were renamed (Water points -> Water pts, Resupply -> Resupply pts); saved choices follow
   const OVERLAY_RENAMES = { 'Water points': 'Water pts', Resupply: 'Resupply pts' };
   const [hiddenOverlays, setHiddenOverlays] = useState(() => (loadFilters().hiddenOverlays ?? []).map((n) => OVERLAY_RENAMES[n] ?? n));
+  // The layers of extraLayers.jsx that are switched on, by name; off at first
+  const [shownExtras, setShownExtras] = useState(() => loadFilters().shownExtras ?? []);
+  const extraOn = (key) => shownExtras.includes(EXTRA[key]);
   // The filters belong to the person, not to the plan (#85): changing one saves it in this browser, and every
   // plan opens with them. Only a shared read-only plan shows the filters it was shared with.
-  const FILTER_SETTERS = { wpHiddenTypes: setWpHiddenTypes, wpHiddenConfidence: setWpHiddenConfidence, wpHiddenQuality: setWpHiddenQuality, wpMaxM: setWpMaxM, rsHiddenGroups: setRsHiddenGroups, rsHiddenConfidence: setRsHiddenConfidence, hideSprings: setHideSprings, baseLayer: setBaseLayer, hiddenOverlays: setHiddenOverlays };
+  const FILTER_SETTERS = { wpHiddenTypes: setWpHiddenTypes, wpHiddenConfidence: setWpHiddenConfidence, wpHiddenQuality: setWpHiddenQuality, wpMaxM: setWpMaxM, rsHiddenGroups: setRsHiddenGroups, rsHiddenConfidence: setRsHiddenConfidence, hideSprings: setHideSprings, baseLayer: setBaseLayer, hiddenOverlays: setHiddenOverlays, shownExtras: setShownExtras };
   const changeFilter = (key, value) => { FILTER_SETTERS[key](value); saveFilter(key, value); };
   const openFilters = (st, shared) => {
     const mine = shared ? {} : loadFilters();
@@ -1853,7 +1858,10 @@ export default function TrailAnalyzer() {
     return next;
   });
   const isHidden = (key) => (OVERLAY_OF[key] ? hiddenOverlays.includes(OVERLAY_OF[key]) : profileHidden.includes(key));
-  const showOverlay = (name, show) => changeFilter('hiddenOverlays', show ? hiddenOverlays.filter((x) => x !== name) : [...new Set([...hiddenOverlays, name])]);
+  const showOverlay = (name, show) => {
+    if (Object.values(EXTRA).includes(name)) changeFilter('shownExtras', [...shownExtras.filter((x) => x !== name), ...(show ? [name] : [])]);
+    else changeFilter('hiddenOverlays', show ? hiddenOverlays.filter((x) => x !== name) : [...new Set([...hiddenOverlays, name])]);
+  };
   // Hiding also lets go of a selected climb, descent or point, so its highlight goes too (#83)
   const showOnProfile = (key, show) => {
     if (OVERLAY_OF[key]) {
@@ -2602,6 +2610,26 @@ export default function TrailAnalyzer() {
     if (!analysis || !timing) return null;
     return trailProfile(analysis.points, timing.hours, timing.timeAt);
   }, [analysis, timing]);
+  // Sun and shade along the route at the planned time (shade.js), only worked out while it is switched on
+  const lightOn = extraOn('light');
+  const [light, setLight] = useState({ for: null, status: 'none' });
+  const lightRetry = useRetryKey(lightOn && light.status === 'error', analysis);
+  useEffect(() => {
+    if (!lightOn || !timeProfile || !weatherDays.length) return undefined;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      routeLight(analysis.points, timeProfile.t, weatherDays, controller.signal)
+        .then(({ parts, near }) => { if (!controller.signal.aborted) setLight({ for: analysis, status: 'ok', parts, near }); })
+        .catch(() => { if (!controller.signal.aborted) setLight({ for: analysis, status: 'error' }); });
+    }, 300);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [lightOn, analysis, timeProfile, weatherDays, lightRetry]);
+  const lightNow = !timeProfile || !weatherDays.length ? { status: 'none' } : light.for === analysis ? light : { status: 'loading' };
+  const lightParts = lightOn && lightNow.status === 'ok' ? lightNow.parts : [];
+  const extraSwitches = (
+    <ExtraSwitches on={extraOn} show={(key, on) => showOverlay(EXTRA[key], on)}
+      light={<LightNote online={online} light={lightNow.status === 'ok' ? { ...lightNow, hours: Object.fromEntries(['sun', 'shade', 'dark'].map((k) => [k, hoursIn(lightNow.parts, k)])) } : lightNow} />} />
+  );
   const heatDays = useMemo(() => planHeat({ dayWeather, t: timeProfile?.t, keySections, legs: weatherDays, daylight, stopBeforeSunset }),
     [dayWeather, timeProfile, keySections, weatherDays, daylight, stopBeforeSunset]);
   // ---------- Compare: the open trail (A) and the second one (B), planned with the same settings; or two or three routes found ----------
@@ -3170,8 +3198,21 @@ export default function TrailAnalyzer() {
   const tapThrough = editRoute ? '-under' : ''; // Leaflet sets this once, so the shape is made again
   // What is picked on the map is explained in its own panel, if a panel is open
   const follow = (id) => { if (tile && tile !== 'route') openTile(id); };
+  const lightLine = (x, opacity, weight) => (
+    <Polyline key={`${x.state}-${x.from}-${x.to}`} interactive={false} positions={data.slice(x.from, x.to + 1).map((p) => [p.lat, p.lon])}
+      pathOptions={{ color: LIGHT_COLOR[x.state], weight, opacity, lineCap: 'butt' }} />
+  );
   const mapOverlays = (
     <>
+                    <TrailLayers on={extraOn} />
+                    <LayersControl.Overlay checked={lightOn} name={EXTRA.light}>
+                      {/* A wide band under the route: yellow in the sun, dark in the shade */}
+                      <LayerGroup>
+                        <Pane name="light" style={{ zIndex: 410, pointerEvents: 'none' }}>
+                          {has && lightParts.map((x) => lightLine(x, legLine ? FADED : 0.9, 13))}
+                        </Pane>
+                      </LayerGroup>
+                    </LayersControl.Overlay>
 <LayersControl.Overlay checked={!isHidden('water')} name="Water pts">
                       <LayerGroup>
                         {has && shownWaterPoints.map((wp) => (
@@ -3234,9 +3275,10 @@ export default function TrailAnalyzer() {
                   {/* Its own pane, over the faded rest of the route: also right where a trail goes there and back */}
                   <Pane name="chosenDay" style={{ zIndex: 422, pointerEvents: 'none' }}>
                     {legLine && (
-                      <React.Fragment key={`${shownLeg.day}-${shownLeg.fromIndex}-${shownLeg.toIndex}`}>
+                      <React.Fragment key={`${shownLeg.day}-${shownLeg.fromIndex}-${shownLeg.toIndex}-${lightParts.length}`}>
                         <Polyline interactive={false} positions={legLine.positions} pathOptions={{ color: CHOSEN_DAY, weight: 19, opacity: 1 }} />
                         <Polyline interactive={false} positions={legLine.positions} pathOptions={{ color: '#fff', weight: 13, opacity: 1 }} />
+                        {lightParts.filter((x) => x.day === shownLeg.day).map((x) => lightLine(x, 1, 13))}
                         {highlight && <Polyline interactive={false} positions={data.slice(highlight.fromIndex, highlight.toIndex + 1).map((p) => [p.lat, p.lon])} pathOptions={{ color: highlight.color, weight: 13, opacity: 0.5 }} />}
                         {legLine.lines.map((line, i) => <Polyline key={i} interactive={false} positions={line.positions} pathOptions={{ color: line.color, weight: 6, opacity: 1 }} />)}
                       </React.Fragment>
@@ -3402,6 +3444,7 @@ export default function TrailAnalyzer() {
                       {!isHidden(key) && <div className="pl-5">{kinds.map(legendKind)}</div>}
                     </div>
                   ))}
+                  {extraSwitches}
                 </div>
                 );
 
@@ -3522,6 +3565,10 @@ export default function TrailAnalyzer() {
                       fillOpacity={selectedLeg?.day === d.day ? 0.2 : 0.07}
                       label={{ value: `Day ${d.day}`, position: 'insideBottomLeft', fontSize: 11, fill: dayColor(d.day) }}
                     />
+                  ))}
+                  {/* Shade of hills, and the dark, at the time of passing */}
+                  {lightParts.filter((x) => x.state !== 'sun').map((x) => [x, inZoom(x.fromKm, x.toKm)]).filter(([, [a, b]]) => b > a).map(([x, [a, b]]) => (
+                    <ReferenceArea key={`light-${x.from}`} x1={a} x2={b} fill={LIGHT_COLOR[x.state]} fillOpacity={x.state === 'dark' ? 0.5 : 0.28} />
                   ))}
                   {multiDay && weatherDays.slice(1).map((d) => (
                     <ReferenceLine key={`dayline-${d.day}`} x={d.fromKm} stroke={DAY_COLORS[0]} strokeDasharray="5 3" />
@@ -4543,6 +4590,7 @@ export default function TrailAnalyzer() {
             overlays={mapOverlays}
             layers={mapLayers}
             legend={ready && map ? mapLegend : null}
+            switches={extraSwitches}
             onSave={saveRoute}
             onCompare={compareFound}
           />

@@ -23,6 +23,14 @@ If you are developing a production application, we recommend using TypeScript wi
 
 Water and resupply points, paths and place names come from OpenStreetMap, asked for along each route. © OpenStreetMap contributors, available under the [Open Database License](https://opendatacommons.org/licenses/odbl/).
 
+The overlays "Marked trails" and "Mountain bike trails" come from [Waymarked Trails](https://waymarkedtrails.org) (CC BY-SA 3.0 DE). It allows them in open-source apps that earn no money, at a moderate rate of requests: keep the licence below, add no advertisements, and do not download these tiles in bulk.
+
+"Sun and shade" is worked out in the browser (`src/shade.js`) from the position of the sun and the height data. Trees, buildings and clouds are not counted.
+
+## Licence
+
+[MIT](LICENSE)
+
 ## The earlier app with four steps
 
 Until 29 December 2026 the app had four steps (Start, Route, Details, Results). The branch [`backup/live-app-2026-12-29`](https://github.com/ingoor/hike-planner/tree/backup/live-app-2026-12-29) is that version, complete: the app, the online storage for the sync, the tests and the publishing workflow. To bring it back, revert the merge of pull request #130 and merge the revert; the site is then rebuilt by itself. Both versions read the same plans in the browser.

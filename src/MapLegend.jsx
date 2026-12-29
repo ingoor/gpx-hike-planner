@@ -27,7 +27,7 @@ const Row = ({ children }) => <div className="flex items-center gap-2 leading-5"
 const Title = ({ children }) => <div className="font-bold mt-1.5 mb-0.5">{children}</div>;
 
 // routes: [{ color, label }]. road, drawn: the shown route has parts on roads, or drawn lines, that the person added. placed: there are points the person placed on the line
-export function MapLegend({ open, onToggle, routes, placed, road, drawn, baseLayer }) {
+export function MapLegend({ open, onToggle, routes, placed, road, drawn, baseLayer, switches }) {
   if (!open) {
     return (
       <button type="button" onClick={() => onToggle(true)} aria-expanded="false" title="Show the legend"
@@ -49,6 +49,7 @@ export function MapLegend({ open, onToggle, routes, placed, road, drawn, baseLay
       {SLOPE_LEGEND.map(([color, label]) => <Row key={color}><span className="inline-block w-[34px] h-1.5 rounded shrink-0" style={{ background: color }} />{label}</Row>)}
       <Title>Ways on the map</Title>
       {(PATHS[baseLayer] ?? PATHS.OpenStreetMap).map(([label, ...lines]) => <Row key={label}><Sample lines={lines} />{label}</Row>)}
+      {switches}
     </div>
   );
 }

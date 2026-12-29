@@ -31,6 +31,19 @@ function solar(jd) {
   return { decl, eot };
 }
 
+// Where the sun stands: { altitude, azimuth } in degrees, azimuth clockwise from north. The altitude is as seen, so with
+// the bending of the light by the air, which lifts a low sun by up to half a degree.
+export function sunPosition(date, lat, lon) {
+  const { decl, eot } = solar(julian(date));
+  const minutes = date.getUTCHours() * 60 + date.getUTCMinutes() + date.getUTCSeconds() / 60;
+  const h = ((minutes + eot) / 4 + lon - 180) * RAD; // hour angle
+  const phi = lat * RAD;
+  const real = Math.asin(Math.sin(phi) * Math.sin(decl) + Math.cos(phi) * Math.cos(decl) * Math.cos(h)) / RAD;
+  const lift = real < SUNSET_ALT ? 0 : 1.02 / Math.tan((real + 10.3 / (real + 5.11)) * RAD) / 60;
+  const azimuth = Math.atan2(Math.sin(h), Math.cos(h) * Math.sin(phi) - Math.tan(decl) * Math.cos(phi)) / RAD + 180;
+  return { altitude: real + lift, azimuth };
+}
+
 // Time when the sun crosses `altitude` (degrees) on the UTC day around `date`, at lat/lon.
 // rising = true for morning, false for evening. Returns a Date, or null if it never crosses.
 function crossing(date, lat, lon, altitude, rising) {
