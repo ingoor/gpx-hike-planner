@@ -25,7 +25,8 @@ import { HINT, INPUT, LABEL, BTN_PRIMARY, BTN_SECONDARY, CARD, Section, Card, St
 import { listPlans, savePlan, deletePlan, planId, setPlanSaved, addPlans, protectStorage } from './savedPlans.js';
 import { isBackupFile, readBackup } from './planBackup.js';
 import PlanLists, { Bookmark } from './PlanLists.jsx';
-import { SYNC_ADDRESS, onPlansReceived, setOpenPlan, syncNow, useSync } from './syncControl.js';
+import { SYNC_ADDRESS, onPlansReceived, setOpenPlan, syncNow, syncProblem, useSync } from './syncControl.js';
+import { BACKUP_TITLE, BackupDialog, SYNC_TITLE, SyncDialog } from './PlansDialog.jsx';
 import { PAIR_PREFIX } from './syncCode.js';
 import { SHORT_PREFIX, browserKey, makeShortLink, readShortLink } from './shareLink.js';
 import OfflineButton from './OfflineButton.jsx';
@@ -1166,10 +1167,12 @@ export default function TrailAnalyzer() {
   useEffect(() => { listPlans().then(setSavedPlans); }, []);
   // Sync between devices: a newer version of the open plan waits until the person takes it (openNewer)
   const sync = useSync();
+  const syncAlert = syncProblem(sync, online); // shown on the menu button
   const loadedId = loadedFile ? planId(loadedFile.name, loadedFile.size) : null;
   useEffect(() => { setOpenPlan(loadedId); }, [loadedId]);
-  // The code of a pairing link (the QR code), to be confirmed in Start; it is removed from the address at once
+  // The code of a pairing link (the QR code), to be confirmed in the sync dialog; it is removed from the address at once
   const [pairText, setPairText] = useState(() => (SYNC_ADDRESS && window.location.hash.startsWith(PAIR_PREFIX) ? window.location.hash : null));
+  const [plansDialog, setPlansDialog] = useState(pairText ? 'sync' : null); // 'sync' | 'backup': opened from the menu
   useEffect(() => {
     if (window.location.hash.startsWith(PAIR_PREFIX)) window.history.replaceState(null, '', window.location.pathname + window.location.search);
   }, []);
@@ -1212,7 +1215,8 @@ export default function TrailAnalyzer() {
   // Asks the browser not to delete the plans when storage runs low; the lists then show its answer
   const askToProtect = () => protectStorage().then(() => setSavedPlans((x) => [...x]));
   // Adds the plans of a backup file to the lists in Start
-  const [backupNote, setBackupNote] = useState(null); // { text } or { error }: the outcome, shown with the lists
+  const [backupNote, setBackupNote] = useState(null); // { text } or { error }: the outcome, shown in the backup dialog or with the lists
+  const openPlansDialog = (which) => { setBackupNote(null); setPlansDialog(which); }
   const restoreBackup = async (file) => {
     setError('');
     setBackupNote(null);
@@ -1229,8 +1233,12 @@ export default function TrailAnalyzer() {
         overflow && ` Recent is full, so ${overflow} ${overflow === 1 ? 'was' : 'were'} put in Saved.`,
         damaged && ` ${damaged} damaged ${damaged === 1 ? 'entry was' : 'entries were'} left out.`,
       ].filter(Boolean).join('');
-      setBackupNote({ text: `Backup opened: ${parts}.${extra}` });
-      setSavedPlans(await listPlans());
+      const stored = await listPlans();
+      setSavedPlans(stored);
+      // The open plan is an older version than the one in the backup: open that, or the next automatic save undoes it
+      const newer = stored.find((p) => p.id === loadedId && p.savedAt !== savedPlans.find((x) => x.id === loadedId)?.savedAt && plans.some((x) => x.id === p.id && x.savedAt === p.savedAt));
+      if (newer) await openSavedPlan(newer);
+      setBackupNote({ text: `Backup opened: ${parts}.${extra}${newer ? ' The open plan now shows the newer version from the backup.' : ''}` });
       askToProtect();
     } catch (e) {
       setBackupNote({ error: /backup/.test(e?.message) ? e.message : 'The plans could not be stored. The storage of this browser may be full.' });
@@ -2100,9 +2108,10 @@ export default function TrailAnalyzer() {
           Continue with {trailName}
         </button>
       )}
-      <PlanLists plans={savedPlans} busy={loading} note={backupNote} setNote={setBackupNote}
-        onOpen={openSavedPlan} onKeep={keepPlan} onDelete={removeSavedPlan} onRestore={restoreBackup} offline={offline} online={online} onDropOffline={dropOffline}
-        ticked={ticked.map((p) => p.id)} onTick={toggleTick} onClearTicks={() => setTicks([])} pairText={pairText} onPairDone={() => setPairText(null)} />
+      <PlanLists plans={savedPlans} busy={loading} note={plansDialog ? null : backupNote}
+        onOpen={openSavedPlan} onKeep={keepPlan} onDelete={removeSavedPlan} offline={offline} online={online} onDropOffline={dropOffline}
+        ticked={ticked.map((p) => p.id)} onTick={toggleTick} onClearTicks={() => setTicks([])}
+        onSync={SYNC_ADDRESS ? () => openPlansDialog('sync') : null} onBackup={() => openPlansDialog('backup')} />
     </section>
   );
 
@@ -4387,13 +4396,14 @@ export default function TrailAnalyzer() {
                 onClick={() => setMenuOpen((o) => !o)}
                 aria-haspopup="menu"
                 aria-expanded={menuOpen}
-                aria-label="Menu"
-                title="Menu"
-                className={`${online ? 'w-10' : 'w-8 min-[410px]:w-10'} h-10 flex items-center justify-center rounded-lg text-slate-700 ${menuOpen ? 'bg-slate-100' : 'hover:bg-slate-100'}`}
+                aria-label={syncAlert ? 'Menu: the sync between devices needs attention' : 'Menu'}
+                title={syncAlert ? 'Menu: the sync between devices needs attention' : 'Menu'}
+                className={`relative ${online ? 'w-10' : 'w-8 min-[410px]:w-10'} h-10 flex items-center justify-center rounded-lg text-slate-700 ${menuOpen ? 'bg-slate-100' : 'hover:bg-slate-100'}`}
               >
                 <svg viewBox="0 0 24 24" className="w-6 h-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
                   <path d="M4 6h16M4 12h16M4 18h16" />
                 </svg>
+                {syncAlert && <span className="absolute right-1 top-1 h-3 w-3 rounded-full border-2 border-white bg-amber-500" aria-hidden="true" />}
               </button>
               {menuOpen && (
                 <div role="menu" className="absolute right-0 top-full mt-1 w-64 max-h-[80vh] overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg py-1 text-sm z-[1600]">
@@ -4409,6 +4419,14 @@ export default function TrailAnalyzer() {
                       <MenuItem icon="pdf" onClick={() => { setMenuOpen(false); setShowReport(new Date()); window.scrollTo({ top: 0 }); }}>Export PDF</MenuItem>
                     </>
                   )}
+                  <div className="my-1 border-t border-slate-200" role="separator" />
+                  {SYNC_ADDRESS && (
+                    <MenuItem icon="sync" onClick={() => { setMenuOpen(false); openPlansDialog('sync'); }} title="The same Saved list on your phone and computer">
+                      {SYNC_TITLE}
+                      {syncAlert && <span className="block text-xs font-medium text-amber-800">Needs attention</span>}
+                    </MenuItem>
+                  )}
+                  <MenuItem icon="backup" onClick={() => { setMenuOpen(false); openPlansDialog('backup'); }} title="One file with all plans: download it, or open one">{BACKUP_TITLE}</MenuItem>
                   <div className="my-1 border-t border-slate-200" role="separator" />
                   <MenuItem icon="landscape" checked={landscape !== null} onClick={() => { setMenuOpen(false); toggleLandscape(); }}
                     title="Turn the screen sideways, for the elevation profile and the map">Landscape view</MenuItem>
@@ -4466,6 +4484,8 @@ export default function TrailAnalyzer() {
       {calDialog}
       {shareDialog}
       {exportDialog}
+      {plansDialog === 'sync' && <SyncDialog savedCount={savedPlans.filter((p) => p.saved).length} pairText={pairText} onPairDone={() => setPairText(null)} onClose={() => setPlansDialog(null)} />}
+      {plansDialog === 'backup' && <BackupDialog plans={savedPlans} busy={loading} note={backupNote} setNote={setBackupNote} onRestore={restoreBackup} onClose={() => openPlansDialog(null)} />}
     </div>
   );
 }
@@ -4477,6 +4497,8 @@ const MENU_ICONS = {
   share: <><circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4" /></>,
   gpx: <><path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z" /><circle cx="12" cy="9.5" r="2.5" /></>,
   pdf: <><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" /><path d="M14 3v6h6M12 12v6M9 15l3 3 3-3" /></>,
+  sync: <path d="M4 9h13l-3.5-3.5M20 15H7l3.5 3.5" />,
+  backup: <><path d="M4 4h16v5H4zM5.5 9v11h13V9" /><path d="M10 13h4" /></>,
   landscape: <><rect x="2" y="6" width="20" height="12" rx="2" /><path d="M18 10v4" /></>,
   dark: <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />,
 };

@@ -1,12 +1,8 @@
-// The plans in Start: Saved (kept until the person deletes them) and Recent (filled automatically), with the backup
+// The plans in Start: Saved (kept until the person deletes them) and Recent (filled automatically)
 import React, { useEffect, useRef, useState } from 'react';
-import { MAX_RECENT_PLANS, storageProtected } from './savedPlans.js';
-import { backupFileName, buildBackup } from './planBackup.js';
-import { downloadBlob } from './gpxExport.js';
+import { MAX_RECENT_PLANS } from './savedPlans.js';
 import { formatDateTime } from './trail.js';
 import { PlanTick, TickHint } from './ComparePlans.jsx';
-import SyncCard from './SyncCard.jsx';
-import { SYNC_ADDRESS, useSync } from './syncControl.js';
 import OfflineButton from './OfflineButton.jsx';
 
 const ICON = { viewBox: '0 0 24 24', className: 'w-5 h-5', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true };
@@ -66,66 +62,35 @@ function PlanList({ title, hint, plans, ...actions }) {
   );
 }
 
-export default function PlanLists({ plans, busy, note, setNote, onOpen, onKeep, onDelete, onRestore, ticked, onTick, onClearTicks, offline, online, onDropOffline, pairText, onPairDone }) {
-  const paired = Boolean(useSync().code);
-  const [making, setMaking] = useState(false);
-  const [safe, setSafe] = useState(null); // whether the browser promised to keep the plans; null: not known
-  useEffect(() => {
-    let on = true;
-    storageProtected().then((x) => { if (on) setSafe(x); });
-    return () => { on = false; };
-  }, [plans]);
+export default function PlanLists({ plans, busy, note, onOpen, onKeep, onDelete, ticked, onTick, onClearTicks, offline, online, onDropOffline, onSync, onBackup }) {
   // The outcome can be below the fold: a backup can also be opened with the file field at the top
   const noteRef = useRef(null);
   useEffect(() => { if (note) noteRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }, [note]);
-  const makeBackup = async () => {
-    setMaking(true);
-    setNote(null);
-    try {
-      const name = backupFileName();
-      downloadBlob(await buildBackup(plans), name);
-      setNote({ text: `Backup with ${plans.length} ${plans.length === 1 ? 'plan' : 'plans'} downloaded: ${name}` });
-    } catch {
-      setNote({ error: 'The backup could not be made, because a plan could not be read.' });
-    } finally {
-      setMaking(false);
-    }
-  };
   const saved = plans.filter((p) => p.saved);
   const recent = plans.filter((p) => !p.saved);
   const comparable = plans.length > 1;
   const actions = { offline, online, onDropOffline, busy, onOpen, onKeep, onDelete, onTick, ticked: comparable ? ticked : null };
   return (
     <>
-      {plans.length > 0 && (
+      {note && <p ref={noteRef} role="status" className={`mt-4 text-sm break-words scroll-my-24 ${note.error ? 'text-red-600' : 'text-emerald-700'}`}>{note.error ?? note.text}</p>}
+      {plans.length > 0 ? (
         <>
           {comparable && <TickHint count={ticked.length} onClear={onClearTicks} />}
           <PlanList title="Saved" plans={saved} {...actions}
-            hint={saved.length ? 'Kept until you delete them.' : 'Press the bookmark beside a recent plan to keep it here.'} />
+            hint={saved.length ? 'Kept until you delete them or clear the browser data.' : 'Press the bookmark beside a recent plan to keep it here.'} />
           {recent.length > 0 && (
             <PlanList title="Recent" plans={recent} {...actions}
               hint={`Added automatically. Only the newest ${MAX_RECENT_PLANS} stay.`} />
           )}
         </>
-      )}
-      {SYNC_ADDRESS && <SyncCard savedCount={saved.length} pairText={pairText} onPairDone={onPairDone} />}
-      <div className="mt-6 rounded-2xl border border-slate-200 bg-white px-4 py-3">
-        <h3 className="font-semibold text-slate-900">Backup</h3>
-        <p className="text-xs text-slate-500 mt-0.5">
-          {plans.length > 0
-            ? `${paired ? 'Recent plans are' : 'Your plans are'} only in this browser on this device. ${safe ? 'The browser has agreed to keep them when storage runs low, but clearing the browser data deletes them.' : 'Clearing the browser data deletes them, and the browser may remove them when storage runs low.'} One backup file holds them all, also for another device.`
-            : 'Open a backup file to bring your plans from another device.'}
-        </p>
-        <div className="mt-2 flex flex-wrap gap-2">
-          {plans.length > 0 && <button type="button" className={SMALL} onClick={makeBackup} disabled={busy || making}>{making ? 'Making the backup…' : 'Download backup'}</button>}
-          <label className={`${SMALL} cursor-pointer focus-within:ring-2 focus-within:ring-emerald-500`}>
-            Open a backup
-            <input type="file" className="sr-only" accept=".json,application/json" disabled={busy}
-              onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ''; if (file) onRestore(file); }} />
-          </label>
+      ) : (
+        // A new device: later both are in the menu only
+        <div className="mt-6 flex flex-wrap items-center gap-2">
+          <span className="text-sm text-slate-600">Are your plans on another device?</span>
+          {onSync && <button type="button" className={SMALL} onClick={onSync}>Sync between devices</button>}
+          <button type="button" className={SMALL} onClick={onBackup}>Open a backup</button>
         </div>
-        {note && <p ref={noteRef} role="status" className={`mt-2 text-sm break-words scroll-my-24 ${note.error ? 'text-red-600' : 'text-emerald-700'}`}>{note.error ?? note.text}</p>}
-      </div>
+      )}
     </>
   );
 }
