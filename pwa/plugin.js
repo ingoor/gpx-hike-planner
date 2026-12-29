@@ -65,9 +65,9 @@ export default function pwa() {
         type: 'asset',
         fileName: 'manifest.webmanifest',
         source: JSON.stringify({
-          name: 'GPX Hike Planner',
+          name: 'Hike Planner',
           short_name: 'Hike Planner',
-          description: 'Plan multi-day hikes from a GPX file, and follow the plan on the trail, also offline.',
+          description: 'Plan hikes on the map or from a GPX file, and follow the plan on the trail, also offline.',
           start_url: './',
           scope: './',
           display: 'standalone',

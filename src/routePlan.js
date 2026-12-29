@@ -168,10 +168,10 @@ export function planDifficulty(analysis, legs) {
 // Trail ends within 200 m of where it starts
 export const isLoopTrail = (pts) => pts.length > 1 && calculateDistance(pts[0].lat, pts[0].lon, pts[pts.length - 1].lat, pts[pts.length - 1].lon) < 0.2;
 
-// Everything about a trail that needs no online data. t: planned hours at each point.
-export function planRoute(analysis, { pace, dayRules }) {
+// Everything about a trail that needs no online data. t: planned hours at each point. dayEnds: typed day ends, if any
+export function planRoute(analysis, { pace, dayRules, dayEnds }) {
   const timing = planTiming(analysis, pace);
-  const dayPlan = planDays(analysis, timing, dayRules);
+  const dayPlan = planDays(analysis, timing, dayRules, dayEnds);
   const daylight = planDaylight(dayPlan.legs, dayRules.stopBeforeSunset);
   return {
     analysis, timing, dayPlan, daylight,

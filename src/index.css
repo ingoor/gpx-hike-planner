@@ -179,3 +179,25 @@
   .report-section { break-inside: avoid; }
   .report, .report * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
+
+/* Map of the Route step: an arrow to set points precisely, four arrows on what can be dragged (pins and the route's line) */
+.planner-map .leaflet-grab, .planner-map .leaflet-interactive { cursor: default; }
+.planner-map .leaflet-dragging .leaflet-grab, .planner-map .leaflet-marker-draggable, .planner-map path.route-line { cursor: move; }
+
+/* Label of the circle a loop may start in: small, and out of the way of taps on the map */
+.leaflet-tooltip.start-area { padding: 1px 6px; font-size: 12px; pointer-events: none; }
+
+/* The walking hiker, shown while the planner works */
+.hiker-leg { transform-origin: 23px 28px; animation: hiker-leg 0.9s ease-in-out infinite alternate; }
+.hiker-far { animation-delay: -0.9s; }
+.hiker-arm { transform-origin: 25.5px 17px; animation: hiker-arm 0.9s ease-in-out infinite alternate; }
+.hiker-body { animation: hiker-bob 0.45s ease-in-out infinite alternate; }
+.hiker-ground { animation: hiker-ground 0.6s linear infinite; }
+@keyframes hiker-leg { from { transform: rotate(-24deg); } to { transform: rotate(24deg); } }
+@keyframes hiker-arm { from { transform: rotate(10deg); } to { transform: rotate(-12deg); } }
+@keyframes hiker-bob { from { transform: translateY(0); } to { transform: translateY(-1.2px); } }
+@keyframes hiker-ground { to { stroke-dashoffset: 10; } }
+
+/* A number field that looks like text, beside a slider */
+.no-spin { appearance: textfield; -moz-appearance: textfield; }
+.no-spin::-webkit-inner-spin-button, .no-spin::-webkit-outer-spin-button { appearance: none; margin: 0; }

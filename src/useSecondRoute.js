@@ -28,15 +28,21 @@ async function loadPoints({ points, offline, saved, online, israel, limitMs, max
   }
 }
 
-// second: { analysis (as in the file), reversed, water, resupply (points saved with its plan, or null) } or null
-export function useSecondRoute(second, { pace, dayRules, refreshKey, waterOffline, resupplyOffline, limitMs }) {
+// second: { analysis (as in the file), reversed, water, resupply (points saved with its plan, or null) } or null.
+// A plan with its own settings (planItems.js) also has rules, used instead of those of the open trail, dayEnds (typed
+// day ends) and netRef (its saved weather).
+export function useSecondRoute(second, shared) {
+  const { refreshKey, limitMs } = shared;
+  const { pace, dayRules, waterOffline, resupplyOffline } = second?.rules ?? shared;
   const file = second?.analysis ?? null;
   const reversed = Boolean(second?.reversed);
   const analysis = useMemo(() => (file && reversed ? reverseAnalysis(file) : file), [file, reversed]);
-  const plan = useMemo(() => (analysis ? planRoute(analysis, { pace, dayRules }) : null), [analysis, pace, dayRules]);
+  const dayEnds = reversed ? undefined : second?.dayEnds;
+  const plan = useMemo(() => (analysis ? planRoute(analysis, { pace, dayRules, dayEnds }) : null), [analysis, pace, dayRules, dayEnds]);
   const dayPlan = plan?.dayPlan;
 
-  const netRef = useRef({ weather: {} });
+  const sharedNet = useRef({ weather: {} });
+  const netRef = second?.netRef ?? sharedNet;
   const [dayWeather, setDayWeather] = useState(NO_WEATHER);
   useEffect(() => {
     const controller = new AbortController();
@@ -48,7 +54,7 @@ export function useSecondRoute(second, { pace, dayRules, refreshKey, waterOfflin
         .catch((e) => { if (e.name !== 'AbortError') setDayWeather({ status: 'error', days: [] }); });
     }, 800);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [dayPlan, refreshKey]);
+  }, [dayPlan, refreshKey, netRef]);
 
   const [waterPoints, setWaterPoints] = useState(IDLE);
   const [resupply, setResupply] = useState(IDLE);

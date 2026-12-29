@@ -10,8 +10,11 @@ import { PLACE_MAX_M, RESUPPLY_MAX_M } from './resupply.js';
 import { downloadText } from './gpxExport.js';
 import { safeFileName } from './planShare.js';
 import { BTN_PRIMARY, BTN_SECONDARY } from './ui.jsx';
-import { COLOR, FitBoth, LETTER, RouteBadge, SIDES, segmentLines } from './compareParts.jsx';
+import { COLOR, FitBoth, LETTER, RouteBadge, segmentLines, sidesOf } from './compareParts.jsx';
 
+// The two routes that are combined are a and b in this file. With three routes to choose from they can be others:
+// show[side] is the letter and colour they have on the rest of the page.
+const SIDES = ['a', 'b'];
 const SHARED_COLOR = '#334155';
 const SKIP_KM = 0.05; // a branch shorter than this only leaves out what the other route adds
 
@@ -45,7 +48,7 @@ const numberIcon = (n, color) => L.divIcon({
   html: `<div style="width:22px;height:22px;border-radius:9999px;background:#fff;color:#0f172a;border:3px solid ${color};box-shadow:0 1px 3px rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center;font:700 11px system-ui,sans-serif">${n}</div>`,
 });
 
-function MixMap({ routes, branches, picks, onPick, tiles }) {
+function MixMap({ routes, show, branches, picks, onPick, tiles }) {
   const [ptsA, ptsB] = [routes.a.analysis.points, routes.b.analysis.points];
   const shapes = useMemo(() => {
     const shared = [];
@@ -76,21 +79,21 @@ function MixMap({ routes, branches, picks, onPick, tiles }) {
           return (
             <React.Fragment key={`${i}${side}${on}`}>
               {on && <Polyline positions={x[side].lines} pathOptions={{ color: '#fff', weight: 10, opacity: 0.8 }} interactive={false} />}
-              <Polyline positions={x[side].lines} pathOptions={{ color: COLOR[side], weight: on ? 6 : 3, opacity: on ? 1 : 0.6, dashArray: on ? null : '4 7' }} interactive={false} />
+              <Polyline positions={x[side].lines} pathOptions={{ color: COLOR[show[side]], weight: on ? 6 : 3, opacity: on ? 1 : 0.6, dashArray: on ? null : '4 7' }} interactive={false} />
               {/* A wide invisible line, so that a branch is easy to tap */}
               <Polyline positions={x[side].lines} pathOptions={{ color: '#000', weight: 22, opacity: 0 }} eventHandlers={{ click: () => onPick(i, side) }}>
-                <MapTooltip sticky>{`Part ${i + 1}, route ${LETTER[side]}${on ? ' (chosen)' : ': click to choose'}`}</MapTooltip>
+                <MapTooltip sticky>{`Part ${i + 1}, route ${LETTER[show[side]]}${on ? ' (chosen)' : ': click to choose'}`}</MapTooltip>
               </Polyline>
             </React.Fragment>
           );
         }))}
-        {shapes.branches.map((x, i) => <Marker key={`${i}${picks[i]}`} position={x[picks[i]].mid} icon={numberIcon(i + 1, COLOR[picks[i]])} interactive={false} />)}
+        {shapes.branches.map((x, i) => <Marker key={`${i}${picks[i]}`} position={x[picks[i]].mid} icon={numberIcon(i + 1, COLOR[show[picks[i]]])} interactive={false} />)}
       </MapContainer>
     </div>
   );
 }
 
-function Branch({ n, branch, figures, verdict, pick, onPick }) {
+function Branch({ n, show, branch, figures, verdict, pick, onPick }) {
   const winner = verdict.winner;
   return (
     <fieldset className="rounded-xl border border-slate-200 p-3">
@@ -101,10 +104,10 @@ function Branch({ n, branch, figures, verdict, pick, onPick }) {
           const on = pick === side;
           return (
             <label key={side} className={`flex items-start gap-2 rounded-lg border p-2 cursor-pointer text-sm ${on ? 'border-emerald-500 bg-emerald-50' : 'border-slate-200 hover:bg-slate-50'}`}>
-              <input type="radio" name={`branch-${n}`} className="mt-1 accent-emerald-600" checked={on} onChange={() => onPick(side)} aria-label={`Part ${n}, route ${LETTER[side]}`} />
+              <input type="radio" name={`branch-${n}`} className="mt-1 accent-emerald-600" checked={on} onChange={() => onPick(side)} aria-label={`Part ${n}, route ${LETTER[show[side]]}`} />
               <span className="min-w-0 flex-1">
                 <span className="flex items-center gap-1.5 font-medium text-slate-900">
-                  <RouteBadge side={side} />{f.km < SKIP_KM ? 'Leave this part out' : `${f.km.toFixed(1)} km · ${hm(f.minutes)}`}
+                  <RouteBadge side={show[side]} />{f.km < SKIP_KM ? 'Leave this part out' : `${f.km.toFixed(1)} km · ${hm(f.minutes)}`}
                   {winner === side && <span className="ml-auto text-xs font-medium text-emerald-700">Suggested</span>}
                 </span>
                 {f.km >= SKIP_KM && (
@@ -118,13 +121,14 @@ function Branch({ n, branch, figures, verdict, pick, onPick }) {
           );
         })}
       </div>
-      <p className="mt-2 text-xs text-slate-600">{winner ? `Why ${LETTER[winner]}: ${verdict[winner].join('. ')}.` : 'No clear difference between the two.'}</p>
+      <p className="mt-2 text-xs text-slate-600">{winner ? `Why ${LETTER[show[winner]]}: ${verdict[winner].join('. ')}.` : 'No clear difference between the two.'}</p>
     </fieldset>
   );
 }
 
-// rules: { pace, dayRules, waterMaxM }; keys: what matters to the person (Answer card); onOpen(file): open as main trail
-export default function BestOfBoth({ routes, sums, names, tiles, keys, rules, onReverse, onOpen }) {
+// rules: { pace, dayRules } the new route is planned with; waterMaxM: how far a water point may be off the trail;
+// keys: what matters to the person (Answer card); onReverse: turns b, or null; onOpen(file): open as main trail
+function Mix({ routes, show, sums, names, tiles, keys, rules, waterMaxM, ownSettings, onReverse, onOpen }) {
   const { a, b } = routes;
   const [ptsA, ptsB] = [a.analysis.points, b.analysis.points];
   const { meets, branches, opposite } = useMemo(() => {
@@ -160,15 +164,17 @@ export default function BestOfBoth({ routes, sums, names, tiles, keys, rules, on
       plan,
       sum: routeSummary({
         ...plan, recorded: null, heat: [], water: null, dayWater: [], dayWeather: { status: 'idle', days: [] }, countries: { status: 'idle', list: [] },
-        waterPoints: near('waterPoints', () => rules.waterMaxM),
+        waterPoints: near('waterPoints', () => waterMaxM),
         resupply: near('resupply', (p) => (p.group === 'Village / town' ? PLACE_MAX_M : RESUPPLY_MAX_M)),
       }),
     };
-  }, [ptsA, ptsB, branches, picked, rules, a, b]);
+  }, [ptsA, ptsB, branches, picked, rules, waterMaxM, a, b]);
 
   const switchHint = opposite && (
     <p className="mb-3 rounded-xl bg-sky-50 border border-sky-200 text-sky-900 text-sm px-3 py-2">
-      The two routes mostly run in opposite directions. <button type="button" className="underline font-medium" onClick={onReverse}>Switch the direction of B</button> to combine them better.
+      The two routes mostly run in opposite directions. {onReverse
+        ? <><button type="button" className="underline font-medium" onClick={onReverse}>Switch the direction of {LETTER[show.b]}</button> to combine them better.</>
+        : 'Turn one of them round first to combine them better.'}
     </p>
   );
   if (!meets) return <>{switchHint}<p className="text-sm text-slate-600">These two routes never come within 40 m of each other{opposite ? ' in the same direction' : ''}, so they cannot be combined.</p></>;
@@ -196,17 +202,17 @@ export default function BestOfBoth({ routes, sums, names, tiles, keys, rules, on
       </p>
       <div className="my-3 flex flex-wrap gap-2" role="group" aria-label="Choose all parts at once">
         <button type="button" aria-pressed={preset('best')} className={pill(preset('best'))} onClick={() => pickAll('best')}>{keys.length > 0 ? 'Best for what matters to you' : 'Easiest parts'}</button>
-        {SIDES.map((side) => <button key={side} type="button" aria-pressed={preset(side)} className={pill(preset(side))} onClick={() => pickAll(side)}>All {LETTER[side]}</button>)}
+        {SIDES.map((side) => <button key={side} type="button" aria-pressed={preset(side)} className={pill(preset(side))} onClick={() => pickAll(side)}>All {LETTER[show[side]]}</button>)}
       </div>
-      <MixMap routes={routes} branches={branches} picks={picks} onPick={pick} tiles={tiles} />
+      <MixMap routes={routes} show={show} branches={branches} picks={picks} onPick={pick} tiles={tiles} />
       <div className="mt-4 space-y-4">
-        {branches.map((x, i) => <Branch key={i} n={i + 1} branch={x} figures={figures[i]} verdict={verdicts[i]} pick={picks[i]} onPick={(side) => pick(i, side)} />)}
+        {branches.map((x, i) => <Branch key={i} n={i + 1} show={show} branch={x} figures={figures[i]} verdict={verdicts[i]} pick={picks[i]} onPick={(side) => pick(i, side)} />)}
       </div>
 
       <h4 className="mt-5 font-semibold text-slate-900">Your new route</h4>
       <table className="mt-1 w-full text-sm table-fixed">
         <colgroup><col className="w-[34%]" /><col /><col /><col /></colgroup>
-        <thead><tr className="text-left"><th aria-label="Result" /><th className="px-2 py-1 font-semibold text-emerald-800">New route</th>{SIDES.map((side) => <th key={side} className="px-2 py-1"><RouteBadge side={side} /></th>)}</tr></thead>
+        <thead><tr className="text-left"><th aria-label="Result" /><th className="px-2 py-1 font-semibold text-emerald-800">New route</th>{SIDES.map((side) => <th key={side} className="px-2 py-1"><RouteBadge side={show[side]} /></th>)}</tr></thead>
         <tbody>
           {rows.map(([label, get]) => (
             <tr key={label} className="border-t border-slate-200 align-top">
@@ -222,10 +228,38 @@ export default function BestOfBoth({ routes, sums, names, tiles, keys, rules, on
         <button type="button" className={BTN_PRIMARY} disabled={Boolean(onlyOne)} onClick={() => onOpen(new File([gpx()], fileName, { type: 'application/gpx+xml' }))}>Plan the new route</button>
         <button type="button" className={BTN_SECONDARY + ' disabled:opacity-40'} disabled={Boolean(onlyOne)} onClick={() => downloadText(gpx(), fileName)}>Export GPX</button>
       </div>
-      {onlyOne && <p className="mt-2 text-sm text-slate-600">All parts now follow {LETTER[onlyOne]}. Choose at least one part of {onlyOne === 'a' ? 'B' : 'A'} to make a new route.</p>}
+      {onlyOne && <p className="mt-2 text-sm text-slate-600">All parts now follow {LETTER[show[onlyOne]]}. Choose at least one part of {LETTER[show[onlyOne === 'a' ? 'b' : 'a']]} to make a new route.</p>}
       <p className="mt-3 text-xs text-slate-500">
-        A change from one route to the other happens where they are closest, at most 40 m apart. Check on the map that you can walk across there. Where both routes run together, the new route follows A.
+        A change from one route to the other happens where they are closest, at most 40 m apart. Check on the map that you can walk across there. Where both routes run together, the new route follows {LETTER[show.a]}.{ownSettings && ` It is planned with the date, pack and speed of ${LETTER[show.a]}.`}
       </p>
     </div>
+  );
+}
+
+// routes, sums, names: { a, b, c? }; rulesOf(side): { pace, dayRules }; canReverse(side), onReverse(side);
+// onOpen(file, side): opens the new route as the main trail; side: whose settings it was planned with
+export default function BestOfBoth({ routes, sums, names, rulesOf, canReverse, onReverse, onOpen, ...rest }) {
+  const sides = sidesOf(routes);
+  const pairs = sides.flatMap((x, i) => sides.slice(i + 1).map((y) => x + y));
+  const [chosen, setChosen] = useState('ab');
+  const pair = pairs.includes(chosen) ? chosen : pairs[0];
+  const [x, y] = pair;
+  const two = (from) => ({ a: from[x], b: from[y] });
+  return (
+    <>
+      {pairs.length > 1 && (
+        <div className="mb-3 flex flex-wrap items-center gap-2" role="group" aria-label="Which two routes to combine">
+          <span className="text-sm text-slate-600">Combine</span>
+          {pairs.map((p) => (
+            <button key={p} type="button" aria-pressed={p === pair} onClick={() => setChosen(p)}
+              className={`px-3 py-1.5 rounded-full text-sm border ${p === pair ? 'bg-emerald-600 border-emerald-600 text-white' : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'}`}>
+              {LETTER[p[0]]} and {LETTER[p[1]]}
+            </button>
+          ))}
+        </div>
+      )}
+      <Mix key={pair} {...rest} show={{ a: x, b: y }} routes={two(routes)} sums={two(sums)} names={two(names)} rules={rulesOf(x)}
+        onReverse={canReverse(y) ? () => onReverse(y) : null} onOpen={(file) => onOpen(file, x)} />
+    </>
   );
 }

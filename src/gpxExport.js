@@ -19,7 +19,7 @@ function wpt(p, name, desc, sym, type) {
 export function buildPlanGpx({ name, points, days, sections, water, fmt }) {
   const out = [];
   out.push('<?xml version="1.0" encoding="UTF-8"?>');
-  out.push('<gpx version="1.1" creator="GPX Hike Planner" xmlns="http://www.topografix.com/GPX/1/1">');
+  out.push('<gpx version="1.1" creator="Hike Planner" xmlns="http://www.topografix.com/GPX/1/1">');
   out.push(`  <metadata><name>${esc(name)}</name><time>${new Date().toISOString()}</time></metadata>`);
 
   const legs = days.length > 0 ? days : [{ day: 1, fromIndex: 0, toIndex: points.length - 1, fromKm: 0, toKm: points[points.length - 1].distance }];
@@ -69,6 +69,22 @@ export function buildPlanGpx({ name, points, days, sections, water, fmt }) {
   out.push('  </trk>');
   out.push('</gpx>');
   return out.join('\n');
+}
+
+// A planned route (#107) as a plain GPX track. points: [{ lat, lon, elevation }]
+export function buildRouteGpx(name, points) {
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<gpx version="1.1" creator="Hike Planner" xmlns="http://www.topografix.com/GPX/1/1">',
+    `  <metadata><name>${esc(name)}</name><copyright author="OpenStreetMap contributors"><license>https://www.openstreetmap.org/copyright</license></copyright><time>${new Date().toISOString()}</time></metadata>`,
+    `  <trk><name>${esc(name)}</name>`,
+    '    <trkseg>',
+    // A gap in the trail stays a gap
+    ...points.map((p, i) => `${i > 0 && p.segment !== points[i - 1].segment ? '    </trkseg>\n    <trkseg>\n' : ''}      <trkpt ${coord(p)}>${ele(p)}</trkpt>`),
+    '    </trkseg>',
+    '  </trk>',
+    '</gpx>',
+  ].join('\n');
 }
 
 export function downloadText(text, fileName, type = 'application/gpx+xml') {

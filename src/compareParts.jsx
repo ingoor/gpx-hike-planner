@@ -3,9 +3,9 @@ import React, { useEffect } from 'react';
 import { useMap } from 'react-leaflet';
 
 // Route colours: told apart with every kind of colour blindness, on light and dark backgrounds
-export const COLOR = { a: '#2563eb', b: '#ea580c' };
-export const LETTER = { a: 'A', b: 'B' };
-export const SIDES = ['a', 'b'];
+export const COLOR = { a: '#2563eb', b: '#ea580c', c: '#0f9d77' };
+export const LETTER = { a: 'A', b: 'B', c: 'C' };
+export const sidesOf = (routes) => ['a', 'b', 'c'].filter((side) => routes[side]);
 
 export function RouteBadge({ side, className = '' }) {
   return (
