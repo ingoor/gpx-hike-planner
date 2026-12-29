@@ -2,7 +2,7 @@
 // length or the time available. Pure calculation, so it can be tested without a browser.
 
 import {
-  DIFFICULTIES, besideItself, edgeCosts, editRoute, fromTrack, isWanted, measure, metres, pieceLength, realLoops, reversePieces, route, routeLine, routeNotes, sharedLength, snap, toTrack, trailheads, trimSpurs, vertexPlace,
+  DIFFICULTIES, besideItself, edgeCosts, editRoute, fromTrack, isWanted, loopParts, measure, metres, pieceLength, realLoops, reversePieces, roundTrips, route, routeLine, routeNotes, sharedLength, snap, toTrack, trailheads, trimSpurs, vertexPlace, wayToLoops,
 } from './router.js';
 import { profile, samplePlaces } from './elevation.js';
 
@@ -12,9 +12,11 @@ const LOOP_ENOUGH = 120; // good loops found: stop searching
 const LOOP_FEW = 15;
 const BEARINGS = 18;
 const LOOP_FULL = 0.8; // a loop shorter than this share of the wanted length or time is only a stopgap
-const STEM_M = 50; // up to here the way from the start to the loop does not count as walked twice
-const STEM_MAX = 0.1; // the way from the start to the loop may be at most this share of the route's length
+const TWICE_M = 50; // a loop walks no more than this twice
+const TWICE_FACTOR = 30; // how much dearer a way is when the loop has it already
+const STEM_MAX = 0.15; // the way from the start to the loop may be at most this share of the route's length
 const CORNERS_MIN = 30;
+const TRIPS_MAX = 600;
 const LOOP_SHAPES = [1.05, 0.7, 1.5]; // angle (rad) between the loop's two far corners, seen from the start
 
 // limit: { km } or { hours } (or {}). Share of the limit a route uses (1 = all of it), 0 without a limit
@@ -60,7 +62,7 @@ export class PlanError extends Error {
 // Returns [{ place, lat, lon, part, parkingM }]
 function startsFor(g, req, ctx, minLen) {
   if (req.startWithin > 0) {
-    const list = trailheads(g, req.start, req.startWithin * 1000, ctx.parking ?? [], minLen);
+    const list = trailheads(g, req.start, req.startWithin * 1000, ctx.parking ?? [], minLen, req.type === 'loop');
     if (list.length) return list;
   }
   const at = snap(g, [req.start], minLen);
@@ -128,38 +130,37 @@ export async function findLoops(g, req, ctx) {
     const best = all.reduce((b, r) => (!b || r.score < b.score ? r : b), null);
     if (best) await loopsFrom(g, req, ctx, best.from, target, time / 2, LOOP_ENOUGH, all);
   }
-  if (!all.length) throw new PlanError(g.militaryShare > 0.3 ? 'noLoopMilitary' : 'noLoop');
-  // A loop the start is not on begins and ends with the same way. Such loops only when there is no other,
-  // or no other that keeps the road limit
+  if (!all.length) throw new PlanError(g.militaryShare > 0.3 ? 'noLoopMilitary' : ctx.deadEnd ? 'deadEnd' : 'noLoop');
   const fits = (r) => overRoad(r, req) === 0;
   const full = (r) => used(r, req.limit) > LOOP_FULL;
-  const proper = all.filter((r) => r.repeat <= STEM_M);
-  const goal = (list) => list.some((r) => full(r) && fits(r));
-  let from = proper;
-  if (!proper.length || (!goal(proper) && goal(all))) {
-    const least = Math.min(...(goal(all) ? all.filter((r) => full(r) && fits(r)) : all).map((r) => r.repeat));
-    from = all.filter((r) => r.repeat <= least + STEM_M);
-  }
-  from.sort((a, b) => a.score - b.score);
+  all.sort((a, b) => a.score - b.score);
   // Close to the wanted length first. One shorter loop only if it alone keeps the road limit, more only if there is nothing else
-  let routes = distinct(g, from, [
+  let routes = distinct(g, all, [
     { share: 0.6, only: (r) => full(r) && fits(r) }, { share: 0.75, only: (r) => full(r) && fits(r) },
     { share: 0.6, only: (r, out) => fits(r) && !out.length },
     { share: 0.6, only: full }, { share: 0.75, only: full },
   ]);
-  if (!routes.some(full)) routes = distinct(g, from.sort((a, b) => used(b, req.limit) - used(a, req.limit)), [{ share: 0.6 }]);
+  if (!routes.some(full)) routes = distinct(g, all.sort((a, b) => used(b, req.limit) - used(a, req.limit)), [{ share: 0.6 }]);
   return { routes, places: [starts[0].place] };
 }
 
 // Loops from one start, added to `all`. Corners are tried in every direction, and moved nearer or farther
 // until the loop's length or time fits. Ends after `ms`, or with `enough` good loops.
 async function loopsFrom(g, req, ctx, from, target, ms, enough, all) {
-  const { place: start, lat: lat0, lon: lon0 } = from;
+  const { lat: lat0, lon: lon0 } = from;
+  const roadCosts = roadFactors(req).map((road) => edgeCosts(g, options(req, road, road * 2)));
+  // From a dead end, the way to the nearest loops is walked both ways. All corners must lie on those loops
+  const entry = wayToLoops(g, from.place, target / 2, roadCosts[0]);
+  if (!entry) return;
+  const { place: start, stem, core } = entry;
+  const stemLen = stem.reduce((m, x) => m + pieceLength(g, x), 0);
+  if (stemLen > STEM_MAX * target) { ctx.deadEnd = true; return; }
+  const cores = loopParts(g).core;
   // Corners: junctions on trails that can be reached from the start, of the wanted kinds if there are enough
   let corners = [];
   const wanted = [];
   for (let v = 0; v < g.nV; v++) {
-    if (g.part[v] !== from.part) continue;
+    if (cores[v] !== core) continue;
     let trail = false; let chosen = false;
     for (let k = g.first[v]; k < g.first[v + 1]; k++) {
       const e = g.adj[k] >> 1;
@@ -188,12 +189,41 @@ async function loopsFrom(g, req, ctx, from, target, ms, enough, all) {
     return best;
   };
 
-  const roadCosts = roadFactors(req).map((road) => edgeCosts(g, options(req, road, road * 2)));
-  const until = Date.now() + ms;
   const avoid = new Uint8Array(g.nE);
   let reach = 0.25; // distance to the corners as a share of the loop's length; learned on the way
   let good = 0;
   const known = new Set();
+  // Adds the real loops in a walk that fit the limits. Returns how much of the limit the longest one uses
+  const consider = (walk) => {
+    const pieces = trimSpurs(walk);
+    let longest = 0;
+    for (const loop of pieces.length ? realLoops(g, pieces) : []) {
+      if (loop.stem.reduce((m, x) => m + pieceLength(g, x), 0) > TWICE_M) continue;
+      const r = finish(g, [...stem, ...loop.pieces, ...reversePieces(stem)], ctx);
+      const share = r ? used(r, req.limit) : 0;
+      longest = Math.max(longest, share);
+      const key = r && `${Math.round(r.length)} ${Math.round(r.road)}`;
+      if (share > 1 || share <= 0.4 || r.repeat > STEM_MAX * r.length + TWICE_M || known.has(key)) continue;
+      known.add(key);
+      const beside = Math.max(0, besideItself(r.line) - 2 * r.repeat);
+      if (beside > Math.max(200, 0.05 * r.length)) continue;
+      const over = overRoad(r, req) + (req.roads === null ? 0 : r.big);
+      r.score = (1 - share) * 1.2 + ((r.repeat + beside) / r.length) * 2 + over / 150;
+      r.from = from;
+      all.push(r);
+      if (share > 0.85 && over === 0) good++;
+    }
+    return longest;
+  };
+  // A walk that left the start, halfway along a way, by one end of it comes home by the other end
+  const inside = start.p > g.eA[start.e] && start.p < g.eB[start.e];
+  const otherEnd = (first) => {
+    if (!inside || first?.e !== start.e) return null;
+    const p = first.to > start.p ? g.eA[start.e] : g.eB[start.e];
+    return { place: { e: start.e, p, m: 0 }, piece: { e: start.e, from: p, to: start.p } };
+  };
+  const begin = Date.now();
+  const until = begin + ms * 0.6;
   search:
   for (const [shape, turn] of [...LOOP_SHAPES.map((x) => [x, 0]), ...LOOP_SHAPES.map((x) => [x, 0.5])]) {
     if (turn && good >= LOOP_FEW) break; // a second round, with bearings in between, only when little was found
@@ -209,36 +239,36 @@ async function loopsFrom(g, req, ctx, from, target, ms, enough, all) {
           let pieces = [];
           let here = start;
           avoid.fill(0);
-          for (const to of [vertexPlace(g, a), vertexPlace(g, b), start]) {
-            const leg = to && route(g, here, to, costs, avoid);
+          for (const goal of [a, b, -1]) {
+            const home = goal < 0 ? otherEnd(pieces[0]) : null;
+            const to = goal >= 0 ? vertexPlace(g, goal) : home ? home.place : start;
+            const leg = to && route(g, here, to, costs, avoid, TWICE_FACTOR);
             if (!leg) { pieces = null; break; }
             leg.forEach((x) => { avoid[x.e] = 1; });
             pieces.push(...leg);
+            if (home) pieces.push(home.piece);
             here = to;
           }
           if (!pieces) break;
-          pieces = trimSpurs(pieces);
-          let u = 0; // of the longest loop in this walk
-          for (const loop of pieces.length ? realLoops(g, pieces) : []) {
-            const r = finish(g, loop.pieces, ctx);
-            const share = r ? used(r, req.limit) : 0;
-            u = Math.max(u, share);
-            const key = r && `${Math.round(r.length)} ${Math.round(r.road)}`;
-            if (share > 1 || share <= 0.4 || r.repeat > STEM_MAX * r.length || known.has(key)) continue;
-            known.add(key);
-            const beside = Math.max(0, besideItself(r.line) - 2 * r.repeat);
-            if (beside > Math.max(200, 0.05 * r.length)) continue;
-            const over = overRoad(r, req) + (req.roads === null ? 0 : r.big);
-            r.score = (1 - share) * 1.2 + ((r.repeat + beside) / r.length) * 2 + over / 150;
-            r.from = from;
-            all.push(r);
-            if (share > 0.85 && over === 0 && r.repeat <= STEM_M) good++;
-          }
+          const u = consider(pieces);
           if (u > 0.85 && u <= 1) { reach += (d - reach) * 0.3; break; }
           d = Math.min(0.5, d * (u ? Math.max(0.5, Math.min(1.7, 0.94 / u)) : 1.7));
         }
         ctx.onProgress({ stage: 'search', found: all.length });
       }
+    }
+  }
+  if (good >= LOOP_FEW) return;
+  // Few loops: the paths around here have many dead ends. Look for round trips through one corner after another,
+  // spread over the area
+  const step = corners.length % 7 ? 7 : 11;
+  for (const costs of roadCosts) {
+    const trip = roundTrips(g, start, costs);
+    for (let i = 0; i < Math.min(corners.length, TRIPS_MAX); i++) {
+      if (Date.now() > begin + ms || good >= enough) return;
+      if (i % 10 === 0) { await ctx.tick(); ctx.onProgress({ stage: 'search', found: all.length }); }
+      const pieces = trip(corners[(i * step) % corners.length]);
+      if (pieces?.length) consider(pieces);
     }
   }
 }

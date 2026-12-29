@@ -31,6 +31,7 @@ const ERRORS = {
   noPaths: 'No paths found near the start. Choose a start nearer to a trail or road.',
   noRoute: 'No walkable route found between these two points. A private area, a locked gate or a road without a crossing may be in the way.',
   noLoop: 'No loop found with these limits. Try a longer loop, more road, another start, or "Best start within 3 km of the pin".',
+  deadEnd: 'The start is on a dead end, far from any loop. Choose another start, or "Best start within 3 km of the pin".',
   noLoopMilitary: 'No loop found. Much of this area is a mapped military area, and those are never used. Choose another start, or a shorter loop.',
   noEdit: 'No path leads through that point. The route was not changed.',
   military: 'A chosen point is inside a mapped military area, and those are never used. Choose a point outside it.',

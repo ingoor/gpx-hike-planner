@@ -324,12 +324,14 @@ function openBetween(g, e, from, to) {
 }
 
 // Good starts within `radius` metres of a point (#109): where a trail meets a road, best near a car park and on a
-// marked trail, and spread out. parking: [[lat, lon]]. Only on parts of the network with at least minLen metres of ways.
-export function trailheads(g, [lat, lon], radius, parking, minLen, n = 8) {
+// marked trail, and spread out. parking: [[lat, lon]]. Only on parts of the network with at least minLen metres of ways;
+// onLoops: counting only ways that belong to loops.
+export function trailheads(g, [lat, lon], radius, parking, minLen, onLoops, n = 8) {
   const list = [];
+  const loops = onLoops ? loopParts(g) : null;
   for (let v = 0; v < g.nV; v++) {
     const i = g.vNode[v];
-    if (g.closed[i] || g.partLen[g.part[v]] < minLen || metres(g.lat[i], g.lon[i], lat, lon) > radius) continue;
+    if (g.closed[i] || (loops ? loops.length[loops.core[v]] : g.partLen[g.part[v]]) < minLen || metres(g.lat[i], g.lon[i], lat, lon) > radius) continue;
     let trail = false; let road = false; let marked = false;
     for (let k = g.first[v]; k < g.first[v + 1]; k++) {
       const e = g.adj[k] >> 1;
@@ -352,20 +354,8 @@ export function trailheads(g, [lat, lon], radius, parking, minLen, n = 8) {
 
 // ---------- Search ----------
 
-// Cheapest way from place s to place t (A*). used: edges to avoid if possible (1 = costs usedFactor times more).
-// Returns pieces [{ e, from, to }] in walking order, or null.
-export function route(g, s, t, { cost, min }, used = null, usedFactor = 5) {
-  const { dist, prev, seen, done, first, adj, v1, v2, eShut, lat, lon, vNode, cosLat } = g;
-  const round = ++g.round;
-  const END = g.nV;
-  const [tLat, tLon] = pointAt(g, t.e, t.p);
-  const scale = M_PER_DEG * min * 0.98;
-  const h = (v) => (v === END ? 0 : Math.hypot((lon[vNode[v]] - tLon) * cosLat, lat[vNode[v]] - tLat) * scale);
-  const part = (e, from, to) => {
-    const whole = g.eLen[e];
-    return (whole > 0 ? (Math.abs(along(g, e, from) - along(g, e, to)) / whole) * cost[e] : 0) * (used?.[e] ? usedFactor : 1);
-  };
-
+// Smallest key first
+function createHeap() {
   const heapK = []; const heapV = [];
   const push = (k, v) => {
     let i = heapK.length;
@@ -378,7 +368,7 @@ export function route(g, s, t, { cost, min }, used = null, usedFactor = 5) {
     heapK[i] = k; heapV[i] = v;
   };
   const pop = () => {
-    const v = heapV[0];
+    const v = heapV[0]; // undefined when empty
     const k = heapK.pop(); const x = heapV.pop();
     const n = heapK.length;
     if (n) {
@@ -394,10 +384,28 @@ export function route(g, s, t, { cost, min }, used = null, usedFactor = 5) {
     }
     return v;
   };
+  return { push, pop };
+}
+
+// Cheapest way from place s to place t (A*). used: edges to avoid if possible (1 = costs usedFactor times more).
+// Returns pieces [{ e, from, to }] in walking order, or null.
+export function route(g, s, t, { cost, min }, used = null, usedFactor = 5) {
+  const { dist, prev, seen, done, first, adj, v1, v2, eShut, lat, lon, vNode, cosLat } = g;
+  const round = ++g.round;
+  const END = g.nV;
+  const [tLat, tLon] = pointAt(g, t.e, t.p);
+  const scale = M_PER_DEG * min * 0.98;
+  const h = (v) => (v === END ? 0 : Math.hypot((lon[vNode[v]] - tLon) * cosLat, lat[vNode[v]] - tLat) * scale);
+  const part = (e, from, to) => {
+    const whole = g.eLen[e];
+    return (whole > 0 ? (Math.abs(along(g, e, from) - along(g, e, to)) / whole) * cost[e] : 0) * (used?.[e] ? usedFactor : 1);
+  };
+
+  const heap = createHeap();
   const reach = (v, d, from) => {
     if (seen[v] === round && dist[v] <= d) return;
     seen[v] = round; dist[v] = d; prev[v] = from;
-    push(d + h(v), v);
+    heap.push(d + h(v), v);
   };
   // prev: edge * 2 + direction, or one of these
   const DIRECT = -1; const START = -2; const VIA1 = -3; const VIA2 = -4;
@@ -410,8 +418,7 @@ export function route(g, s, t, { cost, min }, used = null, usedFactor = 5) {
   if (s.e === t.e && openBetween(g, s.e, s.p, t.p)) reach(END, part(s.e, s.p, t.p), DIRECT);
   const tOpen1 = openBetween(g, t.e, t.p, g.eA[t.e]);
   const tOpen2 = openBetween(g, t.e, t.p, g.eB[t.e]);
-  while (heapK.length) {
-    const u = pop();
+  for (let u = heap.pop(); u !== undefined; u = heap.pop()) {
     if (u === END) break;
     if (done[u] === round) continue;
     done[u] = round;
@@ -437,6 +444,156 @@ export function route(g, s, t, { cost, min }, used = null, usedFactor = 5) {
   }
   out.push({ e: s.e, from: s.p, to: v === v1[s.e] && !startEnd2 ? g.eA[s.e] : g.eB[s.e] });
   return out.reverse().filter((x) => x.from !== x.to);
+}
+
+// Parts of the network where every way belongs to some loop: what is left without the dead ends and the ways that are
+// the only link between two parts. Returns { core (part of each vertex), length (metres of ways in each part) }.
+export function loopParts(g) {
+  if (g.loopParts) return g.loopParts;
+  const { nV, nE, first, adj, v1, v2, eShut, eLen } = g;
+  const order = new Int32Array(nV).fill(-1);
+  const low = new Int32Array(nV);
+  const via = new Int32Array(nV).fill(-1);
+  const next = first.slice(0, nV);
+  const link = new Uint8Array(nE); // 1 = the only link between two parts
+  let count = 0;
+  for (let root = 0; root < nV; root++) {
+    if (order[root] >= 0) continue;
+    const path = [root];
+    order[root] = low[root] = count++;
+    while (path.length) {
+      const u = path[path.length - 1];
+      if (next[u] < first[u + 1]) {
+        const a = adj[next[u]++];
+        const e = a >> 1;
+        if (eShut[e] || e === via[u]) continue;
+        const v = a & 1 ? v1[e] : v2[e];
+        if (order[v] >= 0) low[u] = Math.min(low[u], order[v]);
+        else { order[v] = low[v] = count++; via[v] = e; path.push(v); }
+      } else {
+        path.pop();
+        if (!path.length) continue;
+        const parent = path[path.length - 1];
+        low[parent] = Math.min(low[parent], low[u]);
+        if (low[u] > order[parent]) link[via[u]] = 1;
+      }
+    }
+  }
+  const core = new Int32Array(nV).fill(-1);
+  const length = [];
+  for (let root = 0; root < nV; root++) {
+    if (core[root] >= 0) continue;
+    const id = length.length;
+    let sum = 0;
+    const stack = [root];
+    core[root] = id;
+    while (stack.length) {
+      const u = stack.pop();
+      for (let k = first[u]; k < first[u + 1]; k++) {
+        const e = adj[k] >> 1;
+        if (eShut[e] || link[e]) continue;
+        sum += eLen[e] / 2;
+        const v = adj[k] & 1 ? v1[e] : v2[e];
+        if (core[v] < 0) { core[v] = id; stack.push(v); }
+      }
+    }
+    length.push(sum);
+  }
+  g.loopParts = { core, length, link };
+  return g.loopParts;
+}
+
+// The way from place s to the nearest place on a loop part with at least minLen metres of ways:
+// { place, stem (pieces, empty when s is on a loop already), core } or null
+export function wayToLoops(g, s, minLen, costs) {
+  const { core, length, link } = loopParts(g);
+  if (!g.eShut[s.e] && !link[s.e] && length[core[g.v1[s.e]]] >= minLen) return { place: s, stem: [], core: core[g.v1[s.e]] };
+  const dist = new Map();
+  const done = new Set();
+  const heap = createHeap();
+  const add = (v, d) => { if (d < (dist.get(v) ?? Infinity)) { dist.set(v, d); heap.push(d, v); } };
+  if (openBetween(g, s.e, s.p, g.eA[s.e])) add(g.v1[s.e], pieceLength(g, { e: s.e, from: s.p, to: g.eA[s.e] }));
+  if (openBetween(g, s.e, s.p, g.eB[s.e])) add(g.v2[s.e], pieceLength(g, { e: s.e, from: s.p, to: g.eB[s.e] }));
+  for (let u = heap.pop(); u !== undefined; u = heap.pop()) {
+    if (done.has(u)) continue;
+    done.add(u);
+    if (length[core[u]] >= minLen) {
+      const place = vertexPlace(g, u);
+      const stem = route(g, s, place, costs);
+      return stem && { place, stem, core: core[u] };
+    }
+    for (let k = g.first[u]; k < g.first[u + 1]; k++) {
+      const e = g.adj[k] >> 1;
+      if (!g.eShut[e]) add(g.adj[k] & 1 ? g.v1[e] : g.v2[e], dist.get(u) + g.eLen[e]);
+    }
+  }
+  return null;
+}
+
+// Round trips from place s that use no way twice (Suurballe's algorithm). Returns a function: vertex -> pieces of the
+// cheapest round trip through it, or null when every way there leads back over itself.
+export function roundTrips(g, s, { cost }) {
+  const { nV, nE, first, adj, v1, v2, eShut } = g;
+  const N = nV; // the start, joined to both ends of its edge by the extra edges nE and nE + 1
+  const whole = g.eLen[s.e];
+  const half = [g.eA[s.e], g.eB[s.e]].map((end) => (openBetween(g, s.e, s.p, end) ? (whole > 0 ? Math.abs(along(g, s.e, s.p) - along(g, s.e, end)) / whole : 0) * cost[s.e] : Infinity));
+  const ends = [v1[s.e], v2[s.e]];
+  const arcs = (u, visit) => {
+    if (u === N) { ends.forEach((v, i) => { if (half[i] < Infinity) visit(nE + i, 0, v, half[i]); }); return; }
+    for (let k = first[u]; k < first[u + 1]; k++) {
+      const e = adj[k] >> 1;
+      if (!eShut[e] && e !== s.e) visit(e, adj[k] & 1, adj[k] & 1 ? v1[e] : v2[e], cost[e]);
+    }
+    ends.forEach((v, i) => { if (v === u && half[i] < Infinity) visit(nE + i, 1, N, half[i]); });
+  };
+  const search = (price, goal, dist, prev, from) => {
+    const heap = createHeap();
+    const done = new Uint8Array(nV + 1);
+    dist.fill(Infinity);
+    dist[N] = 0;
+    heap.push(0, N);
+    for (let u = heap.pop(); u !== undefined; u = heap.pop()) {
+      if (done[u]) continue;
+      done[u] = 1;
+      if (u === goal) return;
+      arcs(u, (e, back, v, c) => {
+        const d = dist[u] + price(e, back, u, v, c);
+        if (d < dist[v]) { dist[v] = d; prev[v] = e * 2 + back; from[v] = u; heap.push(d, v); }
+      });
+    }
+  };
+  const tree = { dist: new Float64Array(nV + 1), prev: new Int32Array(nV + 1), from: new Int32Array(nV + 1) };
+  search((e, back, u, v, c) => c, -1, tree.dist, tree.prev, tree.from);
+  const second = { dist: new Float64Array(nV + 1), prev: new Int32Array(nV + 1), from: new Int32Array(nV + 1) };
+  const piece = (a) => {
+    const e = a >> 1;
+    const back = a & 1;
+    const p = e >= nE ? { e: s.e, from: s.p, to: e === nE ? g.eA[s.e] : g.eB[s.e] } : { e, from: g.eA[e], to: g.eB[e] };
+    return back ? { e: p.e, from: p.to, to: p.from } : p;
+  };
+  return (goal) => {
+    if (goal === N || tree.dist[goal] === Infinity) return null;
+    const out = new Map(); // arc -> [from, to] of the two ways there
+    for (let v = goal; v !== N; v = tree.from[v]) out.set(tree.prev[v], [tree.from[v], v]);
+    search((e, back, u, v, c) => {
+      if (out.has(e * 2 + back)) return Infinity;
+      if (out.has(e * 2 + 1 - back)) return 0;
+      return Math.max(0, c + tree.dist[u] - tree.dist[v]);
+    }, goal, second.dist, second.prev, second.from);
+    if (second.dist[goal] === Infinity) return null;
+    for (let v = goal; v !== N; v = second.from[v]) {
+      const a = second.prev[v];
+      if (out.has(a ^ 1)) out.delete(a ^ 1); else out.set(a, [second.from[v], v]);
+    }
+    const next = new Map();
+    for (const [a, [u, v]] of out) { if (next.has(u)) next.get(u).push([a, v]); else next.set(u, [[a, v]]); }
+    const way = () => {
+      const list = [];
+      for (let u = N; u !== goal;) { const [a, v] = next.get(u).pop(); list.push(piece(a)); u = v; }
+      return list;
+    };
+    return [...way(), ...reversePieces(way())].filter((x) => x.from !== x.to);
+  };
 }
 
 // Joins pieces that go on along the same edge; cuts spurs walked in and straight back out
