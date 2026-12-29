@@ -146,6 +146,8 @@ const waterKind = (wp) => (wp.confidence && wp.drinkable !== false ? wp.confiden
 const waterQuality = (wp) => (wp.confidence ? `Water ${wp.confidence}: ${wp.note}`
   : wp.drinkable === true ? 'Drinking water' : wp.drinkable === false ? 'Not drinking water' : 'Drinkable: unknown');
 const SURE_WATER = (wp) => wp.drinkable !== false && wp.confidence !== 'possible'; // to rely on when a day has nothing else
+// Villages are shown from further away than shops; the search goes further than both
+const nearEnough = (r) => r.offTrailM <= (r.group === 'Village / town' ? PLACE_MAX_M : RESUPPLY_MAX_M);
 // Opening hours of a resupply point, with a note on Saturday in Israel (#97)
 const resupplyHours = (r) => [r.hours, r.saturday && `Saturday: ${r.saturday}`].filter(Boolean).join(' · ');
 // Hiking days alternate between these two colours on the profile and the map (#30)
@@ -1908,8 +1910,7 @@ export default function TrailAnalyzer() {
   const gradedWater = waterPoints.points.length === 0 || waterPoints.points.some((wp) => wp.confidence);
   const gradedResupply = resupply.points.some((r) => r.confidence);
   // Resupply points shown (#57): same shape as water points (type = kind), with their group colour
-  const resupplyShown = (points) => points.filter((r) => !rsHiddenGroups.includes(r.group) && !(r.confidence && rsHiddenConfidence.includes(r.confidence))
-    && r.offTrailM <= (r.group === 'Village / town' ? PLACE_MAX_M : RESUPPLY_MAX_M));
+  const resupplyShown = (points) => points.filter((r) => !rsHiddenGroups.includes(r.group) && !(r.confidence && rsHiddenConfidence.includes(r.confidence)) && nearEnough(r));
   const shownResupply = resupplyShown(resupply.points).map((r) => ({ ...r, id: `r:${r.id}`, type: r.kind, color: RESUPPLY_COLOR[r.group] }));
   // The lines of the legend for water and resupply points, each with its checkbox: the legend and the Water panel share them
   const switchIn = (filter, hidden, key) => ({ shown: !hidden.includes(key), show: (on) => changeFilter(filter, on ? hidden.filter((x) => x !== key) : [...new Set([...hidden, key])]) });
@@ -1965,7 +1966,7 @@ export default function TrailAnalyzer() {
     if (!fileAnalysis) return undefined;
     const controller = new AbortController();
     const timer = setTimeout(() => {
-      const show = (cache, extra = {}) => setResupply({ status: 'ok', points: waterPointsAlongTrail(cache.points, analysis.points, PLACE_MAX_M), cachedAt: cache.restored ? cache.fetchedAt : null, ...extra });
+      const show = (cache, extra = {}) => setResupply({ status: 'ok', points: waterPointsAlongTrail(cache.points, analysis.points, PLACE_MAX_M).filter(nearEnough), cachedAt: cache.restored ? cache.fetchedAt : null, ...extra });
       if (resupplyCache && (resupplyCache.gen ?? 0) >= refreshKey) { show(resupplyCache); return; }
       if (resupplyCache?.gen < 0) show(resupplyCache); else setResupply({ status: 'loading', points: [] });
       fetchResupply(fileAnalysis.points, controller.signal)
