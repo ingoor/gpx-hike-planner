@@ -142,6 +142,8 @@ const WATER_POINT_COLOR = { true: '#0284c7', false: '#9ca3af', null: '#38bdf8' }
 // Points of the fixed Israel dataset (#93) are coloured by confidence instead
 const CONFIDENCE_COLOR = { confirmed: '#0284c7', likely: '#38bdf8', possible: '#f59e0b' };
 const waterColor = (wp) => (wp.confidence && wp.drinkable !== false ? CONFIDENCE_COLOR[wp.confidence] : WATER_POINT_COLOR[wp.drinkable]);
+// The line of the legend a water point belongs to, by its colour: a confidence level, or 'true', 'null', 'false' (drinkable)
+const waterKind = (wp) => (wp.confidence && wp.drinkable !== false ? wp.confidence : String(wp.drinkable ?? null));
 const waterQuality = (wp) => (wp.confidence ? `Water ${wp.confidence}: ${wp.note}`
   : wp.drinkable === true ? 'Drinking water' : wp.drinkable === false ? 'Not drinking water' : 'Drinkable: unknown');
 const ISRAEL_ONLINE_LIMIT_MS = 20000; // in Israel the online water and resupply searches get this long before the fixed dataset is used
@@ -1082,6 +1084,8 @@ export default function TrailAnalyzer() {
   const [wpHiddenTypes, setWpHiddenTypes] = useState(() => loadFilters().wpHiddenTypes ?? []);
   // Confidence levels hidden, for the fixed Israel dataset (#93)
   const [wpHiddenConfidence, setWpHiddenConfidence] = useState(() => loadFilters().wpHiddenConfidence ?? []);
+  // The other lines of the legend hidden: 'true', 'null', 'false' (drinkable, unknown, not drinking water)
+  const [wpHiddenQuality, setWpHiddenQuality] = useState(() => loadFilters().wpHiddenQuality ?? []);
   const [wpMaxM, setWpMaxM] = useState(() => loadFilters().wpMaxM ?? WATER_POINT_FILTER_DEFAULT_M);
   // Map layers switched off in the map's layer menu (#85)
   // Layer names were renamed (Water points -> Water pts, Resupply -> Resupply pts); saved choices follow
@@ -1089,12 +1093,13 @@ export default function TrailAnalyzer() {
   const [hiddenOverlays, setHiddenOverlays] = useState(() => (loadFilters().hiddenOverlays ?? []).map((n) => OVERLAY_RENAMES[n] ?? n));
   // The filters belong to the person, not to the plan (#85): changing one saves it in this browser, and every
   // plan opens with them. Only a shared read-only plan shows the filters it was shared with.
-  const FILTER_SETTERS = { wpHiddenTypes: setWpHiddenTypes, wpHiddenConfidence: setWpHiddenConfidence, wpMaxM: setWpMaxM, rsHiddenGroups: setRsHiddenGroups, rsHiddenTypes: setRsHiddenTypes, rsHiddenConfidence: setRsHiddenConfidence, hideSprings: setHideSprings, baseLayer: setBaseLayer, hiddenOverlays: setHiddenOverlays };
+  const FILTER_SETTERS = { wpHiddenTypes: setWpHiddenTypes, wpHiddenConfidence: setWpHiddenConfidence, wpHiddenQuality: setWpHiddenQuality, wpMaxM: setWpMaxM, rsHiddenGroups: setRsHiddenGroups, rsHiddenTypes: setRsHiddenTypes, rsHiddenConfidence: setRsHiddenConfidence, hideSprings: setHideSprings, baseLayer: setBaseLayer, hiddenOverlays: setHiddenOverlays };
   const changeFilter = (key, value) => { FILTER_SETTERS[key](value); saveFilter(key, value); };
   const openFilters = (st, shared) => {
     const mine = shared ? {} : loadFilters();
     setWpHiddenTypes(mine.wpHiddenTypes ?? st.wpHiddenTypes ?? []);
     setWpHiddenConfidence(mine.wpHiddenConfidence ?? st.wpHiddenConfidence ?? []);
+    setWpHiddenQuality(mine.wpHiddenQuality ?? st.wpHiddenQuality ?? []);
     setWpMaxM(mine.wpMaxM ?? st.wpMaxM ?? WATER_POINT_FILTER_DEFAULT_M);
     setRsHiddenGroups(mine.rsHiddenGroups ?? st.rsHiddenGroups ?? []);
     setRsHiddenTypes(mine.rsHiddenTypes ?? st.rsHiddenTypes ?? []);
@@ -1486,7 +1491,7 @@ export default function TrailAnalyzer() {
   const planSettings = {
     trailName, startDateTime, planMode, maxDayHours, maxDayKm, movingSpeed, breakPerKm, breakPer100m,
     packWeight, packBreakRate, bodyWeightText, lphOverride, groupSize, hideSprings, morningStart,
-    stopBeforeSunset, overnightLitres, ascentMl, wpHiddenTypes, wpHiddenConfidence, wpMaxM, reversed, rsHiddenGroups, rsHiddenTypes, rsHiddenConfidence,
+    stopBeforeSunset, overnightLitres, ascentMl, wpHiddenTypes, wpHiddenConfidence, wpHiddenQuality, wpMaxM, reversed, rsHiddenGroups, rsHiddenTypes, rsHiddenConfidence,
     waterOffline, resupplyOffline, startKm, paramSet: activeSet, calibration,
     ...(packSlowdown && { packSlowdown }),
   };
@@ -1919,7 +1924,7 @@ export default function TrailAnalyzer() {
 
   // Springs follow the "Hide springs" setting (#29); the other types their tick boxes (#25)
   const isTypeShown = (type) => (type === SPRING ? !hideSprings : !wpHiddenTypes.includes(type));
-  const waterShown = (points) => points.filter((wp) => wp.offTrailM <= wpMaxM && isTypeShown(wp.type) && !wpHiddenConfidence.includes(wp.confidence));
+  const waterShown = (points) => points.filter((wp) => wp.offTrailM <= wpMaxM && isTypeShown(wp.type) && !wpHiddenConfidence.includes(waterKind(wp)) && !wpHiddenQuality.includes(waterKind(wp)));
   const shownWaterPoints = waterShown(waterPoints.points);
   const fixedWater = waterPoints.status === 'ok' && waterPoints.fixedDate; // the fixed Israel dataset is shown (#93)
   const countOfType = (label) => waterPoints.points.filter((wp) => wp.type === label).length;
@@ -1937,6 +1942,15 @@ export default function TrailAnalyzer() {
   const countOfKind = (label) => resupply.points.filter((r) => r.kind === label).length;
   // Only the types of the fixed dataset found near this trail are listed
   const resupplyTypeLabels = ISRAEL_RESUPPLY_TYPES.filter((t) => countOfKind(t) > 0);
+  // The lines of the legend for water and resupply points, each with its checkbox: the legend and the Water panel share them
+  const switchIn = (filter, hidden, key) => ({ shown: !hidden.includes(key), show: (on) => changeFilter(filter, on ? hidden.filter((x) => x !== key) : [...new Set([...hidden, key])]) });
+  const confidenceKind = ([key, label]) => ({ key, label, shape: 'h-3 w-3 rounded-full', color: CONFIDENCE_COLOR[key], ...switchIn('wpHiddenConfidence', wpHiddenConfidence, key) });
+  const drinkableKind = ([key, label, short]) => ({ key, label, short, shape: 'h-3 w-3 rounded-full', color: WATER_POINT_COLOR[key], ...switchIn('wpHiddenQuality', wpHiddenQuality, key) });
+  const waterKinds = fixedWater ? [...CONFIDENCE.map(confidenceKind), drinkableKind(['false', 'Not drinking water'])]
+    : [['true', 'Drinking water', 'Yes'], ['null', 'Drinkable: unknown', 'Unknown'], ['false', 'Not drinking water', 'No']].map(drinkableKind);
+  const resupplyKinds = fixedResupply
+    ? CONFIDENCE.map(([key, label]) => ({ key, label, shape: 'mx-0.5 h-2.5 w-2.5 rotate-45', color: RESUPPLY_CONFIDENCE_COLOR[key], ...switchIn('rsHiddenConfidence', rsHiddenConfidence, key) }))
+    : RESUPPLY_GROUPS.map(([key, color]) => ({ key, label: key, shape: 'mx-0.5 h-2.5 w-2.5 rotate-45', color, ...switchIn('rsHiddenGroups', rsHiddenGroups, key) }));
   const profWater = isHidden('water') ? [] : shownWaterPoints;
   const profResupply = isHidden('resupply') ? [] : shownResupply;
   const profSections = [...keySections.climbs, ...keySections.descents].filter((x) => !isHidden(x.kind));
@@ -3348,10 +3362,20 @@ export default function TrailAnalyzer() {
       )}
     </>
   );
+  // One line of the legend within water or resupply points. It is the same filter as in the Water panel.
+  const legendKind = ({ key, label, shape, color, shown, show }) => (
+    <label key={key} className={`flex select-none items-center gap-1.5 py-px pointer-coarse:py-1 ${readOnly ? '' : 'cursor-pointer'} ${shown ? '' : 'text-slate-500'}`}>
+      <input type="checkbox" className="h-3 w-3 accent-emerald-600 pointer-coarse:h-4.5 pointer-coarse:w-4.5" disabled={readOnly} checked={shown} onChange={(e) => show(e.target.checked)} />
+      <span className={`inline-block border border-white ${shape} ${shown ? '' : 'opacity-40'}`} style={{ background: color }} />
+      {label}
+    </label>
+  );
   // A line of the legend that switches something on or off, on the map and on the elevation profile
-  const legendSwitch = (key, label, swatch) => (
+  // parts: the lines below it; a dash in the box tells that some of them are off
+  const legendSwitch = (key, label, swatch, parts = []) => (
     <label className="flex cursor-pointer select-none items-center gap-1.5 py-0.5 pointer-coarse:py-1" title="Show on the map and the elevation profile">
-      <input type="checkbox" className="h-3.5 w-3.5 accent-emerald-600 pointer-coarse:h-4.5 pointer-coarse:w-4.5" checked={!isHidden(key)} onChange={(e) => showOnProfile(key, e.target.checked)} />
+      <input type="checkbox" className="h-3.5 w-3.5 accent-emerald-600 pointer-coarse:h-4.5 pointer-coarse:w-4.5" checked={!isHidden(key)} onChange={(e) => showOnProfile(key, e.target.checked)}
+        ref={(el) => { if (el) el.indeterminate = !isHidden(key) && parts.some((x) => !x.shown); }} />
       {swatch}{label}
     </label>
   );
@@ -3397,21 +3421,10 @@ export default function TrailAnalyzer() {
                     {legendSwitch('climb', 'C climb', <span className="inline-block w-3 h-3 rounded-full" style={{ background: SECTION_COLOR.climb }} />)}
                     {legendSwitch('descent', 'D descent', <span className="inline-block w-3 h-3 rounded-full" style={{ background: SECTION_COLOR.descent }} />)}
                   </div>
-                  <div className="mt-1 font-bold">{legendSwitch('water', 'Water pts')}</div>
-                  {!isHidden('water') && (fixedWater
-                    ? [...CONFIDENCE.map(([c, label]) => [c, label, CONFIDENCE_COLOR[c]]), ['no', 'Not drinking water', WATER_POINT_COLOR.false]]
-                    : [['true', 'Drinking water', WATER_POINT_COLOR.true], ['null', 'Drinkable: unknown', WATER_POINT_COLOR.null], ['false', 'Not drinking water', WATER_POINT_COLOR.false]]
-                  ).map(([k, label, color]) => (
-                    <div key={k} className="flex items-center gap-2">
-                      <span className="inline-block w-3 h-3 rounded-full border border-white" style={{ background: color }} />
-                      {label}
-                    </div>
-                  ))}
-                  <div className="mt-1 font-bold">{legendSwitch('resupply', 'Resupply pts')}</div>
-                  {!isHidden('resupply') && (fixedResupply ? CONFIDENCE.map(([k, label]) => [k, label, RESUPPLY_CONFIDENCE_COLOR[k]]) : RESUPPLY_GROUPS.map(([g, c]) => [g, g, c])).map(([k, label, c]) => (
-                    <div key={k} className="flex items-center gap-2">
-                      <span className="inline-block w-2.5 h-2.5 ml-0.5 mr-0.5 rotate-45 border border-white" style={{ background: c }} />
-                      {label}
+                  {[['water', 'Water pts', waterKinds], ['resupply', 'Resupply pts', resupplyKinds]].map(([key, label, kinds]) => (
+                    <div key={key} role="group" aria-label={label}>
+                      <div className="mt-1 font-bold">{legendSwitch(key, label, null, kinds)}</div>
+                      {!isHidden(key) && <div className="pl-5">{kinds.map(legendKind)}</div>}
                     </div>
                   ))}
                 </div>
@@ -3886,23 +3899,16 @@ export default function TrailAnalyzer() {
                       {label} ({countOfType(label)})
                     </label>
                   ))}
-                  {fixedWater && (
-                    <fieldset className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                      <legend className="float-left mr-3">Confidence:</legend>
-                      {CONFIDENCE.map(([key, label]) => (
-                        <label key={key} className="flex items-center gap-1">
-                          <input
-                            type="checkbox"
-                            disabled={readOnly}
-                            checked={!wpHiddenConfidence.includes(key)}
-                            onChange={(e) => changeFilter('wpHiddenConfidence', e.target.checked ? wpHiddenConfidence.filter((c) => c !== key) : [...wpHiddenConfidence, key])}
-                          />
-                          <span className="inline-block w-2.5 h-2.5 rounded-full" style={{ background: CONFIDENCE_COLOR[key] }} />
-                          {label} ({waterPoints.points.filter((wp) => wp.confidence === key).length})
-                        </label>
-                      ))}
-                    </fieldset>
-                  )}
+                  <fieldset className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                    <legend className="float-left mr-3">{fixedWater ? 'Confidence:' : 'Drinkable:'}</legend>
+                    {waterKinds.map(({ key, label, short = label, color, shown, show }) => (
+                      <label key={key} className="flex items-center gap-1">
+                        <input type="checkbox" disabled={readOnly} checked={shown} onChange={(e) => show(e.target.checked)} />
+                        <span className="inline-block w-2.5 h-2.5 rounded-full" style={{ background: color }} />
+                        {short} ({waterPoints.points.filter((wp) => waterKind(wp) === key).length})
+                      </label>
+                    ))}
+                  </fieldset>
                   <label className="flex items-center gap-1">
                     Max. off trail:
                     <select className="border rounded px-1" disabled={readOnly} value={wpMaxM} onChange={(e) => changeFilter('wpMaxM', Number(e.target.value))}>

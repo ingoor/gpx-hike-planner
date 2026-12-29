@@ -38,6 +38,6 @@ export const useSectionOpen = (id) => useSyncExternalStore(subscribe, () => isOp
 
 // ---------- Filters ----------
 const FILTERS_KEY = 'filters';
-// { wpHiddenTypes, wpHiddenConfidence, wpMaxM, rsHiddenGroups, hideSprings, baseLayer, hiddenOverlays }: only those ever changed
+// { wpHiddenTypes, wpHiddenConfidence, wpHiddenQuality, wpMaxM, rsHiddenGroups, hideSprings, baseLayer, hiddenOverlays }: only those ever changed
 export const loadFilters = () => read(FILTERS_KEY, {});
 export const saveFilter = (key, value) => write(FILTERS_KEY, { ...loadFilters(), [key]: value });
