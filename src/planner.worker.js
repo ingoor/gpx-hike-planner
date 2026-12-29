@@ -4,7 +4,7 @@
 // Messages out: { id, type: 'progress' | 'result' | 'error', ... }.
 
 import { addElements, buildGraph, createStore, fromTrack, inMilitaryArea } from './router.js';
-import { boxesOf, cellsAlong, cellsFor, loadCells, loadParking } from './routeData.js';
+import { boxesOf, cellsAlong, cellsFor, loadCells, loadParking, withinReach } from './routeData.js';
 import { heightAt, loadHeights, onlineHeights, profile, samplePlaces } from './elevation.js';
 import { editStretch, trackPoint } from './trackEdit.js';
 import { PlanError, changeRoute, changeTrack, describe, findDirect, findInOrder, findLoops } from './routeSearch.js';
@@ -43,9 +43,12 @@ async function addClimb(routes, req, signal, onProgress) {
   }
 }
 
+// The map for a change by hand: along the route, and around the points that move
+const cellsToChange = (points, around, margin) => withinReach(cellsAlong(points, around, have, margin), cellsAlong([...points, ...around], [], have), have);
+
 async function change(id, req, edit, signal) {
   const onProgress = (p) => postMessage({ id, type: 'progress', ...p });
-  const ctx = await prepare(cellsAlong(edit.points, [edit.to, edit.hold].filter(Boolean), have), req, signal, onProgress);
+  const ctx = await prepare(await cellsToChange(edit.points, [edit.to, edit.hold].filter(Boolean)), req, signal, onProgress);
   const r = changeRoute(graph, req, edit, ctx);
   if (!ctx.heightAt) await addClimb([r], req, signal, onProgress);
   return { route: describe(graph, r, req) };
@@ -57,7 +60,7 @@ async function changeLoaded(id, req, edit, signal) {
   const { lo, hi, hold } = editStretch(edit.points, edit.vias, edit);
   const near = edit.points.filter((p) => p.distance * 1000 > lo - 500 && p.distance * 1000 < hi + 500).map((p) => [p.lat, p.lon]);
   const at = trackPoint(edit.points, hold);
-  const ctx = await prepare(cellsAlong(near, [edit.to, [at.lat, at.lon]].filter(Boolean), have, 1000), req, signal, onProgress);
+  const ctx = await prepare(await cellsToChange(near, [edit.to, [at.lat, at.lon]].filter(Boolean), 1000), req, signal, onProgress);
   const heightsAt = async (places) => {
     if (ctx.heightAt) return places.map((p) => ctx.heightAt(p.lat, p.lon));
     return onlineHeights(places, signal).catch((e) => { if (signal.aborted) throw e; return null; });

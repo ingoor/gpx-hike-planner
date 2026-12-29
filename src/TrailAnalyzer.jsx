@@ -25,6 +25,8 @@ import { HINT, INPUT, LABEL, BTN_PRIMARY, BTN_SECONDARY, CARD, Section, Card, St
 import { listPlans, savePlan, deletePlan, planId, setPlanSaved, addPlans, protectStorage } from './savedPlans.js';
 import { isBackupFile, readBackup } from './planBackup.js';
 import PlanLists, { Bookmark } from './PlanLists.jsx';
+import OfflineButton from './OfflineButton.jsx';
+import { areaCells, useOfflinePlans } from './offlinePlans.js';
 import { fetchCountries } from './countries.js';
 import PlanHike, { chooseRoute } from './PlanHike.jsx';
 import { findHeights, hasHeights, putHeights } from './trailHeights.js';
@@ -294,7 +296,8 @@ const GROUP_MIN = 1;
 const GROUP_MAX = 30;
 const NO_DAY_ENDS = [];
 // Saved points, unless they are older than WATER_CACHE_DAYS (#59)
-const freshPoints = (cache) => (cache?.points && Date.now() - cache.fetchedAt < WATER_CACHE_DAYS * 86400000 ? cache : null);
+// Without a connection every age is good
+const freshPoints = (cache) => (cache?.points && (!navigator.onLine || Date.now() - cache.fetchedAt < WATER_CACHE_DAYS * 86400000) ? cache : null);
 // Body weight in kg from its typed text
 const bodyWeightOf = (text) => clampNumber(text === '' ? String(BODY_WEIGHT_DEFAULT_KG) : text, BODY_WEIGHT_MIN, BODY_WEIGHT_MAX);
 
@@ -1271,16 +1274,20 @@ export default function TrailAnalyzer() {
       setWaterOffline(Boolean(restore?.settings?.waterOffline));
       setResupplyOffline(Boolean(restore?.settings?.resupplyOffline));
       // Weather and other online data saved with the plan (#63), so it opens without internet
-      netCacheRef.current = restore?.net ? { ...restore.net } : { weather: {}, countries: {} };
+      // A route changed without a connection goes on with the data of the trail it was made from
+      const carry = Boolean(planned) && !navigator.onLine && current?.id === session.id;
+      if (!carry) netCacheRef.current = restore?.net ? { ...restore.net } : { weather: {}, countries: {} };
       setPlanRestored(Boolean(restore));
       setRefreshKey(0);
       if (!restore) { setStartKm(0); setLocating(null); }
       openFilters(restore?.settings ?? {}, locked);
       // A saved plan brings its water points, unless they are older than WATER_CACHE_DAYS (#59)
-      const cached = restore?.water;
-      setWaterCache(cached?.points && Date.now() - cached.fetchedAt < WATER_CACHE_DAYS * 86400000 ? { ...cached, restored: true } : null);
-      const rsCached = restore?.resupply;
-      setResupplyCache(rsCached?.points && Date.now() - rsCached.fetchedAt < WATER_CACHE_DAYS * 86400000 ? { ...rsCached, restored: true } : null);
+      if (!carry) {
+        const cached = freshPoints(restore?.water);
+        setWaterCache(cached && { ...cached, restored: true });
+        const rsCached = freshPoints(restore?.resupply);
+        setResupplyCache(rsCached && { ...rsCached, restored: true });
+      }
       setReverseDraft(null);
       setSecond(null);
       setSecondError('');
@@ -1419,7 +1426,22 @@ export default function TrailAnalyzer() {
     if (gone) {
       const keep = await Promise.all(rest.map(planPoints));
       await deleteTrailTiles(await planPoints(gone), keep).catch(() => 0);
+      // A plan made from this one, by changing its route on the trail, still needs the paths around it
+      if (offline.areas[id]) await offline.drop(id, keep.flatMap((pts) => areaCells(pts)));
     }
+  };
+  // "Make available offline"
+  const offlineLayer = TILE_LAYERS[baseLayer] ? baseLayer : 'OpenStreetMap';
+  const offline = useOfflinePlans({
+    readPoints: planPoints,
+    readItem: (plan) => planItem(plan, { defaults: { ...FACTORY_PARAMS, planMode: 'km' }, bodyWeightOf, fresh: freshPoints, roadKm: null }),
+    layer: { name: offlineLayer, ...TILE_LAYERS[offlineLayer] }, canKeepMap: swReady,
+    onPlans: async () => { setSavedPlans(await listPlans()); askToProtect(); },
+  });
+  const dropOffline = async (plan) => {
+    await offline.drop(plan.id);
+    const rest = savedPlans.filter((p) => p.id !== plan.id);
+    await deleteTrailTiles(await planPoints(plan), await Promise.all(rest.map(planPoints))).catch(() => 0);
   };
 
   // Moves a plan between Saved, which is never deleted automatically, and Recent
@@ -2017,7 +2039,7 @@ export default function TrailAnalyzer() {
         </button>
       )}
       <PlanLists plans={savedPlans} busy={loading} note={backupNote} setNote={setBackupNote}
-        onOpen={openSavedPlan} onKeep={keepPlan} onDelete={removeSavedPlan} onRestore={restoreBackup}
+        onOpen={openSavedPlan} onKeep={keepPlan} onDelete={removeSavedPlan} onRestore={restoreBackup} offline={offline} online={online} onDropOffline={dropOffline}
         ticked={ticked.map((p) => p.id)} onTick={toggleTick} onClearTicks={() => setTicks([])} />
     </section>
   );
@@ -3819,6 +3841,7 @@ export default function TrailAnalyzer() {
           {!online && <span className="text-xs rounded-full bg-amber-100 text-amber-900 px-3 py-1" title="Weather, water points and other online data are the ones saved with the plan">Offline: saved data</span>}
         </div>
       </div>
+      {shownPlan && <OfflineButton plan={shownPlan} offline={offline} online={online} onDrop={dropOffline} onUpdate={refreshData} className="mb-3" />}
       {onTrailPanel}
       <nav className="sticky top-[57px] z-[1400] -mx-3 sm:mx-0 px-3 sm:px-0 bg-slate-50/95 backdrop-blur border-b border-slate-200 mb-4" aria-label="Result tabs">
         <div className="flex gap-1 overflow-x-auto py-2" role="tablist">
