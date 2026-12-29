@@ -2,7 +2,7 @@
 // is, point by point; only the stretch around the dragged point is searched on the network and put in its place.
 
 import { createWalked, metres, route, routeLine, snap } from './router.js';
-import { samplePlaces, smoothHeights } from './elevation.js';
+import { hikeHours, samplePlaces, smoothHeights } from './elevation.js';
 import { analyzePointGroups } from './trail.js';
 
 const REACH_M = 400; // at least this much of the trail on each side of the dragged point is searched again
@@ -18,6 +18,30 @@ export function trackRoute(analysis, vias = []) {
   return {
     loaded: true, points, slopes, km: stats.totalDistance, up: known ? stats.totalAscent : null, down: known ? stats.totalDescent : null,
     vias,
+  };
+}
+
+// The same route walked the other way round, with everything the planner screen knows of it. pace: for its time;
+// limits: { hours, up } it was looked for with
+export function turnRoute(r, pace, limits = {}) {
+  const { points } = r;
+  const total = points[points.length - 1].distance;
+  const last = points[points.length - 1].segment;
+  const back = points.map((p) => ({ ...p, time: null, distance: total - p.distance, ...(last !== undefined && { segment: last - p.segment }) })).reverse();
+  const slopes = r.slopes && r.slopes.map((v) => (v === null ? null : -v)).reverse();
+  const [up, down] = [r.down, r.up];
+  const m = total * 1000;
+  const turned = {
+    ...r, points: back, up, down, turned: !r.turned,
+    ...(slopes && { slopes }),
+    vias: r.vias.map((v) => ({ ...v, m: m - v.m, lo: m - v.hi, hi: m - v.lo })).reverse(),
+  };
+  if (r.loaded) return turned;
+  const hours = hikeHours(back, r.km, up ?? 0, pace);
+  return {
+    ...turned, hours, track: r.track.map(([id, from, to]) => [id, to, from]).reverse(),
+    notes: r.notes.map((n) => ({ ...n, km: Math.max(0, total - n.km) })).reverse(),
+    overUpM: limits.up && up !== null ? Math.max(0, up - limits.up) : 0, overTime: Boolean(limits.hours && hours > limits.hours * 1.0001),
   };
 }
 
