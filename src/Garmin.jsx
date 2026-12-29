@@ -74,7 +74,9 @@ export function SendToGarmin({ trailName, points, days, onGpx, onClose }) {
               </li>
             ))}
           </ul>
-          <p className={HINT + ' mt-2'}>If your watch does not show it after the next sync, open the course in Garmin Connect and choose “Send to Device”.</p>
+          {state.sent.every((c) => c.watch)
+            ? <p className="mt-2 text-sm text-slate-700">{state.sent[0].watch} gets {state.sent.length > 1 ? 'them' : 'it'} at its next sync.</p>
+            : <p className="mt-2 text-sm text-amber-800">Garmin could not send {state.sent.length > 1 ? 'every course' : 'it'} to your watch. Open the course in Garmin Connect and choose “Send to Device”.</p>}
           <div className="mt-4 flex justify-end"><button type="button" className={BTN_PRIMARY} onClick={onClose}>Close</button></div>
         </div>
       ) : (
@@ -91,7 +93,7 @@ export function SendToGarmin({ trailName, points, days, onGpx, onClose }) {
               </div>
             )}
           </fieldset>
-          <p className={HINT + ' mt-2'}>It becomes a private hiking course in your Garmin account. Water points and climbs are not included.</p>
+          <p className={HINT + ' mt-2'}>It becomes a private hiking course in your Garmin account, and your main watch gets it at its next sync. Water points and climbs are not included.</p>
           {step === 'sending' && <p role="status" className="mt-3 text-sm text-slate-700">{of > 1 ? `Sending course ${at + 1} of ${of}…` : 'Sending…'} Please keep the app open.</p>}
           {failed && (
             <p role="alert" className="mt-3 text-sm text-red-700">
