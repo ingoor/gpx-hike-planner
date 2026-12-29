@@ -138,7 +138,7 @@ export async function findLoops(g, req, ctx) {
   let routes = distinct(g, all, [
     { share: 0.6, only: (r) => full(r) && fits(r) }, { share: 0.75, only: (r) => full(r) && fits(r) },
     { share: 0.6, only: (r, out) => fits(r) && !out.length },
-    { share: 0.6, only: full }, { share: 0.75, only: full },
+    { share: 0.6, only: full }, { share: 0.75, only: full }, { share: 0.85, only: full },
   ]);
   if (!routes.some(full)) routes = distinct(g, all.sort((a, b) => used(b, req.limit) - used(a, req.limit)), [{ share: 0.6 }]);
   return { routes, places: [starts[0].place] };
@@ -206,9 +206,9 @@ async function loopsFrom(g, req, ctx, from, target, ms, enough, all) {
       if (share > 1 || share <= 0.4 || r.repeat > STEM_MAX * r.length + TWICE_M || known.has(key)) continue;
       known.add(key);
       const beside = Math.max(0, besideItself(r.line) - 2 * r.repeat);
-      if (beside > Math.max(200, 0.05 * r.length)) continue;
+      if (beside > Math.max(100, 0.02 * r.length)) continue;
       const over = overRoad(r, req) + (req.roads === null ? 0 : r.big);
-      r.score = (1 - share) * 1.2 + ((r.repeat + beside) / r.length) * 2 + over / 150;
+      r.score = (1 - share) * 1.2 + ((r.repeat + 2 * beside) / r.length) * 2 + over / 150;
       r.from = from;
       all.push(r);
       if (share > 0.85 && over === 0) good++;

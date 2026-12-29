@@ -792,7 +792,7 @@ export function measure(g, pieces) {
 }
 
 // Metres of a line that run right beside another part of it, such as out on a road and back on the pavement next to it
-const BESIDE_M = 25;
+const BESIDE_M = 40;
 const BESIDE_APART_M = 300; // parts nearer than this along the route are bends, not a way back
 export function besideItself(line) {
   const STEP = 20;
