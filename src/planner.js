@@ -18,13 +18,13 @@ function start() {
     if (!waiting || data.id !== waiting.id) return;
     if (data.type === 'progress') { waiting.onProgress(data); return; }
     if (data.type === 'result') { const w = waiting; waiting = null; w.resolve(data); return; }
-    stopWaiting({ code: data.code, n: data.n, detail: data.detail });
+    stopWaiting({ code: data.code, n: data.n, detail: data.detail, done: data.done, parts: data.parts });
   };
   // The worker itself broke down, most likely out of memory: the next search starts with a new one
   worker.onerror = (e) => { worker.terminate(); worker = null; stopWaiting({ code: 'crash', detail: e.message }); };
 }
 
-// Resolves with { routes, moved }, or with { route } for a change by hand (edit); rejects with { code, detail }. One search at a time: a new one ends the old one.
+// Resolves with { routes, moved }, or with { route } for a change by hand (edit); rejects with { code, detail, done, parts }. One search at a time: a new one ends the old one.
 // seen: tracks of routes that are not wanted again.
 export function planRoutes(req, onProgress, { edit = null, seen = [] } = {}) {
   if (!worker) start();
