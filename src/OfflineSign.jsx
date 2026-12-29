@@ -30,7 +30,7 @@ export function OfflineSign() {
       {open && (
         <div className="fixed inset-x-3 top-14 z-[1600] rounded-xl sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-1 sm:w-80 border border-slate-200 bg-white p-3 text-sm text-slate-700 shadow-lg">
           <p className="font-semibold text-slate-900">{connection === 'offline' ? 'You are offline' : 'Connected, but without working internet'}</p>
-          <p className="mt-1"><strong>Works:</strong> your plans and their results, map areas saved before, your position, changing settings, GPX and PDF export.</p>
+          <p className="mt-1"><strong>Works:</strong> your plans and their results, map areas saved before, your position, changing settings, changing the route of plans made available offline, GPX and PDF export.</p>
           <p className="mt-1"><strong>Needs the internet:</strong> finding places and routes, new weather, water and resupply searches, new map areas.</p>
           <p className="mt-1 text-slate-500">All of it comes back by itself when you are connected again.</p>
         </div>

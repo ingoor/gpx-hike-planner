@@ -135,6 +135,18 @@ test('a plan that vanished is fetched again, not deleted elsewhere', async () =>
   assert.deepEqual([a.values(), b.values()], [[1], [1]]);
 });
 
+test('a new version leaves the online data of this device', async () => {
+  const [, a, b] = await pair();
+  a.edit('x', 1); await a.sync(); await b.sync();
+  const id = b.id('x');
+  b.saved.set(id, { ...b.saved.get(id), water: { fetchedAt: 5, points: [1] }, net: { savedAt: 1, weather: { b: 1 }, countries: {} } });
+  a.edit('x', 2);
+  a.saved.set(id, { ...a.saved.get(id), water: null, net: { savedAt: 2, weather: { a: 1 }, countries: {} } });
+  await a.sync(); await b.sync();
+  const { settings, water, net } = b.saved.get(id);
+  assert.deepEqual([settings.value, water.fetchedAt, net.weather], [2, 5, { a: 1, b: 1 }]);
+});
+
 test('an open plan is not replaced', async () => {
   const [, a, b] = await pair();
   a.edit('x', 1); await a.sync(); await b.sync();

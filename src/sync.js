@@ -33,6 +33,21 @@ export function otherVersion(plan, at) {
   return { ...plan, id: `${fileName}|${file.size}`, fileName, trailName, settings: { ...plan.settings, trailName }, file };
 }
 
+// The new version of a plan with the online data this device has for the same trail, such as weather loaded with "Make
+// available offline": the other device may have less of it
+function keepData(plan, mine) {
+  if (!mine) return plan;
+  const newer = (a, b) => ((b?.fetchedAt ?? 0) > (a?.fetchedAt ?? 0) ? b : a ?? null);
+  const [old, last] = [plan.net, mine.net].sort((a, b) => (a?.savedAt ?? 0) - (b?.savedAt ?? 0));
+  return {
+    ...plan,
+    water: newer(plan.water, mine.water),
+    resupply: newer(plan.resupply, mine.resupply),
+    net: old && last ? { ...last, weather: { ...old.weather, ...last.weather }, countries: { ...old.countries, ...last.countries } } : last ?? old ?? null,
+    heights: plan.heights ?? mine.heights ?? null,
+  };
+}
+
 // Brings this device and the storage together. held: ids of plans that are open and so may not be replaced now.
 // Returns null when it is not paired, else { removed (plans deleted here), waiting (ids of open plans with a
 // newer version online), tooLarge (names of plans), full (the online storage took no more) }
@@ -129,7 +144,7 @@ export async function syncOnce({ store, connect, held = async () => new Set() })
       const own = await planHash(local.plan);
       if (own !== hash && own !== item.hash) copies.push({ ...otherVersion(local.plan, local.plan.savedAt), saved: false });
     }
-    if (!await apply({ put: plan, copies })) return false;
+    if (!await apply({ put: keepData(plan, local?.plan), copies })) return false;
     if (mark) await store.unmark(mark);
     Object.assign(item, { mine: hash, at: payload.at, seen: plan.savedAt });
     return done(hash);

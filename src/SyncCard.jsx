@@ -96,8 +96,11 @@ export default function SyncCard({ savedCount, pairText, onPairDone }) {
     if (!pairText || !sync.ready) return;
     check(pairText);
     onPairDone();
-    ref.current?.scrollIntoView({ block: 'center' });
   }, [pairText, sync.ready]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The app was opened by scanning a code: the question is below the lists, which can still be loading
+  const joining = Boolean(open?.join);
+  useEffect(() => { if (joining) ref.current?.scrollIntoView({ block: 'center' }); }, [joining, savedCount]);
 
   // Does a pairing action. Its error is kept here, because a failed one changes nothing
   const act = async (fn, next = null) => {

@@ -5,6 +5,7 @@ import { netFetch } from './connection.js';
 import { computeSegmentSlopes } from './trail.js';
 import { movingProfile, packBreakHours } from './pack.js';
 import { estimateTiming } from './timing.js';
+import { readHeight } from './offlineArea.js';
 
 const ZOOM = 12; // about 32 m per pixel in Israel
 const SIZE = 256;
@@ -18,11 +19,17 @@ const yOf = (lat) => {
   return ((1 - Math.asinh(Math.tan(r)) / Math.PI) / 2) * 2 ** ZOOM;
 };
 
-async function loadTile(key, signal) {
+// The picture of a height tile from the server, as bytes
+export async function fetchHeightTile(key, signal) {
   const res = await netFetch(`https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${ZOOM}/${key}.png`, { signal });
   if (!res.ok) throw new Error(`Height tile ${key}: status ${res.status}`);
+  return res.arrayBuffer();
+}
+
+async function loadTile(key, signal) {
+  const bytes = await readHeight(key) ?? await fetchHeightTile(key, signal);
   // Heights are stored in the colours, so the picture must be read without any colour correction
-  const picture = await createImageBitmap(await res.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+  const picture = await createImageBitmap(new Blob([bytes], { type: 'image/png' }), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
   const ctx = new OffscreenCanvas(SIZE, SIZE).getContext('2d', { willReadFrequently: true });
   ctx.drawImage(picture, 0, 0);
   const px = ctx.getImageData(0, 0, SIZE, SIZE).data;
@@ -31,15 +38,21 @@ async function loadTile(key, signal) {
   return out;
 }
 
-// Loads the height tiles for boxes [[south, west, north, east]]. False when any of them is missing.
-export async function loadHeights(boxes, signal) {
-  if (typeof OffscreenCanvas === 'undefined') return false;
+// Keys of the height tiles that cover boxes [[south, west, north, east]]
+export function heightTilesFor(boxes) {
   const keys = new Set();
   for (const [s, w, n, e] of boxes) {
     for (let x = Math.floor(xOf(w)); x <= Math.floor(xOf(e)); x++) {
       for (let y = Math.floor(yOf(n)); y <= Math.floor(yOf(s)); y++) keys.add(`${x}/${y}`);
     }
   }
+  return [...keys];
+}
+
+// Loads the height tiles for these boxes. False when any of them is missing.
+export async function loadHeights(boxes, signal) {
+  if (typeof OffscreenCanvas === 'undefined') return false;
+  const keys = new Set(heightTilesFor(boxes));
   for (const k of tiles.keys()) if (tiles.size > TILES_KEPT && !keys.has(k)) tiles.delete(k);
   const missing = [...keys].filter((k) => !tiles.get(k));
   let ok = true;
