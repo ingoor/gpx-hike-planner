@@ -2,6 +2,7 @@
 // Data: Open-Meteo (no API key). Forecast up to 15 days ahead, measured data for past days,
 // and beyond the forecast the same dates averaged over the last 5 years ("typical weather").
 
+import { netFetch } from './connection.js';
 import { hourKeys, weatherSource } from './water.js';
 
 const FORECAST_URL = 'https://api.open-meteo.com/v1/forecast';
@@ -125,7 +126,7 @@ async function fetchHourlyVars(base, lat, lon, startDate, endDate, signal) {
   const vars = base === ARCHIVE_URL ? HOURLY.filter((v) => v !== 'precipitation_probability') : HOURLY;
   const url = `${base}?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&hourly=${vars.join(',')}`
     + `&wind_speed_unit=kmh&start_date=${startDate}&end_date=${endDate}&timezone=auto`;
-  const res = await fetch(url, { signal });
+  const res = await netFetch(url, { signal });
   if (!res.ok) throw new Error(`Weather service error ${res.status}`);
   const json = await res.json();
   const h = json.hourly ?? {};

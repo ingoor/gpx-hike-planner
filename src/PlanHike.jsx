@@ -13,6 +13,8 @@ import { sunTimes } from './daylight.js';
 import { buildRouteGpx } from './gpxExport.js';
 import { safeFileName } from './planShare.js';
 import { FULL_CELLS, cellsFor, partsOf, spreadOf } from './routeData.js';
+import { checkConnection, offlineText } from './connection.js';
+import { OfflineMap } from './OfflineSign.jsx';
 import { hikeHours } from './elevation.js';
 import { isLoopTrail } from './routePlan.js';
 import { landmarkKey, landmarkNear } from './landmark.js';
@@ -51,10 +53,14 @@ const ERRORS = {
   noEdit: 'No path leads through that point. The route was not changed.',
   military: 'A chosen point is inside a mapped military area, and those are never used. Choose a point outside it.',
   load: ({ done, parts }) => `The free map servers are busy and did not answer, also after several tries. ${done > 0 ? `${done} of ${parts} map parts are loaded and kept: try again in a few minutes to go on from there.` : 'Try again in a few minutes.'}`,
+  offline: ({ done, parts }) => `${offlineText()} This needs map data from the internet.${done > 0 ? ` ${done} of ${parts} map parts are loaded and kept.` : ''}`,
+  blip: 'The internet connection was lost for a moment. Try again.',
   waypoint: ({ n }) => `Waypoint ${n} cannot be reached from the start. A private area, a locked gate or a military area may be in the way. Move or remove it.`,
   crash: 'The search stopped, probably because this device ran out of memory. Try a shorter route, or use a computer.',
 };
 
+// A search that ended without a connection: still so, or was it only for a moment?
+const looked = async (e) => (e.code === 'offline' && await checkConnection() ? { ...e, code: 'blip' } : e);
 const errorText = (e) => { const text = ERRORS[e.code] ?? ERRORS.load; return typeof text === 'function' ? text(e) : text; };
 
 // What was planned last stays while the app is open, so the Route step leads back to the same routes: the new hike,
@@ -427,7 +433,7 @@ export default function PlanHike({ session, current, currentName, recorded, heig
     e.preventDefault();
     if (!query.trim()) return;
     setPlaces('busy');
-    try { setPlaces(await findPlaces(query.trim())); } catch { setPlaces('error'); }
+    try { setPlaces(await findPlaces(query.trim())); } catch { setPlaces(await checkConnection() ? 'error' : null); }
   };
   const [farPlace, setFarPlace] = useState(null); // a place found far from the start: { name, at, km, point (what it would be) }
   const pickPlace = (p) => {
@@ -550,15 +556,17 @@ export default function PlanHike({ session, current, currentName, recorded, heig
       // The map with the routes right below or beside it
       if (!maximized) setTimeout(() => mapRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
     } catch (e) {
-      if (e.code !== 'cancelled') setError(e);
-      else return;
+      if (e.code === 'cancelled') return;
+      setError(await looked(e));
     }
     setProgress(null);
   };
   // Changes the chosen route by hand: { at, to } a point dragged off the line, { index, to } a point set before
   const [editing, setEditing] = useState(null); // null, or { to (where the point goes), progress }
   const [edits, setEdits] = useState(0); // counts every try, so a point whose move failed goes back to its place
-  const [editError, setEditError] = useState('');
+  const [editFailure, setEditFailure] = useState(null);
+  // Gone when the connection is back
+  const editError = editFailure && !(editFailure.code === 'offline' && online) ? `${errorText(editFailure)}${['offline', 'blip'].includes(editFailure.code) ? ' The route was not changed.' : ''}` : '';
   const putRoute = (r, i = chosen) => { setResult((old) => ({ ...old, routes: old.routes.map((x, k) => (k === i ? r : x)) })); setChosen(i); };
   const turn = (i) => {
     const old = result.routes[i];
@@ -570,7 +578,7 @@ export default function PlanHike({ session, current, currentName, recorded, heig
     const place = to && [to.lat, to.lng];
     const { track, vias, points: along } = old;
     setEditing({ to: place, progress: null });
-    setEditError('');
+    setEditFailure(null);
     try {
       const hold = pointAlong(along, index === null ? at : vias[index].m);
       const { route: changed } = await planRoutes(result.req ?? req, (p) => setEditing({ to: place, progress: p }), {
@@ -579,7 +587,7 @@ export default function PlanHike({ session, current, currentName, recorded, heig
       remember({ i: chosen, route: old });
       putRoute({ ...changed, from: old.from, turned: old.turned });
     } catch (e) {
-      if (e.code !== 'cancelled') { setEditError(errorText(e)); setPanel('routes'); }
+      if (e.code !== 'cancelled') { setEditFailure(await looked(e)); setPanel('routes'); }
     }
     setEdits((n) => n + 1);
     setEditing(null);
@@ -590,7 +598,7 @@ export default function PlanHike({ session, current, currentName, recorded, heig
   const putEverything = (x) => {
     setForm({ ...x.form, view: form.view });
     setPanel(x.result ? 'routes' : 'find');
-    setResult(x.result); setChosen(x.chosen); setTicks(x.ticks); setNames(x.names); setPlaceName(x.place); setError(null); setEditError('');
+    setResult(x.result); setChosen(x.chosen); setTicks(x.ticks); setNames(x.names); setPlaceName(x.place); setError(null); setEditFailure(null);
     setPicking(nextPoint(x.form, Boolean(x.result?.loaded)));
   };
   const step = (from, to) => {
@@ -598,7 +606,7 @@ export default function PlanHike({ session, current, currentName, recorded, heig
     if (!entry || editing || progress) return;
     const now = entry.all ? { all: everything } : entry.route ? { i: entry.i, route: result.routes[entry.i] } : { points };
     setHistory({ [from]: history[from].slice(0, -1), [to]: [...history[to], now] });
-    setEditError('');
+    setEditFailure(null);
     setEdits((n) => n + 1);
     if (entry.all) { putEverything(entry.all); return; }
     if (entry.route) { putRoute(entry.route, entry.i); return; }
@@ -777,7 +785,7 @@ export default function PlanHike({ session, current, currentName, recorded, heig
         {odd?.what === 'start' && <button type="button" className={small} onClick={() => { setPlaceName(''); changePoints({ start: null }); }}>Set a new start</button>}
         {odd?.what === 'waypoint' && <button type="button" className={BTN_PRIMARY + ' !py-1.5 !px-3'} onClick={() => changePoints({ waypoints: without(odd.n) })}>Remove waypoint {odd.n}</button>}
         {odd && <button type="button" className={small} onClick={() => showPoint(odd)}>Show {nameOfPoint(odd)}</button>}
-        {(!tooLong || apart.parts <= MANY_PARTS) && Number.isFinite(apart.parts) && <button type="button" className={small} onClick={() => { setAgreed(apart.key); run(); }}>Search anyway</button>}
+        {(!tooLong || apart.parts <= MANY_PARTS) && Number.isFinite(apart.parts) && <button type="button" className={small} disabled={!online} onClick={() => { setAgreed(apart.key); run(); }}>Search anyway</button>}
       </div>
     </div>
   );
@@ -791,7 +799,7 @@ export default function PlanHike({ session, current, currentName, recorded, heig
       </div>
     </div>
   );
-  const errorBox = error && (
+  const errorBox = error && !(error.code === 'offline' && online) && (
     <p className="text-sm text-red-700">
       {errorText(error)}
       {error.code === 'load' && error.detail && <span className="block text-xs text-slate-500 mt-1 break-words">{error.detail}</span>}
@@ -814,12 +822,14 @@ export default function PlanHike({ session, current, currentName, recorded, heig
               ))}
               {!progress && (!result || outdated) && <button type="button" className={BTN_PRIMARY + ' !py-1.5 !px-3'} disabled={!ready} onClick={() => run()}>{result ? 'Search again' : 'Find routes'}</button>}
               {!progress && errorBox}
+              {!online && <span className="text-amber-800">{offlineText()} Finding routes needs the internet.</span>}
             </div>
           )}
           <form onSubmit={search} className={`flex gap-2 mb-2 ${maximized ? 'hidden' : ''}`}>
             <input type="search" className={INPUT} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Find a place" aria-label="Find a place" />
             <button type="submit" className={BTN_SECONDARY + ' !py-2 shrink-0'} disabled={!online || places === 'busy'}>Search</button>
           </form>
+          {!online && <p className={`mb-2 text-sm text-amber-800 ${maximized ? 'hidden' : ''}`}>{offlineText()} Finding places and routes needs the internet.{route && ' Changing a route only works where its map is loaded already.'}</p>}
           {places === 'busy' && <p className={HINT + ' mb-2'}>Searching…</p>}
           {places === 'error' && <p className="text-sm text-red-700 mb-2">The place search did not answer. Try again, or tap the map.</p>}
           {Array.isArray(places) && (places.length === 0 ? <p className="text-sm text-slate-600 mb-2">No place with this name found.</p> : (
@@ -844,6 +854,7 @@ export default function PlanHike({ session, current, currentName, recorded, heig
           <div className={`planner-map rounded-2xl overflow-hidden border border-slate-200 relative z-0 ${maximized ? 'flex-1 min-h-0' : route ? 'h-[45vh] lg:h-[calc(100vh-21rem)]' : 'h-[45vh] lg:h-[70vh]'}`}>
             <MapContainer center={firstView.center} zoom={firstView.zoom} className="h-full w-full" scrollWheelZoom>
               <LayersControl position="topright"><BaseLayers shown={baseLayer} /></LayersControl>
+              <OfflineMap />
               {/* After a change to another type of route, a tap on an old line sets a point like anywhere else on the map */}
               {!sameType && lines.map((positions, i) => (
                 <Polyline key={`o${i}`} positions={positions} pathOptions={{ color: ROUTE_COLORS[i], weight: 4, opacity: 0.4 }} interactive={false} />
@@ -898,7 +909,7 @@ export default function PlanHike({ session, current, currentName, recorded, heig
               <div className="absolute inset-x-14 top-3 z-[1001] flex justify-center pointer-events-none">
                 <div className="pointer-events-auto flex items-center gap-3 rounded-2xl border-2 border-red-600 bg-white shadow-lg px-4 py-3 text-sm text-red-700" role="alert">
                   {editError}
-                  <button type="button" className="shrink-0 underline text-slate-700" onClick={() => setEditError('')}>Close</button>
+                  <button type="button" className="shrink-0 underline text-slate-700" onClick={() => setEditFailure(null)}>Close</button>
                 </div>
               </div>
             )}
@@ -1014,7 +1025,7 @@ export default function PlanHike({ session, current, currentName, recorded, heig
             </div>
 
             {large && !progress && <p className="text-sm text-amber-800">This is a large area. Loading its map can take several minutes, and may be too much for a phone. The smallest streets are left out.</p>}
-            {!online && <p className="text-sm text-amber-800">Planning a route needs the internet.</p>}
+            {!online && <p className="text-sm text-amber-800">{offlineText()} Finding routes needs the internet.</p>}
             {start && !planable && type === 'loop' && <p className={`text-sm ${result?.loaded ? 'text-slate-600' : 'text-amber-800'}`}>{result?.loaded ? 'To find other loops from this start, add' : 'Add'} at least one waypoint on the map, or enter a length or time.</p>}
           </div>
           {/* Always in view, however long the settings are */}

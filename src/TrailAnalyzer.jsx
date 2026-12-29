@@ -26,6 +26,9 @@ import { listPlans, savePlan, deletePlan, planId, setPlanSaved, addPlans, protec
 import { isBackupFile, readBackup } from './planBackup.js';
 import PlanLists, { Bookmark } from './PlanLists.jsx';
 import { fetchCountries } from './countries.js';
+import { isOnline, offlineText } from './connection.js';
+import { useConnection, useRetryKey } from './useConnection.js';
+import { OfflineMap, OfflineSign } from './OfflineSign.jsx';
 import PlanHike, { chooseRoute } from './PlanHike.jsx';
 import { findHeights, hasHeights, putHeights } from './trailHeights.js';
 import { trackRoute } from './trackEdit.js';
@@ -794,12 +797,18 @@ function WeatherCard({ d, selected, onSelect }) {
   );
 }
 
+// Loaded by itself once the connection is back
+function WeatherMissing({ what }) {
+  const connection = useConnection();
+  return <p className="text-sm text-slate-600">{connection === 'online' ? `${what} could not be loaded: the weather service did not answer. Try again later.` : `${offlineText(connection)} ${what} appears here when you are connected again.`}</p>;
+}
+
 // The selected day in detail: hiking window, warnings, and every hour of the day (#31)
 function WeatherDetail({ d }) {
   // Only the hiking hours by default; the whole day on request, remembered in this browser
   const [wholeDay, setWholeDay] = useState(() => Boolean(loadFilters().wxWholeDay));
   const changeWholeDay = (v) => { setWholeDay(v); saveFilter('wxWholeDay', v); };
-  if (d.error) return <p className="text-sm text-slate-600">The weather for day {d.day} could not be loaded.</p>;
+  if (d.error) return <WeatherMissing what={`The weather for day ${d.day}`} />;
   const w = d.summary;
   const finish = computeFinish(d.start, d.hours);
   const startKey = hourKeyOf(d.start);
@@ -902,7 +911,7 @@ function WeatherSection({ state }) {
     <div>
       {state.status === 'idle' && <p>Set a start date and time to see the weather.</p>}
       {state.status === 'loading' && <p>Loading weather…</p>}
-      {state.status === 'error' && <p>The weather could not be loaded. Try again later.</p>}
+      {state.status === 'error' && <WeatherMissing what="The weather" />}
       {state.status === 'ok' && (
         <>
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
@@ -980,14 +989,7 @@ export default function TrailAnalyzer() {
   const netCacheRef = useRef({ weather: {}, countries: {} });
   const [planRestored, setPlanRestored] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
-  const [online, setOnline] = useState(() => (typeof navigator === 'undefined' ? true : navigator.onLine));
-  useEffect(() => {
-    const up = () => setOnline(true);
-    const down = () => setOnline(false);
-    window.addEventListener('online', up);
-    window.addEventListener('offline', down);
-    return () => { window.removeEventListener('online', up); window.removeEventListener('offline', down); };
-  }, []);
+  const online = useConnection() === 'online';
   // Parameter sets (#63)
   const [paramSets, setParamSets] = useState(() => loadParamSets(FACTORY_PARAMS));
   const [activeSet, setActiveSet] = useState(DEFAULT_SET);
@@ -1263,7 +1265,7 @@ export default function TrailAnalyzer() {
       // A file without heights: look them up, once; they are saved with the plan
       let heights = null;
       if (result && !hasHeights(result)) {
-        heights = restore?.heights ?? (navigator.onLine ? await findHeights(result) : null);
+        heights = restore?.heights ?? (isOnline() ? await findHeights(result) : null);
         if (heights) result = putHeights(result, heights);
       }
       setFoundHeights(heights);
@@ -1680,6 +1682,7 @@ export default function TrailAnalyzer() {
   const daylight = useMemo(() => planDaylight(weatherDays, stopBeforeSunset), [weatherDays, stopBeforeSunset]);
   const finishAt = planFinish(daylight, timing);
   const [dayWeather, setDayWeather] = useState({ status: 'idle', days: [] });
+  const weatherRetry = useRetryKey(dayWeather.status === 'error' || dayWeather.days.some((d) => d.error));
   useEffect(() => {
     const controller = new AbortController();
     const timer = setTimeout(() => {
@@ -1690,7 +1693,7 @@ export default function TrailAnalyzer() {
         .catch((e) => { if (e.name !== 'AbortError') setDayWeather({ status: 'error', days: [] }); });
     }, 800);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [weatherDays, refreshKey]);
+  }, [weatherDays, refreshKey, weatherRetry]);
 
   const { knownTemps, dayLphFromTemp, lphFromTemp, litresPerHour, dayWater, water } = planWater(analysis, timing, weatherDays, dayWeather, { lphOverride, overnightLitres, ascentMl, groupSize });
   const tempText = !knownTemps.length ? null
@@ -1750,6 +1753,12 @@ export default function TrailAnalyzer() {
 
   const israelTrail = useMemo(() => Boolean(fileAnalysis && trailInIsrael(fileAnalysis.points)), [fileAnalysis]);
 
+  // The lists that failed, or came from the offline list instead, are loaded once the connection is back
+  const failedList = (list) => list.status === 'error' || Boolean(list.fixedDate && !list.chosen);
+  const waterRetry = useRetryKey(failedList(waterPoints));
+  const resupplyRetry = useRetryKey(failedList(resupply));
+  const countriesRetry = useRetryKey(countries.status === 'error');
+
   // Water points are loaded once per trail, or taken from the saved plan (#59)
   useEffect(() => {
     if (!map) return undefined;
@@ -1779,7 +1788,7 @@ export default function TrailAnalyzer() {
         });
     }, 0);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [map, analysis, waterPointsTry, waterCache, refreshKey, waterOffline, israelTrail]);
+  }, [map, analysis, waterPointsTry, waterRetry, waterCache, refreshKey, waterOffline, israelTrail]);
 
   // Resupply points (#57): loaded once per trail along the trail line, or taken from the saved plan
   useEffect(() => {
@@ -1810,7 +1819,7 @@ export default function TrailAnalyzer() {
         });
     }, 0);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [fileAnalysis, analysis, resupplyTry, resupplyCache, refreshKey, resupplyOffline, israelTrail]);
+  }, [fileAnalysis, analysis, resupplyTry, resupplyRetry, resupplyCache, refreshKey, resupplyOffline, israelTrail]);
 
   // Countries along the trail (#49), in walking order
   useEffect(() => {
@@ -1831,7 +1840,7 @@ export default function TrailAnalyzer() {
         .catch((e) => { if (e.name !== 'AbortError') setCountries(cached?.list ? { status: 'ok', list: cached.list } : { status: 'error', list: [] }); });
     }, 0);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [analysis, refreshKey]);
+  }, [analysis, refreshKey, countriesRetry]);
 
   // ---------- Parameter sets (#63) ----------
   const currentParams = {
@@ -2517,7 +2526,7 @@ export default function TrailAnalyzer() {
             <Stat
               label={countries.list.length > 1 ? 'Countries' : 'Country'}
               value={countries.status === 'ok' ? countries.list.map((c) => c.name).join(' → ') || 'Unknown'
-                : countries.status === 'loading' ? 'Looking up…' : 'Could not be looked up'}
+                : countries.status === 'loading' ? 'Looking up…' : online ? 'Could not be looked up' : 'Unknown while offline'}
               note={countries.status === 'ok' && countries.list.length > 1 ? 'In the order you walk through them' : null}
             />
           </div>
@@ -2739,7 +2748,7 @@ export default function TrailAnalyzer() {
     tileAbortRef.current = controller;
     setTileDl({ status: 'busy', done: 0, total: tiles.length, failed: 0, layer: baseLayer });
     const r = await downloadTiles(tiles, layer.url, (done, total, failed) => setTileDl((d) => ({ ...d, done, total, failed })), controller.signal);
-    setTileDl((d) => ({ ...d, status: r.stopped ? 'stopped' : 'done' }));
+    setTileDl((d) => ({ ...d, status: r.stopped ? 'stopped' : 'done', offline: r.offline }));
   };
   const stopTiles = () => tileAbortRef.current?.abort();
   const onTrailInfo = gps?.status === 'ok' && comparable(gps) && timeProfile && weatherDays.length
@@ -2962,6 +2971,7 @@ export default function TrailAnalyzer() {
             <Section title={MAP_SECTION} force={maximized} gap="mb-2" className={maximized ? 'order-1 flex-[3] min-h-0 flex flex-col' : 'mb-6'}>
               <div ref={mapBoxRef} className={`relative isolate border rounded-2xl overflow-hidden ${maximized ? 'flex-1 min-h-0' : 'h-[60vh] sm:h-[32rem]'}`}>
                 <MapContainer bounds={map.bounds} className="h-full w-full" scrollWheelZoom>
+                  <OfflineMap />
                   {/* Water points sit above the day bands and the trail, so a click on one reaches it (#63) */}
                   <Pane name="waterPoints" style={{ zIndex: 450 }} />
                   <LayersControl position="topright">
@@ -3196,8 +3206,8 @@ export default function TrailAnalyzer() {
               {waterPoints.status === 'loading' && <p>Loading water points…</p>}
               {waterPoints.status === 'error' && (
                 <p>
-                  Water points could not be loaded: all OpenStreetMap servers are busy.{' '}
-                  <button type="button" className="text-sky-700 underline" onClick={() => { setWaterCache(null); setWaterPointsTry((n) => n + 1); }}>Try again</button>
+                  {online ? 'Water points could not be loaded: all OpenStreetMap servers are busy.' : `${offlineText()} Water points are loaded when you are connected again.`}{' '}
+                  {online && <button type="button" className="text-sky-700 underline" onClick={() => { setWaterCache(null); setWaterPointsTry((n) => n + 1); }}>Try again</button>}
                 </p>
               )}
               {israelTrail && !fixedWater && waterPoints.status !== 'loading' && (
@@ -3207,10 +3217,10 @@ export default function TrailAnalyzer() {
               )}
               {fixedWater && (
                 <p className="mb-3 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 px-3 py-2 text-sm">
-                  {waterPoints.chosen ? 'These points come from the offline Israel list' : 'The online water search did not answer, so these points come from the offline Israel list'} of {new Date(`${fixedWater}T12:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}. Springs are not in it.{' '}
+                  {waterPoints.chosen ? 'These points come from the offline Israel list' : online ? 'The online water search did not answer, so these points come from the offline Israel list' : `${offlineText()} These points come from the offline Israel list`} of {new Date(`${fixedWater}T12:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}. Springs are not in it.{' '}
                   {waterPoints.chosen
-                    ? <button type="button" className="underline font-medium" onClick={() => setWaterOffline(false)}>Use the online search</button>
-                    : <button type="button" className="underline font-medium" onClick={() => { setWaterCache(null); setWaterPointsTry((n) => n + 1); }}>Try online again</button>}
+                    ? <button type="button" className="underline font-medium disabled:opacity-40" disabled={!online} onClick={() => setWaterOffline(false)}>Use the online search{!online && ' (needs internet)'}</button>
+                    : online && <button type="button" className="underline font-medium" onClick={() => { setWaterCache(null); setWaterPointsTry((n) => n + 1); }}>Try online again</button>}
                 </p>
               )}
               {waterPoints.status === 'ok' && waterPoints.points.length > 0 && (
@@ -3316,8 +3326,8 @@ export default function TrailAnalyzer() {
         {resupply.status === 'loading' && <p>Loading shops, cafés and villages…</p>}
         {resupply.status === 'error' && (
           <p>
-            Resupply points could not be loaded: all OpenStreetMap servers are busy.{' '}
-            <button type="button" className="text-sky-700 underline" onClick={() => { setResupplyCache(null); setResupplyTry((n) => n + 1); }}>Try again</button>
+            {online ? 'Resupply points could not be loaded: all OpenStreetMap servers are busy.' : `${offlineText()} Resupply points are loaded when you are connected again.`}{' '}
+            {online && <button type="button" className="text-sky-700 underline" onClick={() => { setResupplyCache(null); setResupplyTry((n) => n + 1); }}>Try again</button>}
           </p>
         )}
         {israelTrail && !fixedResupply && resupply.status !== 'loading' && (
@@ -3327,10 +3337,10 @@ export default function TrailAnalyzer() {
         )}
         {fixedResupply && (
           <p className="mb-3 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 px-3 py-2 text-sm">
-            {resupply.chosen ? 'These points come from the offline Israel list' : 'The online resupply search did not answer, so these points come from the offline Israel list'} of {new Date(`${fixedResupply}T12:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}. Cafés, restaurants and villages are not in it.{' '}
+            {resupply.chosen ? 'These points come from the offline Israel list' : online ? 'The online resupply search did not answer, so these points come from the offline Israel list' : `${offlineText()} These points come from the offline Israel list`} of {new Date(`${fixedResupply}T12:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}. Cafés, restaurants and villages are not in it.{' '}
             {resupply.chosen
-              ? <button type="button" className="underline font-medium" onClick={() => setResupplyOffline(false)}>Use the online search</button>
-              : <button type="button" className="underline font-medium" onClick={() => { setResupplyCache(null); setResupplyTry((n) => n + 1); }}>Try online again</button>}
+              ? <button type="button" className="underline font-medium disabled:opacity-40" disabled={!online} onClick={() => setResupplyOffline(false)}>Use the online search{!online && ' (needs internet)'}</button>
+              : online && <button type="button" className="underline font-medium" onClick={() => { setResupplyCache(null); setResupplyTry((n) => n + 1); }}>Try online again</button>}
           </p>
         )}
         {fixedResupply && resupply.points.length > 0 && (
@@ -3781,10 +3791,10 @@ export default function TrailAnalyzer() {
                 <button type="button" className="underline" onClick={stopTiles}>Stop</button></>
             ) : (
               <>
-                <button type="button" className="underline" onClick={saveMapTiles} disabled={!online || !swReady}>Save the {baseLayer} map along the trail</button>
+                <button type="button" className="underline disabled:opacity-40 disabled:cursor-not-allowed" onClick={saveMapTiles} disabled={!online || !swReady}>Save the {baseLayer} map along the trail</button>
                 {!online && ' (needs internet)'}
                 {tileDl?.status === 'done' && ` · Saved ${tileDl.total - tileDl.failed} map tiles${tileDl.failed ? `, ${tileDl.failed} failed` : ''}.`}
-                {tileDl?.status === 'stopped' && ` · Stopped at ${tileDl.done} / ${tileDl.total}.`}
+                {tileDl?.status === 'stopped' && ` · Stopped at ${tileDl.done} / ${tileDl.total}${tileDl.offline ? ': the connection was lost. Save again to go on from there' : ''}.`}
               </>
             )}
             <span className="block text-slate-500">Zoom levels 12 to {(TILE_LAYERS[baseLayer] ?? TILE_LAYERS.OpenStreetMap).maxZoom} around the trail, at most 1500 tiles. Choose the map type on the map first.</span>
@@ -4241,14 +4251,16 @@ export default function TrailAnalyzer() {
               </button>
             </li>
           </ol>
-          <div className="flex items-center gap-1 shrink-0">
+          {/* On a small phone the buttons make room for the Offline sign */}
+          <div className={`flex items-center shrink-0 ${online ? 'gap-1' : 'min-[410px]:gap-1'}`}>
+            <OfflineSign />
             {/* On trail (#55): a map pin, filled while your position is followed */}
             {resultsShown && (
               <button
                 type="button"
                 aria-pressed={gps !== null}
                 onClick={gps ? stopOnTrail : startOnTrail}
-                className={`relative w-10 h-10 flex items-center justify-center rounded-lg ${gps ? 'bg-red-50' : 'hover:bg-slate-100'}`}
+                className={`relative ${online ? 'w-10' : 'w-8 min-[410px]:w-10'} h-10 flex items-center justify-center rounded-lg ${gps ? 'bg-red-50' : 'hover:bg-slate-100'}`}
                 title={gps ? 'Stop following the plan on the trail' : 'On trail: your position, ahead of or behind the plan, the day\'s end and the next water'}
                 aria-label={gps ? 'Stop on trail' : 'On trail'}
               >
@@ -4269,7 +4281,7 @@ export default function TrailAnalyzer() {
                 aria-expanded={menuOpen}
                 aria-label="Menu"
                 title="Menu"
-                className={`w-10 h-10 flex items-center justify-center rounded-lg text-slate-700 ${menuOpen ? 'bg-slate-100' : 'hover:bg-slate-100'}`}
+                className={`${online ? 'w-10' : 'w-8 min-[410px]:w-10'} h-10 flex items-center justify-center rounded-lg text-slate-700 ${menuOpen ? 'bg-slate-100' : 'hover:bg-slate-100'}`}
               >
                 <svg viewBox="0 0 24 24" className="w-6 h-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
                   <path d="M4 6h16M4 12h16M4 18h16" />
@@ -4278,8 +4290,8 @@ export default function TrailAnalyzer() {
               {menuOpen && (
                 <div role="menu" className="absolute right-0 top-full mt-1 w-64 max-h-[80vh] overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg py-1 text-sm z-[1600]">
                   <MenuItem icon="params" disabled={!analysis} onClick={() => { setMenuOpen(false); setShowParams(true); }}>Hike Plan Parameters</MenuItem>
-                  {resultsShown && online && planRestored && (
-                    <MenuItem icon="refresh" onClick={() => { setMenuOpen(false); refreshData(); }} title="Load the weather, water points, resupply points and countries again">Refresh online data</MenuItem>
+                  {resultsShown && planRestored && (
+                    <MenuItem icon="refresh" disabled={!online} onClick={() => { setMenuOpen(false); refreshData(); }} title="Load the weather, water points, resupply points and countries again">Refresh online data{!online && ' (needs internet)'}</MenuItem>
                   )}
                   {resultsShown && (
                     <>

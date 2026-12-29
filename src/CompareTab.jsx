@@ -10,6 +10,9 @@ import {
 import { SLOPE_LEGEND, formatDateTime, hm, waterL } from './trail.js';
 import { BTN_SECONDARY, CARD, DifficultyBadge, Section } from './ui.jsx';
 import { COLOR, FitBoth, LETTER, RouteBadge, segmentLines, sidesOf } from './compareParts.jsx';
+import { OfflineMap } from './OfflineSign.jsx';
+import { offlineText } from './connection.js';
+import { useConnection } from './useConnection.js';
 import BestOfBoth from './BestOfBoth.jsx';
 
 const eachSide = (sides, fn) => Object.fromEntries(sides.map((side) => [side, fn(side)]));
@@ -61,6 +64,7 @@ function ChooseSecond({ plans, busy, error, onFile, onPlan, onCancel }) {
 
 // ---------- Which route to hike ----------
 function Answer({ sums, names, keys, onKeys, loading }) {
+  const online = useConnection() === 'online';
   const sides = sidesOf(sums);
   const three = sides.length > 2;
   const result = judgeAll(sums, keys);
@@ -115,6 +119,7 @@ function Answer({ sums, names, keys, onKeys, loading }) {
         })}
       </div>
       {result.same.length > 0 && <p className="mt-3 text-sm text-slate-600">About the same: {result.same.join(', ')}.</p>}
+      {!online && result.unknown.length > 0 && !loading && <p className="mt-1 text-sm text-amber-800">{offlineText()} The missing data is loaded when you are connected again.</p>}
       {result.unknown.length > 0 && !loading && <p className="mt-1 text-sm text-slate-600">Not compared, because the data is missing or comes from different sources: {result.unknown.join(', ')}.</p>}
     </div>
   );
@@ -265,6 +270,7 @@ const CompareMap = React.memo(function CompareMap({ routes, names, tiles, hikers
     <div className="h-72 sm:h-96 rounded-xl overflow-hidden border border-slate-200 relative z-0">
       <MapContainer bounds={bounds} className="h-full w-full" scrollWheelZoom>
         <TileLayer url={tiles.url} maxZoom={19} maxNativeZoom={tiles.maxZoom} attribution={tiles.attribution} />
+        <OfflineMap />
         <ScaleControl imperial={false} />
         <FitBoth bounds={bounds} />
         {tracks}

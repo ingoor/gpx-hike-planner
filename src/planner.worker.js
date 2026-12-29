@@ -1,11 +1,12 @@
 // Background worker of the hike planner (#107): loads the map data, builds the network and searches routes,
 // so the screen stays usable. Messages in: { type: 'plan', id, req },
-// with `edit` to change one route by hand (#108; without `edit.track` it is the trail of a loaded file), or `seen` (tracks) to get other routes than those, and { type: 'cancel' }.
+// with `edit` to change one route by hand (#108; without `edit.track` it is the trail of a loaded file), or `seen` (tracks) to get other routes than those, { type: 'cancel' }, and { type: 'connection', state } (see connection.js).
 // Messages out: { id, type: 'progress' | 'result' | 'error', ... }.
 
 import { addElements, buildGraph, createStore, fromTrack, inMilitaryArea } from './router.js';
 import { boxesOf, cellsAlong, cellsFor, loadCells, loadParking } from './routeData.js';
 import { heightAt, loadHeights, onlineHeights, profile, samplePlaces } from './elevation.js';
+import { OfflineError, isOnline, reachable, setConnection } from './connection.js';
 import { editStretch, trackPoint } from './trackEdit.js';
 import { PlanError, changeRoute, changeTrack, describe, findDirect, findInOrder, findLoops } from './routeSearch.js';
 
@@ -28,6 +29,8 @@ async function prepare(cells, req, signal, onProgress) {
   unfinished = false;
   onProgress({ stage: 'heights' });
   const heights = await loadHeights(boxesOf(cells), signal);
+  // Without a connection the route would silently have no heights
+  if (!heights && !(isOnline() && await reachable())) throw new OfflineError();
   if (!graph) { onProgress({ stage: 'network' }); await tick(); graph = buildGraph(store); }
   if (graph.nE === 0) throw new PlanError('noPaths');
   return { heightAt: heights ? heightAt : null, pace: req.pace, tick, onProgress };
@@ -110,6 +113,7 @@ async function plan(id, req, seen, signal) {
 }
 
 onmessage = async ({ data }) => {
+  if (data.type === 'connection') { setConnection(data.state); return; }
   if (data.type === 'cancel') { current?.stop.abort(); return; }
   current?.stop.abort();
   const stop = new AbortController();
@@ -119,7 +123,7 @@ onmessage = async ({ data }) => {
     postMessage({ id, type: 'result', ...await (edit ? (edit.track ? change : changeLoaded)(id, req, edit, stop.signal) : plan(id, req, seen ?? [], stop.signal)) });
   } catch (e) {
     if (stop.signal.aborted) return;
-    let code = e instanceof PlanError ? e.code : 'load';
+    let code = e instanceof PlanError ? e.code : e.name === 'OfflineError' ? 'offline' : 'load';
     if (e instanceof PlanError && !edit && [req.start, req.finish, ...req.waypoints].some((p) => p && inMilitaryArea(store, ...p))) code = 'military';
     postMessage({ id, type: 'error', code, n: e.n, detail: e.message, done: e.done, parts: e.parts });
   } finally {

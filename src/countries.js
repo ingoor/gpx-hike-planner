@@ -2,6 +2,8 @@
 // BigDataCloud's free client-side API (no key). Up to MAX_SAMPLES points: start, end and
 // evenly spaced in between (about every 2 km on short trails), so a very short crossing can be missed.
 
+import { netFetch } from './connection.js';
+
 const API = 'https://api.bigdatacloud.net/data/reverse-geocode-client';
 const MAX_SAMPLES = 16;
 const SAMPLE_EVERY_KM = 2;
@@ -28,7 +30,7 @@ export async function fetchCountries(points, signal) {
     const p = points[i];
     try {
       const url = `${API}?latitude=${p.lat.toFixed(5)}&longitude=${p.lon.toFixed(5)}&localityLanguage=en`;
-      const res = await fetch(url, { signal });
+      const res = await netFetch(url, { signal });
       if (!res.ok) return null;
       const json = await res.json();
       return { code: json.countryCode || '', name: json.countryName || '' };
