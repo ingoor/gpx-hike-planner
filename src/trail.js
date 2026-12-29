@@ -249,7 +249,7 @@ export function directionArrows(points, count = 14) {
     let j = i;
     while (j < points.length - 1 && points[j].distance - points[i].distance < 0.1 && points[j + 1].segment === points[i].segment) j++;
     if (j === i) continue;
-    out.push({ lat: points[i].lat, lon: points[i].lon, angle: bearing(points[i], points[j]) });
+    out.push({ lat: points[i].lat, lon: points[i].lon, angle: bearing(points[i], points[j]), km: points[i].distance });
   }
   return out;
 }

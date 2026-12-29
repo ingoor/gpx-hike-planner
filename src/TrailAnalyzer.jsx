@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef, useEffectEvent } from 'react';
+import { fitMap } from './mapFit.js';
 import { CONFIDENCE, CONFIDENCE_LABEL, ISRAEL_WATER_TYPES, loadIsraelWater, trailInIsrael } from './israelWater.js';
-import { MapContainer, TileLayer, LayersControl, LayerGroup, Polyline, ScaleControl, CircleMarker, Circle, Marker, Tooltip as MapTooltip, useMap, useMapEvents } from 'react-leaflet';
+import { MapContainer, TileLayer, LayersControl, LayerGroup, Polyline, ScaleControl, CircleMarker, Circle, Marker, Pane, Tooltip as MapTooltip, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import {
@@ -145,6 +146,8 @@ const RESUPPLY_CONFIDENCE_COLOR = { confirmed: '#c2410c', likely: '#fb923c', pos
 // Opening hours of a resupply point, with the Saturday note of the fixed Israel dataset (#97)
 const resupplyHours = (r) => [r.hours, r.saturday && `Saturday: ${r.saturday}`].filter(Boolean).join(' · ');
 // Hiking days alternate between these two colours on the profile and the map (#30)
+const FADED = 0.3; // opacity on the map of what lies outside the chosen day
+const CHOSEN_DAY = '#4338ca';
 const DAY_COLORS = ['#6366f1', '#64748b'];
 const dayColor = (day) => DAY_COLORS[(day - 1) % DAY_COLORS.length];
 const SECTION_COLOR = { climb: '#dc2626', descent: '#2563eb' };
@@ -201,9 +204,9 @@ function FitFocus({ focus, points, bounds }) {
     lastKey.current = key;
     if (focus) {
       const pts = points.slice(focus.fromIndex, focus.toIndex + 1).map((p) => [p.lat, p.lon]);
-      if (pts.length > 1) map.fitBounds(pts, { padding: [40, 40], maxZoom: 16, animate: false });
+      if (pts.length > 1) fitMap(map, pts, { padding: [40, 40], maxZoom: 16, animate: false });
     } else if (hadFocus) {
-      map.fitBounds(bounds, { padding: [20, 20], animate: false });
+      fitMap(map, bounds, { padding: [20, 20], animate: false });
     }
   }, [map, key, focus, points, bounds]);
   return null;
@@ -222,11 +225,11 @@ function FitRange({ range, points, bounds, focus }) {
       shown.current = key;
       if (range) {
         const pts = points.filter((p) => p.distance >= range[0] && p.distance <= range[1]).map((p) => [p.lat, p.lon]);
-        if (pts.length > 1) map.fitBounds(pts, { padding: [30, 30], maxZoom: 16 });
+        if (pts.length > 1) fitMap(map, pts, { padding: [30, 30], maxZoom: 16 });
       } else if (had) {
         const pts = focus ? points.slice(focus.fromIndex, focus.toIndex + 1).map((p) => [p.lat, p.lon]) : [];
-        if (pts.length > 1) map.fitBounds(pts, { padding: [40, 40], maxZoom: 16 });
-        else map.fitBounds(bounds, { padding: [20, 20] });
+        if (pts.length > 1) fitMap(map, pts, { padding: [40, 40], maxZoom: 16 });
+        else fitMap(map, bounds, { padding: [20, 20] });
       }
     }, 200);
     return () => clearTimeout(timer);
@@ -1788,6 +1791,15 @@ export default function TrailAnalyzer() {
   // The selected key section is highlighted on the profile and map; days have their own bands (#30)
   const highlight = selectedSection ? { ...selectedSection, label: selectedSection.id, color: SECTION_COLOR[selectedSection.kind] } : null;
   const multiDay = effectiveDays > 1 && weatherDays.length > 1;
+  // The chosen day stands out on the map: its part of the route gets a white line with a dark edge, all else fades.
+  // Not while the route is edited, where every part matters the same.
+  const shownLeg = editRoute ? null : selectedLeg;
+  const legLine = useMemo(() => {
+    if (!shownLeg || !analysis) return null;
+    const pts = analysis.points.slice(shownLeg.fromIndex, shownLeg.toIndex + 1);
+    return pts.length < 2 ? null : { positions: pts.map((p) => [p.lat, p.lon]), lines: buildTrailLines(pts, analysis.slopes.slice(shownLeg.fromIndex, shownLeg.toIndex)) };
+  }, [shownLeg, analysis]);
+  const faded = (km) => (legLine && (km < shownLeg.fromKm || km > shownLeg.toKm) ? FADED : 1);
   const isLoop = isLoopTrail(data);
   // A click on the elevation profile (#51): a water point within 250 m of it, else the key climb or
   // descent under it, else the hiking day under it. Selected everywhere on the screen.
@@ -3139,7 +3151,7 @@ export default function TrailAnalyzer() {
                             bubblingMouseEvents={false}
                             center={[wp.lat, wp.lon]}
                             radius={6}
-                            pathOptions={{ color: '#fff', weight: 2, fillColor: waterColor(wp), fillOpacity: 1 }}
+                            pathOptions={{ color: '#fff', weight: 2, opacity: faded(wp.atKm), fillColor: waterColor(wp), fillOpacity: faded(wp.atKm) }}
                             eventHandlers={{ click: () => { pickWater(wp.id); follow('water'); } }}
                           >
                             <MapTooltip direction="top" offset={[0, -6]}>
@@ -3155,7 +3167,7 @@ export default function TrailAnalyzer() {
                     <LayersControl.Overlay checked={!hiddenOverlays.includes('Resupply pts')} name="Resupply pts">
                       <LayerGroup>
                         {has && shownResupply.map((r) => (
-                          <Marker key={`${r.id}${tapThrough}`} interactive={!editRoute} position={[r.lat, r.lon]} icon={diamondIcon(r.color)} eventHandlers={{ click: () => { pickWater(r.id); follow('water'); } }}>
+                          <Marker key={`${r.id}${tapThrough}`} interactive={!editRoute} position={[r.lat, r.lon]} icon={diamondIcon(r.color)} opacity={faded(r.atKm)} eventHandlers={{ click: () => { pickWater(r.id); follow('water'); } }}>
                             <MapTooltip direction="top" offset={[0, -6]}>
                               <strong>{r.type}</strong>{r.name && ` · ${r.name}`}<br />
                               {r.confidence && <>Resupply {r.confidence}: {r.note}<br /></>}
@@ -3184,10 +3196,21 @@ export default function TrailAnalyzer() {
                       pane="dayBands"
                       bubblingMouseEvents={false}
                       positions={data.slice(d.fromIndex, d.toIndex + 1).map((p) => [p.lat, p.lon])}
-                      pathOptions={{ color: dayColor(d.day), weight: selectedLeg?.day === d.day ? 22 : 17, opacity: selectedLeg?.day === d.day ? 0.6 : 0.4 }}
+                      pathOptions={{ color: dayColor(d.day), weight: 17, opacity: legLine ? 0.12 : 0.4 }}
                       eventHandlers={{ click: () => { pickDay(d.day, false); follow('days'); } }}
                     />
                   ))}
+                  {/* Its own pane, over the faded rest of the route: also right where a trail goes there and back */}
+                  <Pane name="chosenDay" style={{ zIndex: 422, pointerEvents: 'none' }}>
+                    {legLine && (
+                      <React.Fragment key={`${shownLeg.day}-${shownLeg.fromIndex}-${shownLeg.toIndex}`}>
+                        <Polyline interactive={false} positions={legLine.positions} pathOptions={{ color: CHOSEN_DAY, weight: 19, opacity: 1 }} />
+                        <Polyline interactive={false} positions={legLine.positions} pathOptions={{ color: '#fff', weight: 13, opacity: 1 }} />
+                        {highlight && <Polyline interactive={false} positions={data.slice(highlight.fromIndex, highlight.toIndex + 1).map((p) => [p.lat, p.lon])} pathOptions={{ color: highlight.color, weight: 13, opacity: 0.5 }} />}
+                        {legLine.lines.map((line, i) => <Polyline key={i} interactive={false} positions={line.positions} pathOptions={{ color: line.color, weight: 6, opacity: 1 }} />)}
+                      </React.Fragment>
+                    )}
+                  </Pane>
                   {highlight && (
                     <Polyline
                       pane="dayBands"
@@ -3196,7 +3219,7 @@ export default function TrailAnalyzer() {
                     />
                   )}
                   {map.lines.map((line, i) => (
-                    <Polyline key={i} pane="slope" interactive={false} positions={line.positions} pathOptions={{ color: line.color, weight: 5, opacity: 1 }} />
+                    <Polyline key={i} pane="slope" interactive={false} positions={line.positions} pathOptions={{ color: line.color, weight: 5, opacity: legLine ? FADED : 1 }} />
                   ))}
                   {/* Where each day starts (numbered) and the finish (#30) */}
                   {multiDay && weatherDays.map((d) => data[d.fromIndex] && (
@@ -3204,7 +3227,9 @@ export default function TrailAnalyzer() {
                       key={`daystart-${d.day}${tapThrough}`}
                       interactive={!editRoute}
                       position={[data[d.fromIndex].lat, data[d.fromIndex].lon]}
-                      icon={badgeIcon(d.day, dayColor(d.day))}
+                      icon={legLine && shownLeg.day === d.day ? badgeIcon(d.day, CHOSEN_DAY, 30) : badgeIcon(d.day, dayColor(d.day))}
+                      zIndexOffset={legLine && shownLeg.day === d.day ? 1000 : 0}
+                      opacity={legLine && d.day !== shownLeg.day && d.day !== shownLeg.day + 1 ? FADED : 1}
                       eventHandlers={{ click: () => { pickDay(d.day, false); follow('days'); } }}
                     >
                       <MapTooltip direction="top" offset={[0, -10]}>
@@ -3226,6 +3251,7 @@ export default function TrailAnalyzer() {
                       interactive={!editRoute}
                       position={[data[x.fromIndex].lat, data[x.fromIndex].lon]}
                       icon={badgeIcon(x.id, SECTION_COLOR[x.kind], 24)}
+                      opacity={x.id === selectedSectionId || (legLine && x.toKm > shownLeg.fromKm && x.fromKm < shownLeg.toKm) ? 1 : faded(x.fromKm)}
                       eventHandlers={{ click: () => { selectSection(x.id); follow('climbs'); } }}
                     >
                       <MapTooltip direction="top" offset={[0, -10]}>
@@ -3275,7 +3301,7 @@ export default function TrailAnalyzer() {
 <FitFocus focus={mapFocus} points={data} bounds={map.bounds} />
                   <FitRange range={profZoom} points={data} bounds={map.bounds} focus={mapFocus} />
                   {!editRoute && arrows.map((a, k) => (
-                    <Marker key={`arrow-${k}`} position={[a.lat, a.lon]} icon={arrowIcon(a.angle)} interactive={false} keyboard={false} zIndexOffset={-500} />
+                    <Marker key={`arrow-${k}`} position={[a.lat, a.lon]} icon={arrowIcon(a.angle)} opacity={faded(a.km)} interactive={false} keyboard={false} zIndexOffset={-500} />
                   ))}
         </>
       )}

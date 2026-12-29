@@ -2,6 +2,7 @@
 // map, waypoints the route must touch, a loop, a route from A to B or out and back, and limits; compare up to three
 // routes, change one by dragging its line (#108) or turn it round, and save it for later or go on with it to the details.
 import { useEffect, useEffectEvent, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { fitAgain, fitMap, forgetFit } from './mapFit.js';
 import { createPortal } from 'react-dom';
 import { Circle, CircleMarker, LayersControl, MapContainer, Marker, Pane, Polyline, Popup, ScaleControl, Tooltip as MapTooltip, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
@@ -340,29 +341,30 @@ function MapEvents({ onPick, onView, onBase, onTouch }) {
   return null;
 }
 
-// Moves the map: to a place, or to show all routes. The map also follows size changes of its box: a view of the whole
-// route stays one, until the person moves the map.
+// Moves the map: to a place, or to show all routes. The map also follows size changes of its box: what it was
+// made to show (the route, a day, a climb) stays in view, until the person moves the map.
 function MoveMap({ target }) {
   const map = useMap();
-  const whole = useRef(null); // the bounds shown, while nobody has moved the map
   useEffect(() => {
     if (!target) return;
-    whole.current = target.bounds ?? null;
-    if (target.bounds) map.fitBounds(target.bounds, { padding: [34, 34], animate: false });
-    else map.setView(target.center, Math.max(map.getZoom(), target.zoom ?? 14));
+    if (target.bounds) { fitMap(map, target.bounds, { padding: [34, 34], animate: false }); return; }
+    forgetFit(map);
+    map.setView(target.center, Math.max(map.getZoom(), target.zoom ?? 14));
   }, [map, target]);
   useEffect(() => {
     const box = map.getContainer();
-    const moved = () => { whole.current = null; };
+    const moved = () => forgetFit(map);
+    const zoomed = (e) => { if (e.target.closest?.('.leaflet-control-zoom')) moved(); };
     const observer = new ResizeObserver(() => {
       map.invalidateSize({ animate: false });
-      if (whole.current && box.clientHeight > 60) map.fitBounds(whole.current, { padding: [34, 34], animate: false });
+      if (box.clientHeight > 60) fitAgain(map);
     });
     observer.observe(box);
     map.on('dragstart', moved);
     const events = ['wheel', 'dblclick', 'touchmove'];
     events.forEach((x) => box.addEventListener(x, moved, { passive: true }));
-    return () => { observer.disconnect(); map.off('dragstart', moved); events.forEach((x) => box.removeEventListener(x, moved)); };
+    box.addEventListener('click', zoomed);
+    return () => { observer.disconnect(); map.off('dragstart', moved); box.removeEventListener('click', zoomed); events.forEach((x) => box.removeEventListener(x, moved)); };
   }, [map]);
   return null;
 }
