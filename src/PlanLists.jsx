@@ -1,22 +1,23 @@
 // The plans in Start: Saved (kept until the person deletes them) and Recent (filled automatically)
 import React, { useEffect, useRef, useState } from 'react';
-import { MAX_RECENT_PLANS } from './savedPlans.js';
+import { BIN_DAYS, MAX_RECENT_PLANS } from './savedPlans.js';
 import { formatDateTime } from './trail.js';
 import { PlanTick, TickHint } from './ComparePlans.jsx';
 import OfflineButton from './OfflineButton.jsx';
+import { BackupFile } from './YourData.jsx';
 
 const ICON = { viewBox: '0 0 24 24', className: 'w-5 h-5', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true };
 export const Bookmark = ({ filled }) => <svg {...ICON} fill={filled ? 'currentColor' : 'none'}><path d="M6 4h12v16l-6-4-6 4z" /></svg>;
 const SMALL = 'px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40';
 
 // ticked: ids of the plans to compare, or null when there is nothing to compare with
-function PlanRow({ plan: p, busy, ticked, onTick, onOpen, onKeep, onDelete, offline, online, onDropOffline }) {
+function PlanRow({ plan: p, busy, paired, ticked, onTick, onOpen, onKeep, onDelete, offline, online, onDropOffline }) {
   const [asking, setAsking] = useState(false);
   const name = p.trailName || p.fileName;
   if (asking) {
     return (
       <li className="flex flex-wrap items-center gap-2 px-4 py-3">
-        <span className="flex-1 min-w-40 text-sm text-slate-700 break-words">Delete “{name}” from Saved?</span>
+        <span className="flex-1 min-w-40 text-sm text-slate-700 break-words">Delete “{name}”{paired && ' on all paired devices'}? You can restore it for {BIN_DAYS} days with “Your data” in the menu.</span>
         <button type="button" className={SMALL} onClick={() => setAsking(false)}>Cancel</button>
         <button type="button" className="px-3 py-1.5 rounded-lg bg-red-600 text-white text-sm font-medium hover:bg-red-700" onClick={() => onDelete(p.id)}>Delete</button>
       </li>
@@ -62,14 +63,14 @@ function PlanList({ title, hint, plans, ...actions }) {
   );
 }
 
-export default function PlanLists({ plans, busy, note, onOpen, onKeep, onDelete, ticked, onTick, onClearTicks, offline, online, onDropOffline, onSync, onBackup }) {
+export default function PlanLists({ plans, busy, note, onOpen, onKeep, onDelete, ticked, onTick, onClearTicks, offline, online, onDropOffline, paired, onSync, onRestore }) {
   // The outcome can be below the fold: a backup can also be opened with the file field at the top
   const noteRef = useRef(null);
   useEffect(() => { if (note) noteRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }, [note]);
   const saved = plans.filter((p) => p.saved);
   const recent = plans.filter((p) => !p.saved);
   const comparable = plans.length > 1;
-  const actions = { offline, online, onDropOffline, busy, onOpen, onKeep, onDelete, onTick, ticked: comparable ? ticked : null };
+  const actions = { paired, offline, online, onDropOffline, busy, onOpen, onKeep, onDelete, onTick, ticked: comparable ? ticked : null };
   return (
     <>
       {note && <p ref={noteRef} role="status" className={`mt-4 text-sm break-words scroll-my-24 ${note.error ? 'text-red-600' : 'text-emerald-700'}`}>{note.error ?? note.text}</p>}
@@ -84,11 +85,11 @@ export default function PlanLists({ plans, busy, note, onOpen, onKeep, onDelete,
           )}
         </>
       ) : (
-        // A new device: later both are in the menu only
+        // A new device: later both are only in “Your data” in the menu
         <div className="mt-6 flex flex-wrap items-center gap-2">
           <span className="text-sm text-slate-600">Are your plans on another device?</span>
           {onSync && <button type="button" className={SMALL} onClick={onSync}>Sync between devices</button>}
-          <button type="button" className={SMALL} onClick={onBackup}>Open a backup</button>
+          <BackupFile busy={busy} onRestore={onRestore} />
         </div>
       )}
     </>

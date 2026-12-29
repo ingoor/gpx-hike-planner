@@ -52,7 +52,7 @@ function ShowCode({ code, onClose }) {
     <div className="mt-3 rounded-xl bg-slate-50 p-3">
       <p className="text-sm text-slate-700">Scan this with the camera of the other device, then press Connect there.</p>
       <div className="mt-2 flex justify-center"><QrCode text={pairLink(code)} /></div>
-      <p className="mt-2 text-sm text-slate-700">No camera, or the app is on the Home Screen of an iPhone? Open the app there, choose “Sync between devices” in the menu, press “Enter a code” and type:</p>
+      <p className="mt-2 text-sm text-slate-700">No camera, or the app is on the Home Screen of an iPhone? Open the app there, choose “Your data” in the menu, press “Enter a code” and type:</p>
       <p className="mt-1 select-all break-words text-center font-mono text-base font-semibold text-slate-900">{showCode(code)}</p>
       <p className="mt-2 text-xs text-slate-500">This code is the key to your saved plans. Do not share it, and keep a copy in a safe place: nobody can recover it.</p>
       <div className="mt-2 flex flex-wrap gap-2">
@@ -107,7 +107,7 @@ export default function SyncCard({ savedCount, pairText, onPairDone }) {
 
   return (
     <div>
-      <p className="text-sm text-slate-600">
+      <p className="text-xs text-slate-500 mt-0.5">
         {code
           ? 'The Saved list is the same on all paired devices. Recent plans stay on this device.'
           : 'Pair your phone and computer once, and both keep the same Saved list. No account needed. Plans are encrypted on your device, so the online storage cannot read them.'}
@@ -130,7 +130,7 @@ export default function SyncCard({ savedCount, pairText, onPairDone }) {
               <button type="button" className={BUTTON} disabled={busy} onClick={() => { setProblem(null); syncNow(); }}>Sync now</button>
               <button type="button" className={BUTTON} onClick={() => setOpen('code')}>Add a device</button>
               <button type="button" className={BUTTON} disabled={busy} onClick={() => setOpen('renew')}>Lost a device</button>
-              <button type="button" className={BUTTON} disabled={busy} onClick={() => setOpen('leave')}>Stop</button>
+              <button type="button" className={BUTTON} disabled={busy} onClick={() => setOpen('leave')}>Stop syncing</button>
             </>
           ) : (
             <>
@@ -164,9 +164,9 @@ export default function SyncCard({ savedCount, pairText, onPairDone }) {
       )}
       {open === 'leave' && (
         <>
-          <Ask busy={busy} className={MAIN} action="Stop on this device" onNo={() => setOpen(null)} onYes={() => act(leavePairing)}
+          <Ask busy={busy} className={MAIN} action="Stop syncing on this device" onNo={() => setOpen(null)} onYes={() => act(leavePairing)}
             text="Stop the sync on this device only? Its plans stay here, and the other devices go on." />
-          <button type="button" className="mt-2 text-sm text-red-600 underline disabled:opacity-40" disabled={busy} onClick={() => setOpen('end')}>Stop on all devices and delete the online copy</button>
+          <button type="button" className="mt-2 text-sm text-red-600 underline disabled:opacity-40" disabled={busy} onClick={() => setOpen('end')}>Stop syncing on all devices and delete the online copy</button>
         </>
       )}
       {open === 'end' && (

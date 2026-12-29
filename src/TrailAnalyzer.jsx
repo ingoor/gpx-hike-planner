@@ -22,11 +22,11 @@ import { RATING_RULE, effortText, rateTrip } from './difficulty.js';
 import { CompareIcon, PlanSettings } from './ComparePlans.jsx';
 import { planItem } from './planItems.js';
 import { HINT, INPUT, LABEL, BTN_PRIMARY, BTN_SECONDARY, CARD, Section, Card, Stat, DifficultyBadge } from './ui.jsx';
-import { listPlans, savePlan, deletePlan, planId, setPlanSaved, addPlans, protectStorage } from './savedPlans.js';
+import { listPlans, savePlan, deletePlans, listBin, planId, restorePlans, setPlanSaved, addPlans, protectStorage } from './savedPlans.js';
 import { isBackupFile, readBackup } from './planBackup.js';
 import PlanLists, { Bookmark } from './PlanLists.jsx';
-import { SYNC_ADDRESS, onPlansReceived, setOpenPlan, syncNow, syncProblem, useSync } from './syncControl.js';
-import { BACKUP_TITLE, BackupDialog, SYNC_TITLE, SyncDialog } from './PlansDialog.jsx';
+import { SYNC_ADDRESS, onPlansReceived, setOpenPlan, leavePairing, syncNow, syncProblem, useSync } from './syncControl.js';
+import YourData from './YourData.jsx';
 import { PAIR_PREFIX } from './syncCode.js';
 import { SHORT_PREFIX, browserKey, makeShortLink, readShortLink } from './shareLink.js';
 import OfflineButton from './OfflineButton.jsx';
@@ -1164,15 +1164,15 @@ export default function TrailAnalyzer() {
   // Saved plans (#43): the file just loaded (to save it with the plan) and the list for the Start step
   const [loadedFile, setLoadedFile] = useState(null);
   const [savedPlans, setSavedPlans] = useState([]);
-  useEffect(() => { listPlans().then(setSavedPlans); }, []);
+  useEffect(() => { listPlans().then(setSavedPlans); listBin(); }, []); // listBin deletes what was in the bin for too long
   // Sync between devices: a newer version of the open plan waits until the person takes it (openNewer)
   const sync = useSync();
   const syncAlert = syncProblem(sync, online); // shown on the menu button
   const loadedId = loadedFile ? planId(loadedFile.name, loadedFile.size) : null;
   useEffect(() => { setOpenPlan(loadedId); }, [loadedId]);
-  // The code of a pairing link (the QR code), to be confirmed in the sync dialog; it is removed from the address at once
+  // The code of a pairing link (the QR code), to be confirmed in "Your data"; it is removed from the address at once
   const [pairText, setPairText] = useState(() => (SYNC_ADDRESS && window.location.hash.startsWith(PAIR_PREFIX) ? window.location.hash : null));
-  const [plansDialog, setPlansDialog] = useState(pairText ? 'sync' : null); // 'sync' | 'backup': opened from the menu
+  const [showData, setShowData] = useState(pairText !== null); // "Your data", opened from the menu
   useEffect(() => {
     if (window.location.hash.startsWith(PAIR_PREFIX)) window.history.replaceState(null, '', window.location.pathname + window.location.search);
   }, []);
@@ -1215,8 +1215,8 @@ export default function TrailAnalyzer() {
   // Asks the browser not to delete the plans when storage runs low; the lists then show its answer
   const askToProtect = () => protectStorage().then(() => setSavedPlans((x) => [...x]));
   // Adds the plans of a backup file to the lists in Start
-  const [backupNote, setBackupNote] = useState(null); // { text } or { error }: the outcome, shown in the backup dialog or with the lists
-  const openPlansDialog = (which) => { setBackupNote(null); setPlansDialog(which); }
+  const [backupNote, setBackupNote] = useState(null); // { text } or { error }: the outcome, shown in "Your data" or with the lists
+  const openData = (open) => { setBackupNote(null); setShowData(open); };
   const restoreBackup = async (file) => {
     setError('');
     setBackupNote(null);
@@ -1456,10 +1456,43 @@ export default function TrailAnalyzer() {
       return [];
     }
   };
+  // Closes the open plan. A route that is being planned beside it stays
+  const closePlan = () => {
+    setLoadedFile(null);
+    setAnalysis(null);
+    setCurrent(null);
+    if (step === STEP.route && session.id !== current?.id) return;
+    setSession(NEW_HIKE);
+    setStep(STEP.start);
+  };
+  const BIN_FAILED = { error: 'Nothing was deleted, because the plans could not be moved to the bin. The storage of this browser may be full: empty the bin or delete recent plans first.' };
+  // Returns the ids in the bin, or null when it did not work. An open plan is closed, or its next automatic save would bring it back
+  const removePlans = async (gone) => {
+    if (gone.some((p) => p.id === loadedId)) closePlan();
+    const inBin = await deletePlans(gone.map((p) => p.id));
+    await showPlansWithout(inBin ? gone : []);
+    return inBin;
+  };
   const removeSavedPlan = async (id) => {
-    const gone = savedPlans.filter((p) => p.id === id);
-    await deletePlan(id);
-    await showPlansWithout(gone);
+    if (!await removePlans(savedPlans.filter((p) => p.id === id))) setBackupNote(BIN_FAILED);
+  };
+  // "Your data": deletes all recent or all saved plans. onlyHere: this device stops syncing first, so the others keep them
+  const clearPlans = async (gone, onlyHere = false) => {
+    if (onlyHere && await leavePairing()) return { error: 'Nothing was deleted, because the sync could not be stopped on this device.' };
+    const inBin = await removePlans(gone);
+    if (!inBin) return BIN_FAILED;
+    const undo = async () => {
+      const ok = inBin.length ? await restorePlans(inBin) : await addPlans(gone).then(() => true, () => false);
+      setSavedPlans(await listPlans());
+      return ok ? { text: 'The plans are back. Maps saved for offline use have to be loaded again.' } : { error: 'The plans could not be stored. The storage of this browser may be full.' };
+    };
+    return { text: `${gone.length} ${gone.length === 1 ? 'plan' : 'plans'} deleted.${onlyHere ? ' This device does not sync any more.' : ''}`, undo };
+  };
+  const restorePlan = async (binId, plan) => {
+    if (plan.id === loadedId) closePlan();
+    const ok = await restorePlans([binId]);
+    setSavedPlans(await listPlans());
+    return ok ? { text: `“${plan.trailName || plan.fileName}” is in Saved again.` } : { error: 'The plan could not be stored. The storage of this browser may be full.' };
   };
   const showPlansWithout = async (gone) => {
     const rest = await listPlans();
@@ -1486,11 +1519,7 @@ export default function TrailAnalyzer() {
     if (failed) { setOpenPlan(id); return; }
     const plan = plans.find((p) => p.id === id);
     if (plan) { await openSavedPlan(plan); setOpenPlan(id); return; }
-    setLoadedFile(null);
-    setAnalysis(null);
-    setCurrent(null);
-    setSession(NEW_HIKE);
-    setStep(STEP.start);
+    closePlan();
     setBackupNote({ text: `“${trailName}” was deleted on another device.` });
   };
   // "Make available offline"
@@ -1957,6 +1986,14 @@ export default function TrailAnalyzer() {
     Object.entries(PARAM_SETTERS).forEach(([k, fn]) => fn(FACTORY_PARAMS[k]));
     setActiveSet(DEFAULT_SET);
   };
+  // "Your data": deletes all own sets; the values in use stay as they are
+  const deleteSets = () => {
+    const [sets, active] = [paramSets, activeSet];
+    writeSets({ [DEFAULT_SET]: { ...FACTORY_PARAMS } });
+    setActiveSet(DEFAULT_SET);
+    const undo = () => { writeSets(sets); setActiveSet(active); return { text: 'The parameter sets are back.' }; };
+    return { text: 'The parameter sets are deleted.', undo };
+  };
   const [setDraft, setSetDraft] = useState(null); // name being typed for a new set, or null
 
   // ---------- Start from the current location (#63) ----------
@@ -2108,10 +2145,10 @@ export default function TrailAnalyzer() {
           Continue with {trailName}
         </button>
       )}
-      <PlanLists plans={savedPlans} busy={loading} note={plansDialog ? null : backupNote}
+      <PlanLists plans={savedPlans} busy={loading} note={showData ? null : backupNote}
         onOpen={openSavedPlan} onKeep={keepPlan} onDelete={removeSavedPlan} offline={offline} online={online} onDropOffline={dropOffline}
         ticked={ticked.map((p) => p.id)} onTick={toggleTick} onClearTicks={() => setTicks([])}
-        onSync={SYNC_ADDRESS ? () => openPlansDialog('sync') : null} onBackup={() => openPlansDialog('backup')} />
+        paired={Boolean(sync.code)} onSync={SYNC_ADDRESS ? () => openData(true) : null} onRestore={restoreBackup} />
     </section>
   );
 
@@ -4420,13 +4457,10 @@ export default function TrailAnalyzer() {
                     </>
                   )}
                   <div className="my-1 border-t border-slate-200" role="separator" />
-                  {SYNC_ADDRESS && (
-                    <MenuItem icon="sync" onClick={() => { setMenuOpen(false); openPlansDialog('sync'); }} title="The same Saved list on your phone and computer">
-                      {SYNC_TITLE}
-                      {syncAlert && <span className="block text-xs font-medium text-amber-800">Needs attention</span>}
-                    </MenuItem>
-                  )}
-                  <MenuItem icon="backup" onClick={() => { setMenuOpen(false); openPlansDialog('backup'); }} title="One file with all plans: download it, or open one">{BACKUP_TITLE}</MenuItem>
+                  <MenuItem icon="data" onClick={() => { setMenuOpen(false); openData(true); }} title="Sync between devices, backup, and deleting plans or parameter sets">
+                    Your data
+                    <span className={`block text-xs ${syncAlert ? 'font-medium text-amber-800' : 'text-slate-500'}`}>{syncAlert ? 'The sync needs attention' : SYNC_ADDRESS ? 'Sync, backup, delete' : 'Backup, delete'}</span>
+                  </MenuItem>
                   <div className="my-1 border-t border-slate-200" role="separator" />
                   <MenuItem icon="landscape" checked={landscape !== null} onClick={() => { setMenuOpen(false); toggleLandscape(); }}
                     title="Turn the screen sideways, for the elevation profile and the map">Landscape view</MenuItem>
@@ -4484,8 +4518,11 @@ export default function TrailAnalyzer() {
       {calDialog}
       {shareDialog}
       {exportDialog}
-      {plansDialog === 'sync' && <SyncDialog savedCount={savedPlans.filter((p) => p.saved).length} pairText={pairText} onPairDone={() => setPairText(null)} onClose={() => setPlansDialog(null)} />}
-      {plansDialog === 'backup' && <BackupDialog plans={savedPlans} busy={loading} note={backupNote} setNote={setBackupNote} onRestore={restoreBackup} onClose={() => openPlansDialog(null)} />}
+      {showData && (
+        <YourData plans={savedPlans} busy={loading} note={backupNote} setNote={setBackupNote} onRestore={restoreBackup}
+          ownSets={setNames(paramSets).filter((n) => n !== DEFAULT_SET)} actions={{ deletePlans: clearPlans, deleteSets, restorePlan }}
+          pairText={pairText} onPairDone={() => setPairText(null)} onClose={() => openData(false)} />
+      )}
     </div>
   );
 }
@@ -4497,8 +4534,7 @@ const MENU_ICONS = {
   share: <><circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4" /></>,
   gpx: <><path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z" /><circle cx="12" cy="9.5" r="2.5" /></>,
   pdf: <><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" /><path d="M14 3v6h6M12 12v6M9 15l3 3 3-3" /></>,
-  sync: <path d="M4 9h13l-3.5-3.5M20 15H7l3.5 3.5" />,
-  backup: <><path d="M4 4h16v5H4zM5.5 9v11h13V9" /><path d="M10 13h4" /></>,
+  data: <><ellipse cx="12" cy="5.5" rx="8" ry="3" /><path d="M4 5.5v13c0 1.7 3.6 3 8 3s8-1.3 8-3v-13M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" /></>,
   landscape: <><rect x="2" y="6" width="20" height="12" rx="2" /><path d="M18 10v4" /></>,
   dark: <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />,
 };
