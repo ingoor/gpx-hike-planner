@@ -6,13 +6,12 @@
 // versions of the app, which share this storage, delete everything but the newest 20 plans in the first one.
 // Do not rename the databases: existing plans would disappear.
 
-import { PROTO } from './proto.js';
 import { markGone } from './syncStore.js';
 import { planHash } from './syncCode.js';
 
-const RECENT_DB = PROTO + 'gpx-hike-planner';
-const SAVED_DB = PROTO + 'gpx-hike-planner-saved';
-const BIN_DB = PROTO + 'gpx-hike-planner-bin';
+const RECENT_DB = 'gpx-hike-planner';
+const SAVED_DB = 'gpx-hike-planner-saved';
+const BIN_DB = 'gpx-hike-planner-bin';
 export const BIN_DAYS = 30;
 const STORE = 'plans';
 export const MAX_RECENT_PLANS = 20;

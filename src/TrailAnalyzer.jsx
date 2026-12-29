@@ -37,7 +37,7 @@ import { isOnline, netFetch, offlineText } from './connection.js';
 import { useConnection, useRetryKey } from './useConnection.js';
 import { OfflineSign } from './OfflineSign.jsx';
 import PlanHike, { HandMarks, forgetDraft } from './PlanHike.jsx';
-import { PAIRING, copyOfLive } from './proto.js';
+import { answerTestPlans, testPlansMissing } from './testPlans.js';
 import { HeightHandle, Panel, Tile, useBoxSize } from './OneScreen.jsx';
 import { findHeights, hasHeights, putHeights } from './trailHeights.js';
 import { trackRoute } from './trackEdit.js';
@@ -1211,7 +1211,7 @@ export default function TrailAnalyzer() {
   const loadedId = loadedFile ? planId(loadedFile.name, loadedFile.size) : null;
   useEffect(() => { setOpenPlan(loadedId); }, [loadedId]);
   // The code of a pairing link (the QR code), to be confirmed in "Your data"; it is removed from the address at once
-  const [pairText, setPairText] = useState(() => (PAIRING && SYNC_ADDRESS && window.location.hash.startsWith(PAIR_PREFIX) ? window.location.hash : null));
+  const [pairText, setPairText] = useState(() => (SYNC_ADDRESS && window.location.hash.startsWith(PAIR_PREFIX) ? window.location.hash : null));
   const [showData, setShowData] = useState(pairText !== null); // "Your data", opened from the menu
   useEffect(() => {
     if (window.location.hash.startsWith(PAIR_PREFIX)) window.history.replaceState(null, '', window.location.pathname + window.location.search);
@@ -2202,21 +2202,19 @@ export default function TrailAnalyzer() {
     return () => clearTimeout(timer);
   }, [planKey, analysis, effectiveDays, loadedFile, waterCache, resupplyCache, dayWeather.status, weatherAt, countries.status, readOnly, current, foundHeights]); // eslint-disable-line react-hooks/exhaustive-deps -- openPlan reads only these
 
-  const [copying, setCopying] = useState(false);
-  const copyLive = async () => {
-    setCopying(true);
+  const [testPlans, setTestPlans] = useState([]); // plans that exist only in the test version of this layout
+  useEffect(() => { listPlans().then(testPlansMissing).then(setTestPlans); }, []);
+  const addTestPlans = async () => {
     setBackupNote(null);
     try {
-      const plans = await copyOfLive(['paramSets', 'calibrationHikes2', 'mapLegendShown', 'filters']);
-      const { added } = await addPlans(plans);
+      const { added } = await addPlans(testPlans);
+      answerTestPlans();
+      setTestPlans([]);
       setSavedPlans(await listPlans());
-      setParamSets(loadParamSets(FACTORY_PARAMS));
-      setCalHikes(loadHikes());
-      setBackupNote({ text: plans.length ? `${added} ${added === 1 ? 'plan' : 'plans'} copied from your real app. Changes here do not reach it.` : 'The real app has no plans in this browser.' });
+      setBackupNote({ text: `${added} ${added === 1 ? 'plan' : 'plans'} added from the test version.` });
     } catch {
-      setBackupNote({ error: 'The plans could not be copied. The storage of this browser may be full.' });
+      setBackupNote({ error: 'The plans could not be stored. The storage of this browser may be full.' });
     }
-    setCopying(false);
   };
   const plansPanel = (
     <div>
@@ -2236,14 +2234,19 @@ export default function TrailAnalyzer() {
           <input type="file" className="sr-only" accept=".gpx,.fit,.json" onChange={handleFileUpload} />
         </label>
       </div>
-      <p className="mt-3 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900">
-        Test version with its own plans. Your real app stays as it is.{' '}
-        <button type="button" className="font-semibold underline disabled:opacity-50" disabled={copying || loading} onClick={copyLive}>{copying ? 'Copying…' : 'Copy my plans here'}</button>
-      </p>
+      {testPlans.length > 0 && (
+        <div className="mt-3 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-sm text-sky-900">
+          <p>{testPlans.length === 1 ? 'One plan exists' : `${testPlans.length} plans exist`} only in the test version of this app: {testPlans.slice(0, 3).map((p) => p.trailName || p.fileName).join(', ')}{testPlans.length > 3 ? ' and more' : ''}.</p>
+          <div className="mt-1 flex gap-4">
+            <button type="button" className="font-semibold underline disabled:opacity-50" disabled={loading} onClick={addTestPlans}>Add {testPlans.length === 1 ? 'it' : 'them'} here</button>
+            <button type="button" className="underline" onClick={() => { answerTestPlans(); setTestPlans([]); }}>No, thank you</button>
+          </div>
+        </div>
+      )}
       <PlanLists plans={savedPlans} busy={loading} note={showData ? null : backupNote}
         onOpen={openSavedPlan} onKeep={keepPlan} onDelete={removeSavedPlan} offline={offline} online={online} onDropOffline={dropOffline}
         ticked={ticked.map((p) => p.id)} onTick={toggleTick} onClearTicks={() => setTicks([])}
-        paired={Boolean(sync.code)} onSync={PAIRING && SYNC_ADDRESS ? () => openData(true) : null} onRestore={restoreBackup} />
+        paired={Boolean(sync.code)} onSync={SYNC_ADDRESS ? () => openData(true) : null} onRestore={restoreBackup} />
     </div>
   );
 
@@ -4472,7 +4475,7 @@ export default function TrailAnalyzer() {
                   <div className="my-1 border-t border-slate-200" role="separator" />
                   <MenuItem icon="data" onClick={() => { setMenuOpen(false); openData(true); }} title="Sync between devices, backup, and deleting plans or parameter sets">
                     Your data
-                    <span className={`block text-xs ${syncAlert ? 'font-medium text-amber-800' : 'text-slate-500'}`}>{syncAlert ? 'The sync needs attention' : PAIRING ? 'Sync, backup, delete' : 'Backup, delete'}</span>
+                    <span className={`block text-xs ${syncAlert ? 'font-medium text-amber-800' : 'text-slate-500'}`}>{syncAlert ? 'The sync needs attention' : SYNC_ADDRESS ? 'Sync, backup, delete' : 'Backup, delete'}</span>
                   </MenuItem>
                   <div className="my-1 border-t border-slate-200" role="separator" />
                   <MenuItem icon="landscape" checked={landscape !== null} onClick={() => { setMenuOpen(false); toggleLandscape(); }}

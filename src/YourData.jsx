@@ -3,7 +3,6 @@ import { useEffect, useRef, useState } from 'react';
 import { BIN_DAYS, emptyBin, listBin, storageProtected } from './savedPlans.js';
 import { backupFileName, buildBackup } from './planBackup.js';
 import { downloadBlob } from './gpxExport.js';
-import { PAIRING } from './proto.js';
 import SyncCard from './SyncCard.jsx';
 import { SYNC_ADDRESS, forgetEnded, useSync } from './syncControl.js';
 
@@ -197,11 +196,7 @@ export default function YourData({ plans, busy, note, setNote, onRestore, ownSet
           <button type="button" className="text-2xl leading-none px-2 text-slate-500" aria-label="Close" onClick={close}>×</button>
         </div>
         <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 sm:px-6 py-4 space-y-4">
-          {!PAIRING ? (
-            <Section title="Sync between devices">
-              <p className={HINT + ' mt-0.5'}>Switched off in this test version, so that it cannot change the plans in your real app.</p>
-            </Section>
-          ) : SYNC_ADDRESS && (
+          {SYNC_ADDRESS && (
             <Section title="Sync between devices">
               <SyncCard savedCount={plans.filter((p) => p.saved).length} pairText={pairText} onPairDone={onPairDone} />
             </Section>

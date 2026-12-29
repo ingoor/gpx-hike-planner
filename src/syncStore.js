@@ -1,9 +1,7 @@
 // What "Sync between devices" keeps on this device: the pairing code with what was last synced, and the plans the person
 // deleted since. In a database of its own; the plans are in savedPlans.js. Without a pairing nothing is stored.
 
-import { PROTO } from './proto.js';
-
-const DB = PROTO + 'gpx-hike-planner-sync';
+const DB = 'gpx-hike-planner-sync';
 const STATE = 'state';
 const MARKS = 'marks';
 

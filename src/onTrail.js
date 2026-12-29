@@ -160,7 +160,7 @@ export function tileKeys(points, minZ = 12, maxZ = 16) {
 
 // Deletes from the service worker's tile store the tiles of a deleted trail that no other saved trail uses.
 // keep: point lists of the trails still saved. Returns the number of tiles deleted.
-export async function deleteTrailTiles(points, keep = [], cacheName = 'one-screen-tiles-v1') {
+export async function deleteTrailTiles(points, keep = [], cacheName = 'tiles-v1') {
   if (typeof caches === 'undefined' || !points.length) return 0;
   const gone = tileKeys(points);
   keep.forEach((pts) => tileKeys(pts).forEach((k) => gone.delete(k)));
