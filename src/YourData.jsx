@@ -4,6 +4,8 @@ import { BIN_DAYS, emptyBin, listBin, storageProtected } from './savedPlans.js';
 import { backupFileName, buildBackup } from './planBackup.js';
 import { downloadBlob } from './gpxExport.js';
 import SyncCard from './SyncCard.jsx';
+import { GarminCard } from './Garmin.jsx';
+import { useGarminKey } from './garmin.js';
 import { SYNC_ADDRESS, forgetEnded, useSync } from './syncControl.js';
 
 const BUTTON = 'px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40';
@@ -156,6 +158,7 @@ function DeleteSection({ plans, ownSets, busy, paired, actions, backUp }) {
 // bin, plan) }, each returns { text, undo } or { error }
 export default function YourData({ plans, busy, note, setNote, onRestore, ownSets, actions, pairText, onPairDone, onClose }) {
   const paired = Boolean(useSync().code);
+  const garminKey = useGarminKey();
   const [making, setMaking] = useState(false);
   const [safe, setSafe] = useState(null); // whether the browser promised to keep the plans; null: not known
   useEffect(() => {
@@ -201,6 +204,7 @@ export default function YourData({ plans, busy, note, setNote, onRestore, ownSet
               <SyncCard savedCount={plans.filter((p) => p.saved).length} pairText={pairText} onPairDone={onPairDone} />
             </Section>
           )}
+          {garminKey && <Section title="My Garmin"><GarminCard garminKey={garminKey} button={BUTTON} /></Section>}
           <Section title="Backup Saved & Recents">
             <p className={HINT + ' mt-0.5'}>
               {plans.length > 0

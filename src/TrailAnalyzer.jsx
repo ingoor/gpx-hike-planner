@@ -29,6 +29,8 @@ import PlanLists, { Bookmark } from './PlanLists.jsx';
 import { SYNC_ADDRESS, onPlansReceived, setOpenPlan, leavePairing, syncNow, syncProblem, useSync } from './syncControl.js';
 import YourData from './YourData.jsx';
 import { PAIR_PREFIX } from './syncCode.js';
+import { GARMIN_PREFIX, useGarminKey } from './garmin.js';
+import { ConnectGarmin, SendToGarmin } from './Garmin.jsx';
 import { SHORT_PREFIX, browserKey, makeShortLink, readShortLink } from './shareLink.js';
 import OfflineButton from './OfflineButton.jsx';
 import { areaCells, useOfflinePlans } from './offlinePlans.js';
@@ -1212,9 +1214,12 @@ export default function TrailAnalyzer() {
   useEffect(() => { setOpenPlan(loadedId); }, [loadedId]);
   // The code of a pairing link (the QR code), to be confirmed in "Your data"; it is removed from the address at once
   const [pairText, setPairText] = useState(() => (SYNC_ADDRESS && window.location.hash.startsWith(PAIR_PREFIX) ? window.location.hash : null));
+  const [garminText, setGarminText] = useState(() => (window.location.hash.startsWith(GARMIN_PREFIX) ? window.location.hash : null));
+  const garminKey = useGarminKey();
+  const [garminSend, setGarminSend] = useState(false);
   const [showData, setShowData] = useState(pairText !== null); // "Your data", opened from the menu
   useEffect(() => {
-    if (window.location.hash.startsWith(PAIR_PREFIX)) window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    if ([PAIR_PREFIX, GARMIN_PREFIX].some((p) => window.location.hash.startsWith(p))) window.history.replaceState(null, '', window.location.pathname + window.location.search);
   }, []);
   const [sharedFile, setSharedFile] = useState(null);
   const takeTurn = useRef(0); // counts the routes and files opened, so that a slow one does not replace a later one
@@ -4468,7 +4473,7 @@ export default function TrailAnalyzer() {
                   {has && (
                     <>
                       <ShareEntries choose={(go) => { setMenuOpen(false); go(); }} onPlan={openShare}
-                        onGpx={() => setExportName({ kind: 'gpx', name: defaultExportName })} onPdf={() => setShowReport(new Date())} />
+                        onGpx={() => setExportName({ kind: 'gpx', name: defaultExportName })} onPdf={() => setShowReport(new Date())} onGarmin={garminKey ? () => setGarminSend(true) : null} />
                       {ready && shownPlan && <OfflineButton plan={shownPlan} offline={offline} online={online} onDrop={dropOffline} onUpdate={refreshData} menuRow={MENU_ROW} icon={<MenuIcon name="offline" />} className="px-3 py-2" />}
                     </>
                   )}
@@ -4577,6 +4582,11 @@ export default function TrailAnalyzer() {
       {calDialog}
       {shareDialog}
       {exportDialog}
+      {garminSend && has && (
+        <SendToGarmin trailName={`${trailName}${reversed ? ' (reversed)' : ''}`} points={data} days={weatherDays} onClose={() => setGarminSend(false)}
+          onGpx={() => { setGarminSend(false); setExportName({ kind: 'gpx', name: defaultExportName }); }} />
+      )}
+      {garminText && <ConnectGarmin text={garminText} onClose={() => setGarminText(null)} />}
       {showData && (
         <YourData plans={savedPlans} busy={loading} note={backupNote} setNote={setBackupNote} onRestore={restoreBackup}
           ownSets={setNames(paramSets).filter((n) => n !== DEFAULT_SET)} actions={{ deletePlans: clearPlans, deleteSets, restorePlan }}
@@ -4591,6 +4601,7 @@ const MENU_ICONS = {
   params: <><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12" /><circle cx="16" cy="6" r="2" /><circle cx="10" cy="12" r="2" /><circle cx="18" cy="18" r="2" /></>,
   share: <><circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4" /></>,
   gpx: <><path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z" /><circle cx="12" cy="9.5" r="2.5" /></>,
+  garmin: <><circle cx="12" cy="12" r="6" /><path d="M9 6.5 9.5 2h5l.5 4.5M9 17.5l.5 4.5h5l.5-4.5M12 9.5V12l1.8 1.2" /></>,
   pdf: <><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" /><path d="M14 3v6h6M12 12v6M9 15l3 3 3-3" /></>,
   user: <><circle cx="9" cy="8" r="3.5" /><path d="M2.5 20a6.5 6.5 0 0 1 13 0M19 8v6M16 11h6" /></>,
   offline: <path d="M12 3v11M7.5 10l4.5 4.5 4.5-4.5M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />,
@@ -4608,12 +4619,14 @@ function MenuIcon({ name }) {
   );
 }
 
-// "Share" in the menu: opens its three ways below it, folded again each time the menu opens
-function ShareEntries({ choose, onPlan, onGpx, onPdf }) {
+// "Share" in the menu: opens its ways below it, folded again each time the menu opens. onGarmin: null on a device that
+// is not connected to Garmin
+function ShareEntries({ choose, onPlan, onGpx, onPdf, onGarmin }) {
   const [open, setOpen] = useState(false);
   const ways = [
     ['user', 'With another hiker', 'Link or file that opens the whole plan in this app', onPlan],
     ['gpx', 'As GPX', 'The trail for a watch or another map app', onGpx],
+    ...(onGarmin ? [['garmin', 'Send to my Garmin', 'A course for your watch', onGarmin]] : []),
     ['pdf', 'As PDF', 'The plan to read or print', onPdf],
   ];
   return (

@@ -1,5 +1,6 @@
 // "Sync between devices": pair two devices with a QR code or a typed code, and see how the sync is doing
 import { useEffect, useState } from 'react';
+import QrCode from './QrCode.jsx';
 import { PAIR_PREFIX, pairLink, readCode, showCode } from './syncCode.js';
 import { endPairing, joinPairing, leavePairing, renewPairing, startPairing, syncNow, useSync } from './syncControl.js';
 import { useConnection } from './useConnection.js';
@@ -21,37 +22,13 @@ const errorText = (kind, online) => ({
   failed: 'The plans could not be read or stored on this device. The storage of this browser may be full.',
 }[kind] ?? 'The sync did not work.');
 
-// Black on white in dark mode too, or cameras cannot read it
-function QrCode({ text }) {
-  const [path, setPath] = useState(null);
-  useEffect(() => {
-    let on = true;
-    import('qrcode-generator').then(({ default: qrcode }) => {
-      const qr = qrcode(0, 'M');
-      qr.addData(text);
-      qr.make();
-      const n = qr.getModuleCount();
-      let d = '';
-      for (let y = 0; y < n; y += 1) for (let x = 0; x < n; x += 1) if (qr.isDark(y, x)) d += `M${x + 4} ${y + 4}h1v1h-1z`;
-      if (on) setPath({ d, size: n + 8 });
-    }).catch(() => {}); // the code can be typed
-    return () => { on = false; };
-  }, [text]);
-  if (!path) return <div className="h-56 w-56" />;
-  return (
-    <svg viewBox={`0 0 ${path.size} ${path.size}`} className="h-56 w-56 rounded-lg border border-slate-200" role="img" aria-label="QR code for pairing" shapeRendering="crispEdges">
-      <rect width="100%" height="100%" fill="#fff" /><path d={path.d} fill="#000" />
-    </svg>
-  );
-}
-
 function ShowCode({ code, onClose }) {
   const [copied, setCopied] = useState(false);
   const copy = () => navigator.clipboard.writeText(showCode(code)).then(() => setCopied(true)).catch(() => {});
   return (
     <div className="mt-3 rounded-xl bg-slate-50 p-3">
       <p className="text-sm text-slate-700">Scan this with the camera of the other device, then press Connect there.</p>
-      <div className="mt-2 flex justify-center"><QrCode text={pairLink(code)} /></div>
+      <div className="mt-2 flex justify-center"><QrCode text={pairLink(code)} label="QR code for pairing" /></div>
       <p className="mt-2 text-sm text-slate-700">No camera, or the app is on the Home Screen of an iPhone? Open the app there, choose “Your data” in the menu, press “Enter a code” and type:</p>
       <p className="mt-1 select-all break-words text-center font-mono text-base font-semibold text-slate-900">{showCode(code)}</p>
       <p className="mt-2 text-xs text-slate-500">This code is the key to your saved plans. Do not share it, and keep a copy in a safe place: nobody can recover it.</p>
