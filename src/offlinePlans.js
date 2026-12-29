@@ -7,11 +7,9 @@ import { cellsAlong } from './routeData.js';
 import { AREA_KM, dropArea, listAreas, storeArea } from './offlineArea.js';
 import { downloadTiles, tilesAlongTrail } from './onTrail.js';
 import { loadPlanWeather, netKey, planRoute, pruneCache } from './routePlan.js';
-import { fetchWaterPoints } from './water.js';
-import { fetchResupply } from './resupply.js';
+import { fetchWaterPoints, WATER_LIST_VERSION } from './water.js';
+import { fetchResupply, RESUPPLY_LIST_VERSION } from './resupply.js';
 import { fetchCountries } from './countries.js';
-import { trailBounds } from './israelResupply.js';
-import { trailInIsrael } from './israelWater.js';
 
 const MAX_TILES = 1500;
 
@@ -44,12 +42,11 @@ async function loadOnlineData(plan, item, again, signal, onWait) {
     try { await load(); } catch (e) { if (signal.aborted) throw e; missing.push(name); }
   };
   const { analysis } = item;
-  const inIsrael = trailInIsrael(analysis.points); // the app has lists of its own for Israel
-  if (again || !item.water) {
-    await part(inIsrael ? null : 'water points', async () => { changes.water = { fetchedAt: Date.now(), points: await fetchWaterPoints(trailBounds(analysis.points), signal) }; });
+  if (again || !item.water || item.water.version !== WATER_LIST_VERSION) {
+    await part(item.water && !again ? null : 'water points', async () => { changes.water = { fetchedAt: Date.now(), version: WATER_LIST_VERSION, points: await fetchWaterPoints(analysis.points, signal) }; });
   }
-  if (again || !item.resupply) {
-    await part(inIsrael ? null : 'resupply points', async () => { changes.resupply = { fetchedAt: Date.now(), points: await fetchResupply(analysis.points, signal) }; });
+  if (again || !item.resupply || item.resupply.version !== RESUPPLY_LIST_VERSION) {
+    await part(item.resupply && !again ? null : 'resupply points', async () => { changes.resupply = { fetchedAt: Date.now(), version: RESUPPLY_LIST_VERSION, points: await fetchResupply(analysis.points, signal) }; });
   }
   const net = { current: { weather: again ? {} : { ...plan.net?.weather }, countries: { ...plan.net?.countries } } };
   const { legs } = planRoute(analysis, { pace: item.rules.pace, dayRules: item.rules.dayRules, dayEnds: item.dayEnds }).dayPlan;

@@ -1,11 +1,12 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef, useEffectEvent } from 'react';
-import { CONFIDENCE, CONFIDENCE_LABEL, ISRAEL_WATER_TYPES, loadIsraelWater, trailInIsrael } from './israelWater.js';
-import { MapContainer, TileLayer, LayersControl, LayerGroup, Pane, Polyline, ScaleControl, CircleMarker, Circle, Marker, Tooltip as MapTooltip, useMap, useMapEvents } from 'react-leaflet';
+import { fitMap, forgetFit, graphIsSet } from './mapFit.js';
+import { CONFIDENCE, CONFIDENCE_LABEL } from './places.js';
+import { MapContainer, TileLayer, LayersControl, LayerGroup, Polyline, ScaleControl, CircleMarker, Circle, Marker, Pane, Tooltip as MapTooltip, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import {
   LPH_FALLBACK, LPH_MIN, LPH_MAX, LPH_COOL_TEMP, LPH_HOT_TEMP,
-  WATER_TYPES, ASCENT_ML_DEFAULT, ASCENT_ML_MAX, fetchWaterPoints,
+  WATER_LIST_VERSION, WATER_TYPES, ASCENT_ML_DEFAULT, ASCENT_ML_MAX, fetchWaterPoints, waterCovers, waterLine,
 } from './water.js';
 import {
   SLOPE_WINDOW_M, SLOPE_LEGEND, QUARTER_TIMES, WATER_POINT_MAX_M, toDateTimeLocalValue, parseDateTimeLocal, hoursToMinutes,
@@ -13,7 +14,7 @@ import {
   trimAnalysis, nearestOnTrail, nextQuarter, directionArrows, waterPointsAlongTrail,
 } from './trail.js';
 import {
-  NO_PLAN, pruneCache, netKey, planTiming, recordedMinutes, planDays, planDaylight, planFinish, loadPlanWeather, planWater, planHeat, isLoopTrail,
+  NO_PLAN, pruneCache, netKey, planTiming, recordedMinutes, planDays, planDaylight, planFinish, loadPlanWeather, savedPlanWeather, planWater, planHeat, isLoopTrail,
 } from './routePlan.js';
 import CompareTab from './CompareTab.jsx';
 import { FoundChoice, FoundPicker } from './FoundRoutes.jsx';
@@ -21,7 +22,7 @@ import { useSecondRoute } from './useSecondRoute.js';
 import { RATING_RULE, effortText, rateTrip } from './difficulty.js';
 import { CompareIcon, PlanSettings } from './ComparePlans.jsx';
 import { planItem } from './planItems.js';
-import { HINT, INPUT, LABEL, BTN_PRIMARY, BTN_SECONDARY, CARD, Section, Card, Stat, DifficultyBadge } from './ui.jsx';
+import { HINT, INPUT, LABEL, BTN_PRIMARY, BTN_SECONDARY, CARD, Section, Card, Note, SettingsFold, Stat, DifficultyBadge } from './ui.jsx';
 import { listPlans, savePlan, deletePlans, listBin, planId, restorePlans, setPlanSaved, addPlans, protectStorage } from './savedPlans.js';
 import { isBackupFile, readBackup } from './planBackup.js';
 import PlanLists, { Bookmark } from './PlanLists.jsx';
@@ -34,13 +35,13 @@ import { areaCells, useOfflinePlans } from './offlinePlans.js';
 import { fetchCountries } from './countries.js';
 import { isOnline, netFetch, offlineText } from './connection.js';
 import { useConnection, useRetryKey } from './useConnection.js';
-import { OfflineMap, OfflineSign } from './OfflineSign.jsx';
-import PlanHike, { HandMarks, chooseRoute } from './PlanHike.jsx';
+import { OfflineSign } from './OfflineSign.jsx';
+import PlanHike, { HandMarks, forgetDraft } from './PlanHike.jsx';
+import { answerTestPlans, testPlansMissing } from './testPlans.js';
+import { HeightHandle, Panel, Tile, useBoxSize } from './OneScreen.jsx';
 import { findHeights, hasHeights, putHeights } from './trailHeights.js';
 import { trackRoute } from './trackEdit.js';
-import { BaseLayers } from './BaseLayers.jsx';
-import { fetchResupply, RESUPPLY_GROUPS, RESUPPLY_COLOR, RESUPPLY_MAX_M, PLACE_MAX_M } from './resupply.js';
-import { ISRAEL_RESUPPLY_TYPES, loadIsraelResupply } from './israelResupply.js';
+import { fetchResupply, RESUPPLY_LIST_VERSION, RESUPPLY_GROUPS, RESUPPLY_COLOR, RESUPPLY_MAX_M, PLACE_MAX_M } from './resupply.js';
 import { setSectionOpen, loadFilters, saveFilter } from './viewState.js';
 import { buildPlanGpx, downloadText } from './gpxExport.js';
 import { DEFAULT_SET, loadParamSets, storeParamSets, setNames } from './paramSets.js';
@@ -60,17 +61,19 @@ import {
   MAX_DAY_HOURS_DEFAULT, MAX_DAY_HOURS_MIN, MAX_DAY_HOURS_MAX, MAX_DAY_KM_DEFAULT, MAX_DAY_KM_MIN, MAX_DAY_KM_MAX,
 } from './daylight.js';
 import { findKeySections } from './climbs.js';
-import { describeCode, trailProfile } from './weather.js';
+import { describeCode, trailProfile, weatherIsOld } from './weather.js';
 import { loadDark, applyDark, enterLandscape, leaveLandscape } from './theme.js';
 import { PROFILE_TOUCH, oneFinger, useProfileRelease } from './profileTouch.js';
-import { clampRange, zoomAround, panRange, elevationDomain, zoomTicks } from './profileZoom.js';
+import { clampRange, zoomAround, panRange, elevationDomain, rangeInBox, zoomTicks } from './profileZoom.js';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceDot, ReferenceArea, ComposedChart, Bar, BarChart, Cell, Legend } from 'recharts';
 
 // Pans the map to a picked water point (#46)
 function PanTo({ point }) {
   const map = useMap();
   useEffect(() => {
-    if (point) map.setView([point.lat, point.lon], Math.max(map.getZoom(), 14), { animate: true });
+    if (!point) return;
+    forgetFit(map);
+    map.setView([point.lat, point.lon], Math.max(map.getZoom(), 14), { animate: true });
   }, [map, point]);
   return null;
 }
@@ -79,7 +82,9 @@ function PanTo({ point }) {
 function PanToPosition({ pos, tick }) {
   const map = useMap();
   useEffect(() => {
-    if (pos && tick) map.setView([pos.lat, pos.lon], Math.max(map.getZoom(), 15), { animate: true });
+    if (!pos || !tick) return;
+    forgetFit(map);
+    map.setView([pos.lat, pos.lon], Math.max(map.getZoom(), 15), { animate: true });
   }, [map, tick]); // eslint-disable-line react-hooks/exhaustive-deps
   return null;
 }
@@ -126,25 +131,6 @@ export function nearestPointIndex(points, toPixel, x, y, maxPx) {
   return best;
 }
 
-// Keeps the map's size right when its box changes (maximise / restore, window resize).
-// After maximising or restoring (fitKey changes), the whole trail is fitted into the new size.
-function MapResize({ bounds, fitKey }) {
-  const map = useMap();
-  const fittedKey = useRef(fitKey);
-  useEffect(() => {
-    const observer = new ResizeObserver(() => {
-      map.invalidateSize();
-      if (fittedKey.current !== fitKey) {
-        fittedKey.current = fitKey;
-        map.fitBounds(bounds, { padding: [20, 20] });
-      }
-    });
-    observer.observe(map.getContainer());
-    return () => observer.disconnect();
-  }, [map, bounds, fitKey]);
-  return null;
-}
-
 const WATER_CACHE_DAYS = 30; // saved water points older than this are loaded again (#59)
 // Off-trail filter choices (m) and the default (#25)
 const WATER_POINT_FILTER_M = [100, 250, 500, 1000, 2000];
@@ -152,19 +138,24 @@ const WATER_POINT_FILTER_DEFAULT_M = 500;
 const SPRING = 'Spring'; // water point type hidden by the "Hide springs" setting (#29)
 
 const WATER_POINT_COLOR = { true: '#0284c7', false: '#9ca3af', null: '#38bdf8' };
-// Points of the fixed Israel dataset (#93) are coloured by confidence instead
+// Points with a confidence are coloured by it; only lists saved with older plans have none
 const CONFIDENCE_COLOR = { confirmed: '#0284c7', likely: '#38bdf8', possible: '#f59e0b' };
 const waterColor = (wp) => (wp.confidence && wp.drinkable !== false ? CONFIDENCE_COLOR[wp.confidence] : WATER_POINT_COLOR[wp.drinkable]);
+// The line of the legend a water point belongs to, by its colour: a confidence level, or 'true', 'null', 'false' (drinkable)
+const waterKind = (wp) => (wp.confidence && wp.drinkable !== false ? wp.confidence : String(wp.drinkable ?? null));
 const waterQuality = (wp) => (wp.confidence ? `Water ${wp.confidence}: ${wp.note}`
   : wp.drinkable === true ? 'Drinking water' : wp.drinkable === false ? 'Not drinking water' : 'Drinkable: unknown');
-const ISRAEL_ONLINE_LIMIT_MS = 20000; // in Israel the online water and resupply searches get this long before the fixed dataset is used
-// Resupply points of the fixed Israel dataset (#97) are coloured by confidence, in shades of the shop colour
-const RESUPPLY_CONFIDENCE_COLOR = { confirmed: '#c2410c', likely: '#fb923c', possible: '#fcd34d' };
-// Opening hours of a resupply point, with the Saturday note of the fixed Israel dataset (#97)
+const SURE_WATER = (wp) => wp.drinkable !== false && wp.confidence !== 'possible'; // to rely on when a day has nothing else
+// Villages are shown from further away than shops; the search goes further than both
+const nearEnough = (r) => r.offTrailM <= (r.group === 'Village / town' ? PLACE_MAX_M : RESUPPLY_MAX_M);
+// Opening hours of a resupply point, with a note on Saturday in Israel (#97)
 const resupplyHours = (r) => [r.hours, r.saturday && `Saturday: ${r.saturday}`].filter(Boolean).join(' · ');
 // Hiking days alternate between these two colours on the profile and the map (#30)
+const FADED = 0.3; // opacity on the map of what lies outside the chosen day
+const CHOSEN_DAY = '#4338ca';
 const DAY_COLORS = ['#6366f1', '#64748b'];
 const dayColor = (day) => DAY_COLORS[(day - 1) % DAY_COLORS.length];
+const OVERLAY_OF = { water: 'Water pts', resupply: 'Resupply pts' }; // names in the map's layer menu
 const SECTION_COLOR = { climb: '#dc2626', descent: '#2563eb' };
 
 // Small round map label (day number, climb id) as a Leaflet div icon
@@ -207,9 +198,21 @@ function diamondIcon(color) {
   return diamondIcons.get(color);
 }
 
-// Zooms the map to what is selected on Elevation & Map (#51): a key climb or descent, else a hiking day.
-// Clearing the selection zooms back out to the whole trail. focus: { key, fromIndex, toIndex } | null
-function FitFocus({ focus, points, bounds }) {
+// The km shown on the profile for what is selected: a day as it is, a climb or descent with some trail around it
+const focusRange = (focus, points) => {
+  const a = points[focus.fromIndex]?.distance;
+  const b = points[focus.toIndex]?.distance;
+  if (a === undefined || b === undefined) return null;
+  const around = focus.around * (b - a);
+  return clampRange(a - around, b + around, points[points.length - 1].distance);
+};
+
+// Map and elevation profile always show the same part of the trail:
+// - a chosen day, climb or descent (focus) zooms both, letting go of it shows the whole trail on both
+// - the map follows the profile when that is zoomed (zoom.by 'graph'), after a short pause
+// - the profile follows the map when the person moves or zooms that
+// focus: { key, fromIndex, toIndex, around } | null; zoom: { range, by } | null; onRange(range, by) sets it
+function KeepTogether({ focus, zoom, points, bounds, onRange }) {
   const map = useMap();
   const lastKey = useRef(null);
   const key = focus?.key ?? null;
@@ -219,36 +222,41 @@ function FitFocus({ focus, points, bounds }) {
     lastKey.current = key;
     if (focus) {
       const pts = points.slice(focus.fromIndex, focus.toIndex + 1).map((p) => [p.lat, p.lon]);
-      if (pts.length > 1) map.fitBounds(pts, { padding: [40, 40], maxZoom: 16, animate: false });
+      if (pts.length < 2) return;
+      fitMap(map, pts, { padding: [40, 40], maxZoom: 16, animate: false }, true);
+      onRange(focusRange(focus, points), 'focus');
     } else if (hadFocus) {
-      map.fitBounds(bounds, { padding: [20, 20], animate: false });
+      fitMap(map, bounds, { padding: [20, 20], animate: false }, true);
+      onRange(null, 'focus');
     }
-  }, [map, key, focus, points, bounds]);
-  return null;
-}
+  }, [map, key, focus, points, bounds, onRange]);
 
-// Zooms the map to the section shown on a zoomed elevation profile (#103). Zooming the profile back out
-// returns the map to the selected day or climb, else the whole trail. The map never zooms the profile.
-function FitRange({ range, points, bounds, focus }) {
-  const map = useMap();
-  const shown = useRef(null);
-  const key = range ? `${range[0]}-${range[1]}` : null;
   useEffect(() => {
-    if (key === shown.current) return undefined;
+    if (zoom?.by !== 'graph') return undefined;
+    const { range } = zoom;
     const timer = setTimeout(() => {
-      const had = shown.current !== null;
-      shown.current = key;
-      if (range) {
-        const pts = points.filter((p) => p.distance >= range[0] && p.distance <= range[1]).map((p) => [p.lat, p.lon]);
-        if (pts.length > 1) map.fitBounds(pts, { padding: [30, 30], maxZoom: 16 });
-      } else if (had) {
-        const pts = focus ? points.slice(focus.fromIndex, focus.toIndex + 1).map((p) => [p.lat, p.lon]) : [];
-        if (pts.length > 1) map.fitBounds(pts, { padding: [40, 40], maxZoom: 16 });
-        else map.fitBounds(bounds, { padding: [20, 20] });
-      }
+      const pts = range ? points.filter((p) => p.distance >= range[0] && p.distance <= range[1]).map((p) => [p.lat, p.lon]) : bounds;
+      if (pts.length > 1) fitMap(map, pts, range ? { padding: [30, 30], maxZoom: 16 } : { padding: [20, 20] }, true);
     }, 200);
     return () => clearTimeout(timer);
-  }, [map, key, range, points, bounds, focus]);
+  }, [map, zoom, points, bounds]);
+
+  const range = zoom?.range ?? null;
+  const follow = useEffectEvent(() => {
+    const b = map.getBounds();
+    const day = focus ? [points[focus.fromIndex]?.distance ?? 0, points[focus.toIndex]?.distance ?? 0] : null;
+    const next = rangeInBox(points, { south: b.getSouth(), west: b.getWest(), north: b.getNorth(), east: b.getEast() }, points[points.length - 1].distance, { day, range });
+    if (next === undefined || (next === null ? range === null : range && Math.abs(next[0] - range[0]) < 1e-3 && Math.abs(next[1] - range[1]) < 1e-3)) return;
+    onRange(next, 'map');
+  });
+  useEffect(() => {
+    const moved = () => { if (!graphIsSet(map)) follow(); };
+    map.on('moveend', moved);
+    return () => { map.off('moveend', moved); };
+  }, [map]);
+  // Another route, or the same with changes: the profile starts anew, the map may still show a part
+  const again = useEffectEvent(() => { if (focus && graphIsSet(map)) onRange(focusRange(focus, points), 'focus'); else follow(); });
+  useEffect(() => { again(); }, [points]);
   return null;
 }
 
@@ -295,26 +303,20 @@ const FACTORY_PARAMS = {
   packBreakRate: PACK_BREAK_MIN_PER_KG_HOUR_DEFAULT, morningStart: MORNING_START_DEFAULT, stopBeforeSunset: STOP_BEFORE_SUNSET_MIN_DEFAULT,
   maxDayHours: MAX_DAY_HOURS_DEFAULT, maxDayKm: MAX_DAY_KM_DEFAULT,
   packWeight: PACK_WEIGHT_DEFAULT_KG, bodyWeightText: String(BODY_WEIGHT_DEFAULT_KG),
-  groupSize: 1, overnightLitres: 1, lphOverride: null, ascentMl: ASCENT_ML_DEFAULT, hideSprings: true,
+  overnightLitres: 1, lphOverride: null, ascentMl: ASCENT_ML_DEFAULT, hideSprings: true,
 };
 // A trail name from its file name
 const nameOfFile = (fileName) => fileName.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' ');
 
-const GROUP_MIN = 1;
-const GROUP_MAX = 30;
 const NO_DAY_ENDS = [];
-// Saved points, unless they are older than WATER_CACHE_DAYS (#59)
-// Without a connection every age is good
-const freshPoints = (cache) => (cache?.points && (!isOnline() || Date.now() - cache.fetchedAt < WATER_CACHE_DAYS * 86400000) ? cache : null);
+// Saved points; gen -1 has them loaded again, such as after WATER_CACHE_DAYS (#59)
+// Without a connection every age is good. With one, a list that is too old or of an older kind stays until the search answers
+const freshPoints = (cache, version) => (cache?.points
+  ? { ...cache, restored: true, gen: isOnline() && (cache.version !== version || Date.now() - cache.fetchedAt > WATER_CACHE_DAYS * 86400000) ? -1 : 0 } : null);
 // Body weight in kg from its typed text
 const bodyWeightOf = (text) => clampNumber(text === '' ? String(BODY_WEIGHT_DEFAULT_KG) : text, BODY_WEIGHT_MIN, BODY_WEIGHT_MAX);
 
 // Whole number from an input value, kept within min..max (min when empty or not a number)
-function clampInt(value, min, max) {
-  const n = Math.round(Number(value));
-  return Number.isFinite(n) && value !== '' ? Math.min(max, Math.max(min, n)) : min;
-}
-
 // Typed number -> within [min, max]; empty or invalid gives min
 function clampNumber(value, min, max) {
   const n = Number(value);
@@ -336,13 +338,11 @@ function MapHover({ points, onHover }) {
 }
 
 // ---------- Component ----------
-const STEP = { start: 1, route: 2, details: 3, results: 4, compare: 5 }; // compare: beside the steps, optional
 const NEW_HIKE = { id: 'new', loaded: null };
 // km along roads of a route made in this app; null for the trail of a file
 const roadKmOf = (route) => (route && !route.loaded && Number.isFinite(route.roadM) ? route.roadM / 1000 : null);
 const DRAWN_KIND = ['drawn'];
 const foundAnalyses = new WeakMap(); // route of the planner -> its analysis, so its online data is not loaded again
-const STEP_NAMES = [[STEP.start, 'Start'], [STEP.route, 'Route'], [STEP.details, 'Details'], [STEP.results, 'Results']];
 
 // ---------- Recorded file: actual vs. planned (#22, #33) ----------
 // Difference colours (#33): negative in red, otherwise blue
@@ -414,7 +414,7 @@ function ActualVsPlanned({ analysis, s, timing, recorded, onUseSpeed }) {
     <div>
       <p className="text-sm text-slate-600 mb-3">What this recorded file shows against the plan for the same track.
         Differences: <span style={{ color: DIFF_NEG }} className="font-semibold">red</span> = actual is lower, <span style={{ color: DIFF_POS }} className="font-semibold">blue</span> = actual is higher or the same.</p>
-      <div className="grid gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="grid gap-3 grid-cols-1 @lg:grid-cols-2 @3xl:grid-cols-3">
         {cards.map(([label, planned, actual, plannedText, actualText, opts]) => (
           <CompareCard key={label} label={label} planned={planned} actual={actual} plannedText={plannedText} actualText={actualText} opts={opts} />
         ))}
@@ -503,9 +503,9 @@ function KeySections({ sections, selected, onSelect }) {
           </li>
         ))}
       </ul>
-      <p className="text-xs text-gray-500 mt-1">
+      <Note>
         The 3 biggest climbs (C) and descents (D) of 10 % or more by height (flatter pieces under 100 m do not break a section), listed in trail order. Click one to show it on the profile and map.
-      </p>
+      </Note>
     </div>
   );
 }
@@ -563,13 +563,13 @@ function DarknessBadges({ dl, short = false }) {
 function SectionChips({ items, onOpen }) {
   if (items.length === 0) return <span className="text-slate-400">–</span>;
   return (
-    <span className="inline-flex gap-1">
+    <span className="inline-flex flex-wrap gap-1">
       {items.map((x) => (
         <button
           key={x.id}
           type="button"
           onClick={(e) => { e.stopPropagation(); onOpen(x.id); }}
-          title={`km ${x.fromKm.toFixed(1)}–${x.toKm.toFixed(1)}, ${x.kind === 'climb' ? '+' : '−'}${Math.round(Math.abs(x.heightM))} m. Show on Elevation & Map`}
+          title={`km ${x.fromKm.toFixed(1)}–${x.toKm.toFixed(1)}, ${x.kind === 'climb' ? '+' : '−'}${Math.round(Math.abs(x.heightM))} m. Show it on the map and the profile`}
           className="text-xs font-semibold rounded-full px-2 py-0.5 text-white"
           style={{ background: SECTION_COLOR[x.kind] }}
         >
@@ -593,7 +593,14 @@ const DayRating = ({ rating }) => (rating ? (
   <span title={effortText(rating)}><DifficultyBadge level={rating.level} /><span className="block text-xs text-slate-500">{rating.effort.toFixed(1)} effort</span></span>
 ) : '–');
 
-function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm, onReset, fixedEnds = [], daylight, difficulty = [], heat = [], resupply = [], waterPoints = [], weatherDays, sections, onOpenSection, only = null, onClose }) {
+function DaySplit({ legs, water, totalKm, selected, onSelect, onEndKm, onReset, fixedEnds = [], daylight, difficulty = [], heat = [], resupply = [], waterPoints = [], weatherDays, sections, onOpenSection }) {
+  // The card of the day that is picked, on the map, the profile or here, comes into view
+  const cards = useRef(null);
+  useEffect(() => {
+    const box = cards.current;
+    const card = box?.querySelector(`[data-day="${selected}"]`);
+    if (card) box.scrollTo({ left: card.offsetLeft - box.offsetLeft - (box.clientWidth - card.offsetWidth) / 2, behavior: 'smooth' });
+  }, [selected]);
   const fmtTime = (d) => d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
   const litres = waterL;
   const rows = legs.map((leg, i) => {
@@ -629,41 +636,27 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
   ));
   const heatBadge = (leg) => {
     const h = heatOf(leg);
-    return h?.level ? <span className="block mt-0.5"><HeatBadge level={h.level} title={`Up to ${Math.round(h.peak)} °C in the sun. See the Weather tab.`} /></span> : null;
+    return h?.level ? <span className="block mt-0.5"><HeatBadge level={h.level} title={`Up to ${Math.round(h.peak)} °C in the sun. See Weather.`} /></span> : null;
   };
   const rain = (wx) => (wx ? `${fmt(wx.rainChance)} % · ${fmt(wx.precip, 1)} mm` : '–');
-  const waterText = (wtr) => (wtr ? <>{litres(wtr.perPerson)}{groupSize > 1 && <span className="block text-xs text-slate-500">{litres(wtr.perPerson * groupSize)} group</span>}</> : '–');
-  // One day's details as a card; also the day widget on Elevation & Map (#63)
-  const dayDetails = ({ leg, i, dl, wx, daySections, water: wtr, shops, wps }, wide = false) => (
-    <dl className={`mt-2 grid gap-x-3 gap-y-2 text-sm ${wide ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5' : 'grid-cols-2'}`}>
+  const waterText = (wtr) => (wtr ? litres(wtr.perPerson) : '–');
+  // One day's details as a card
+  const dayDetails = ({ leg, i, dl, wx, daySections, water: wtr, shops, wps }) => (
+    <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-2 text-sm">
       <div><dt className="text-xs text-slate-500">km</dt><dd>{leg.fromKm.toFixed(1)}–{endKm(leg, i)} ({leg.distance.toFixed(1)} km)</dd></div>
       <div><dt className="text-xs text-slate-500">Hiking time</dt><dd>{formatDuration(hoursToMinutes(leg.hours))}</dd></div>
       <div><dt className="text-xs text-slate-500">Ascent / descent</dt><dd>{Math.round(leg.ascent)} / {Math.round(leg.descent)} m</dd></div>
       <div><dt className="text-xs text-slate-500">Difficulty</dt><dd><DayRating rating={difficulty[i]} /></dd></div>
-      <div><dt className="text-xs text-slate-500">{groupSize > 1 ? 'Water per person' : 'Water'}</dt><dd>{waterText(wtr)}</dd></div>
+      <div><dt className="text-xs text-slate-500">Water</dt><dd>{waterText(wtr)}</dd></div>
       <div><dt className="text-xs text-slate-500">Water pts</dt><dd>{resupplyText(wps)}</dd></div>
       <div><dt className="text-xs text-slate-500">Resupply pts</dt><dd>{resupplyText(shops)}</dd></div>
       <div><dt className="text-xs text-slate-500">High / low</dt><dd>{temps(wx)}{heatBadge(leg)}</dd></div>
       <div><dt className="text-xs text-slate-500">Rain</dt><dd>{rain(wx)}</dd></div>
       <div><dt className="text-xs text-slate-500">Key climbs</dt><dd><SectionChips items={daySections} onOpen={onOpenSection} /></dd></div>
       <div><dt className="text-xs text-slate-500">Darkness</dt><dd><DarknessBadges dl={dl} /></dd></div>
-      {wide && <div><dt className="text-xs text-slate-500">Sunrise / sunset</dt><dd>🌅 {dl?.sunrise ? clock(dl.sunrise) : '–'} · 🌇 {dl?.sunset ? clock(dl.sunset) : '–'}</dd></div>}
+      <div><dt className="text-xs text-slate-500">Sunrise / sunset</dt><dd>🌅 {dl?.sunrise ? clock(dl.sunrise) : '–'} · 🌇 {dl?.sunset ? clock(dl.sunset) : '–'}</dd></div>
     </dl>
   );
-  if (only !== null) {
-    const row = rows.find((r) => r.leg.day === only);
-    if (!row) return null;
-    return (
-      <div className="rounded-xl border border-emerald-300 bg-emerald-50/60 p-3 mb-3" role="region" aria-label={`Day ${only} details`}>
-        <div className="flex items-baseline justify-between gap-2">
-          <span className="font-semibold">Day {row.leg.day} <span className="font-normal text-slate-500">{dateLabel(row.leg.start)}</span>
-            <span className="font-normal text-slate-700"> · {fmtTime(row.leg.start)}–{fmtTime(computeFinish(row.leg.start, row.leg.hours))}</span></span>
-          <button type="button" className="text-xl leading-none px-1 text-slate-500 hover:text-slate-900" aria-label="Hide the day details" onClick={onClose}>×</button>
-        </div>
-        {dayDetails(row, true)}
-      </div>
-    );
-  }
   return (
     <Section title="Day by Day Plan" className={CARD} gap="mb-2"
       actions={onReset && <button type="button" className="text-sm text-emerald-700 underline" onClick={onReset}>Reset day ends</button>}>
@@ -684,7 +677,7 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
       })()}
 
       {/* Wide screens: one table */}
-      <div className="hidden lg:block overflow-x-auto">
+      <div className="hidden @3xl:block overflow-x-auto">
         <table className="w-full text-sm whitespace-nowrap [&_td]:px-1.5 [&_th]:px-1.5 [&_td]:py-1.5">
           <thead>
             <tr className="text-left text-slate-500">
@@ -729,12 +722,13 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
         </table>
       </div>
 
-      {/* Phones: a card per day */}
-      <div className="lg:hidden grid sm:grid-cols-2 gap-3">
+      {/* A narrow panel: a card per day, beside each other, so many days do not make a long page */}
+      <div ref={cards} className="@3xl:hidden -mx-1 flex snap-x snap-mandatory gap-3 overflow-x-auto px-1 pb-2">
         {rows.map(({ leg, i, dl, wx, daySections, water: wtr, shops, wps }) => (
           <div
             key={leg.day}
-            className={`rounded-xl border p-3 ${selected === leg.day ? 'border-emerald-500 bg-emerald-50' : 'border-slate-200'}`}
+            data-day={leg.day}
+            className={`shrink-0 snap-center rounded-xl border p-3 ${rows.length > 1 ? 'w-[88%] @lg:w-[47%]' : 'w-full'} ${selected === leg.day ? 'border-emerald-500 bg-emerald-50' : 'border-slate-200'}`}
             onClick={(e) => { if (!['INPUT', 'BUTTON'].includes(e.target.tagName)) onSelect(leg.day); }}
           >
             <div className="flex items-baseline justify-between gap-2">
@@ -746,11 +740,11 @@ function DaySplit({ legs, water, groupSize, totalKm, selected, onSelect, onEndKm
         ))}
       </div>
 
-      <p className="text-xs text-slate-500 mt-3">
+      <Note>
         Type where a day ends (km) and press Enter; the days after it are planned again from there. A day end you type is marked &ldquo;fixed&rdquo; and no longer follows the plan settings; its × makes it automatic again. The other days follow the plan (daylight, and the max hours or km per day).
-        {groupSize > 1 ? 'Water per person' : 'Water'}: hiking + ascent + the night after that day. Temperature and rain are for the hiking hours (Weather tab).
-        Click a climb (C) or descent (D) to see it on Elevation &amp; Map. Sunrise and sunset are on day 1 at the end of its stage.
-      </p>
+        Water (per person): hiking + ascent + the night after that day. Temperature and rain are for the hiking hours (see Weather).
+        Click a climb (C) or descent (D) to see it on the map and the profile. Sunrise and sunset are on day 1 at the end of its stage.
+      </Note>
     </Section>
   );
 }
@@ -845,7 +839,7 @@ function WeatherDetail({ d }) {
       <p className="text-xs text-slate-500">
         {sourceNote(d.weather)} at km {fmt((d.fromKm + d.toKm) / 2, 1)} ({Math.round(d.elevation)} m).
       </p>
-      <dl className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-3">
+      <dl className="mt-3 grid grid-cols-2 @lg:grid-cols-4 gap-3">
         <Stat label="While hiking" value={`${fmt(w.minTemp)} to ${fmt(w.maxTemp)} °C`} note={describeCode(w.code).label} />
         <Stat label="Rain while hiking" value={`${fmt(w.rainChance)} % · ${fmt(w.precip, 1)} mm`} note={`Whole day ${dayPrecip.toFixed(1)} mm`} />
         <Stat label="Wind while hiking" value={`${fmt(w.wind)} km/h`} note={`Gusts ${fmt(w.gust)} km/h`} />
@@ -912,7 +906,40 @@ function WeatherDetail({ d }) {
   );
 }
 
-function WeatherSection({ state }) {
+// When the weather was loaded, and a note when it could not be renewed. days: with weather
+const loadedText = (at) => {
+  const date = new Date(at);
+  const today = date.toDateString() === new Date().toDateString();
+  return `${today ? 'today' : `on ${date.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}`} at ${clock24(date)}`;
+};
+const oldestWeather = (days) => days.filter((d) => d.weather).reduce((least, d) => Math.min(least, d.weather.at ?? 0), Infinity);
+// The warning of the Weather tile when weather more than a day old could not be renewed
+function dayOldWeather({ days, renewing }) {
+  const at = oldestWeather(days);
+  if (renewing || !days.some((d) => d.old) || Date.now() - at < 86400000) return '';
+  return at ? `Weather loaded ${loadedText(at)}, not renewed yet` : 'Weather loaded some time ago, not renewed yet';
+}
+function WeatherAge({ days, renewing, onAgain }) {
+  const connection = useConnection();
+  const at = oldestWeather(days);
+  if (at === Infinity) return null;
+  const old = days.some((d) => d.old);
+  if (old && !renewing) {
+    const from = at ? `The weather below was loaded ${loadedText(at)}.` : 'The weather below was loaded some time ago.';
+    return (
+      <p className="mb-3 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 px-3 py-2 text-sm">
+        {connection === 'online' ? `The weather service did not answer. ${from} The app tries again by itself.` : `${offlineText(connection)} ${from} It is renewed when you are connected again.`}
+      </p>
+    );
+  }
+  return (
+    <p className="mb-3 text-xs text-slate-500">
+      {old ? 'Loading the latest weather…' : <>Loaded {loadedText(at)}.{connection === 'online' && !renewing && <>{' '}<button type="button" className="text-sky-700 underline" onClick={onAgain}>Load again</button></>}</>}
+    </p>
+  );
+}
+
+function WeatherSection({ state, onAgain }) {
   const [selected, setSelected] = useState(1);
   const days = state.status === 'ok' ? state.days : [];
   const current = days.find((d) => d.day === selected) ?? days[0];
@@ -923,7 +950,8 @@ function WeatherSection({ state }) {
       {state.status === 'error' && <WeatherMissing what="The weather" />}
       {state.status === 'ok' && (
         <>
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+          <WeatherAge days={days} renewing={state.renewing} onAgain={onAgain} />
+          <div className="grid grid-cols-2 @lg:grid-cols-3 @3xl:grid-cols-4 gap-3">
             {days.map((d) => <WeatherCard key={d.day} d={d} selected={current?.day === d.day} onSelect={() => setSelected(d.day)} />)}
           </div>
           <p className="text-xs text-slate-500 mt-2">Temperatures, rain and warnings on the cards are for the hiking hours. Click a day for every hour of it.</p>
@@ -940,6 +968,9 @@ function WeatherSection({ state }) {
 
 // Requests for shared plans; without an answer after a while, the app goes on without the online storage
 const sendShare = (url, options) => netFetch(url, { ...options, signal: AbortSignal.timeout(30000) });
+
+const LEAST_PROFILE = 84; // px: heading and a flat graph
+const LEAST_MAP = 110; // px that always stay for the map
 
 export default function TrailAnalyzer() {
   const [loading, setLoading] = useState(false);
@@ -976,10 +1007,8 @@ export default function TrailAnalyzer() {
   // The trail point under the mouse, in either the graph or the map: { index, source: 'chart' | 'map' }
   const [hover, setHover] = useState(null);
   // Map and elevation graph fill the browser window; everything else is hidden
-  const [maximized, setMaximized] = useState(false);
   // Litres per hour per person typed by the user; null = use the value from the temperature
   const [lphOverride, setLphOverride] = useState(null);
-  const [groupSize, setGroupSize] = useState(1);
   // Plan mode (#28, #29, #66, #70, #75): 'km' (stop at a max distance per day; the default), 'hours' (stop at a
   // max hiking time per day) or 'daylight' (hike from morning to evening: day 1 from the planned start, next days
   // from "Next days start at", every day until sunset minus "Stop hiking before sunset", which limits the other modes too).
@@ -1003,8 +1032,8 @@ export default function TrailAnalyzer() {
   const [waterPointsTry, setWaterPointsTry] = useState(0);
   // Online data (weather, hike temperature, countries) by request, saved with the plan (#63)
   const netCacheRef = useRef({ weather: {}, countries: {} });
-  const [planRestored, setPlanRestored] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [weatherSince, setWeatherSince] = useState(0); // weather loaded before this moment (ms) is loaded again
   const online = useConnection() === 'online';
   // Parameter sets (#63)
   const [paramSets, setParamSets] = useState(() => loadParamSets(FACTORY_PARAMS));
@@ -1047,7 +1076,10 @@ export default function TrailAnalyzer() {
   const [legendOpen, setLegendOpen] = useState(() => {
     try { return localStorage.getItem('mapLegendShown') === '1'; } catch { return false; }
   });
+  // Over the whole screen the legend is open, unless that is a phone's; that is not remembered
+  const [fullLegend, setFullLegend] = useState(() => window.innerWidth >= 640 && window.innerHeight >= 600);
   const toggleLegend = (open) => {
+    if (full) { setFullLegend(open); return; }
     setLegendOpen(open);
     try { localStorage.setItem('mapLegendShown', open ? '1' : '0'); } catch { /* no storage */ }
   };
@@ -1056,20 +1088,17 @@ export default function TrailAnalyzer() {
   const [resupplyTry, setResupplyTry] = useState(0);
   const [resupplyCache, setResupplyCache] = useState(null);
   const [rsHiddenGroups, setRsHiddenGroups] = useState(() => loadFilters().rsHiddenGroups ?? []);
-  // Types and confidence levels hidden, for the fixed Israel resupply dataset (#97)
-  const [rsHiddenTypes, setRsHiddenTypes] = useState(() => loadFilters().rsHiddenTypes ?? []);
   const [rsHiddenConfidence, setRsHiddenConfidence] = useState(() => loadFilters().rsHiddenConfidence ?? []);
   // Water points as loaded from OpenStreetMap, kept with the saved plan (#59): { fetchedAt, points } | null
   const [waterCache, setWaterCache] = useState(null);
-  // The offline Israel lists can also be chosen while the online search works (#97); saved with the plan
-  const [waterOffline, setWaterOffline] = useState(false);
-  const [resupplyOffline, setResupplyOffline] = useState(false);
   // Countries the trail passes through (#49): { status: 'idle' | 'loading' | 'ok' | 'error', list: [{ code, name }] }
   const [countries, setCountries] = useState({ status: 'idle', list: [] });
   // Water point filters (#25): types shown and maximum distance off the trail
   const [wpHiddenTypes, setWpHiddenTypes] = useState(() => loadFilters().wpHiddenTypes ?? []);
-  // Confidence levels hidden, for the fixed Israel dataset (#93)
+  // Confidence levels hidden (#93)
   const [wpHiddenConfidence, setWpHiddenConfidence] = useState(() => loadFilters().wpHiddenConfidence ?? []);
+  // The other lines of the legend hidden: 'true', 'null', 'false' (drinkable, unknown, not drinking water)
+  const [wpHiddenQuality, setWpHiddenQuality] = useState(() => loadFilters().wpHiddenQuality ?? []);
   const [wpMaxM, setWpMaxM] = useState(() => loadFilters().wpMaxM ?? WATER_POINT_FILTER_DEFAULT_M);
   // Map layers switched off in the map's layer menu (#85)
   // Layer names were renamed (Water points -> Water pts, Resupply -> Resupply pts); saved choices follow
@@ -1077,34 +1106,50 @@ export default function TrailAnalyzer() {
   const [hiddenOverlays, setHiddenOverlays] = useState(() => (loadFilters().hiddenOverlays ?? []).map((n) => OVERLAY_RENAMES[n] ?? n));
   // The filters belong to the person, not to the plan (#85): changing one saves it in this browser, and every
   // plan opens with them. Only a shared read-only plan shows the filters it was shared with.
-  const FILTER_SETTERS = { wpHiddenTypes: setWpHiddenTypes, wpHiddenConfidence: setWpHiddenConfidence, wpMaxM: setWpMaxM, rsHiddenGroups: setRsHiddenGroups, rsHiddenTypes: setRsHiddenTypes, rsHiddenConfidence: setRsHiddenConfidence, hideSprings: setHideSprings, baseLayer: setBaseLayer, hiddenOverlays: setHiddenOverlays };
+  const FILTER_SETTERS = { wpHiddenTypes: setWpHiddenTypes, wpHiddenConfidence: setWpHiddenConfidence, wpHiddenQuality: setWpHiddenQuality, wpMaxM: setWpMaxM, rsHiddenGroups: setRsHiddenGroups, rsHiddenConfidence: setRsHiddenConfidence, hideSprings: setHideSprings, baseLayer: setBaseLayer, hiddenOverlays: setHiddenOverlays };
   const changeFilter = (key, value) => { FILTER_SETTERS[key](value); saveFilter(key, value); };
   const openFilters = (st, shared) => {
     const mine = shared ? {} : loadFilters();
     setWpHiddenTypes(mine.wpHiddenTypes ?? st.wpHiddenTypes ?? []);
     setWpHiddenConfidence(mine.wpHiddenConfidence ?? st.wpHiddenConfidence ?? []);
+    setWpHiddenQuality(mine.wpHiddenQuality ?? st.wpHiddenQuality ?? []);
     setWpMaxM(mine.wpMaxM ?? st.wpMaxM ?? WATER_POINT_FILTER_DEFAULT_M);
     setRsHiddenGroups(mine.rsHiddenGroups ?? st.rsHiddenGroups ?? []);
-    setRsHiddenTypes(mine.rsHiddenTypes ?? st.rsHiddenTypes ?? []);
     setRsHiddenConfidence(mine.rsHiddenConfidence ?? st.rsHiddenConfidence ?? []);
     setHideSprings(mine.hideSprings ?? st.hideSprings ?? true);
   };
-  // Screens (#28, #107), see STEP; Hike Plan Parameters is a sheet on top
-  const [step, setStep] = useState(STEP.start);
-  // The hike in the Route step: a new one (loaded: null), or the one that was loaded, see firstDraft in PlanHike.jsx
+  // One screen: the map stays, and one panel at a time opens beside it (on a phone: below it)
+  // tile: 'plans' | 'route' | 'time' | 'days' | 'climbs' | 'weather' | 'water' | 'ontrail', or null for none
+  const [openedTile, setTile] = useState('plans');
+  // Only the map and the elevation profile. The panel that was open comes back afterwards
+  const [full, setFull] = useState(false);
+  const tile = full ? null : openedTile;
+  const [bigPanel, setBigPanel] = useState(false);
+  const [editRoute, setEditRoute] = useState(false); // whether a tap on the map changes the route
+  const [comparing, setComparing] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(true);
+  // Which part of the screen's height the elevation profile takes: { wide, narrow }, remembered on this device
+  const [profileShares, setProfileShares] = useState(() => { try { return JSON.parse(localStorage.getItem('profileShares')) ?? {}; } catch { return {}; } });
+  const [routeSlot, setRouteSlot] = useState(null); // where the planner puts its settings and routes
+  const [rootRef, box] = useBoxSize();
+  const wide = box.w >= 900 || (box.w > box.h && box.h < 600 && box.w >= 560); // the panel is beside the map
+  const openTile = (id) => {
+    setComparing(false);
+    setTile(id);
+    if (id === null) setBigPanel(false); else setEditRoute(id === 'route');
+  };
+  const pressTile = (id) => openTile(tile === id && !comparing ? null : id);
+  // The hike being planned or edited: a new one (loaded: null), or the one that was loaded, see firstDraft in PlanHike.jsx
   const [session, setSession] = useState(NEW_HIKE);
-  const [planning, setPlanning] = useState(false); // "Plan a new hike" was opened, so the Route step can be shown
   // The route Details and Results are about: { id of its session, route, planner (saved with the plan) }, and the
   // route the Route step shows now. While they differ, Details and Results cannot be opened.
   const [current, setCurrent] = useState(null);
   // Lines the person drew where the map has no path are dashed on the maps of Results too
   const drawnRoute = current?.route?.marks?.drawn.length ? current.route : null;
   const [shownRoute, setShownRoute] = useState(null);
-  const [canGoOn, setCanGoOn] = useState(false); // whether the Route step has a route that Details can take over
+  const [canGoOn, setCanGoOn] = useState(false); // whether there is a route that is not being changed now
   const onShown = useCallback((route, ok) => { setShownRoute(route); setCanGoOn(ok); }, []);
   const plannerRef = useRef(null);
-  useEffect(() => { window.scrollTo({ top: 0 }); }, [step]);
-  const [tab, setTab] = useState('overview');
   const [showParams, setShowParams] = useState(false);
   // Menu at the top right: the actions that are rarely used, landscape view and dark mode
   const [menuOpen, setMenuOpen] = useState(false);
@@ -1135,18 +1180,6 @@ export default function TrailAnalyzer() {
   // Printable plan report (#34), shown instead of the app
   const [showReport, setShowReport] = useState(null); // the time the report was opened, or null
 
-  useEffect(() => {
-    if (!maximized) return undefined;
-    const onKey = (e) => { if (e.key === 'Escape') setMaximized(false); };
-    window.addEventListener('keydown', onKey);
-    const overflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      window.removeEventListener('keydown', onKey);
-      document.body.style.overflow = overflow;
-    };
-  }, [maximized]);
-
   const handleFileUpload = (event) => {
     loadFile(event.target.files?.[0]);
     event.target.value = ''; // picking the same file again reloads it
@@ -1154,12 +1187,15 @@ export default function TrailAnalyzer() {
 
   // Drag and drop onto the file field
   const [dragOver, setDragOver] = useState(false);
+  const hasFile = (event) => [...(event.dataTransfer?.types ?? [])].includes('Files');
   const handleDragOver = (event) => {
+    if (!hasFile(event)) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = 'copy';
     setDragOver(true);
   };
   const handleDrop = (event) => {
+    if (!hasFile(event)) return;
     event.preventDefault();
     setDragOver(false);
     loadFile(event.dataTransfer.files?.[0]);
@@ -1181,6 +1217,7 @@ export default function TrailAnalyzer() {
     if (window.location.hash.startsWith(PAIR_PREFIX)) window.history.replaceState(null, '', window.location.pathname + window.location.search);
   }, []);
   const [sharedFile, setSharedFile] = useState(null);
+  const takeTurn = useRef(0); // counts the routes and files opened, so that a slow one does not replace a later one
   // Compare tab: the second trail, { file, plan (the saved plan it came from, or null), name, analysis, reversed,
   // water, resupply } or null. Kept until another trail is opened; not saved with the plan.
   const [second, setSecond] = useState(null);
@@ -1266,10 +1303,11 @@ export default function TrailAnalyzer() {
     setShownRoute(route);
   };
   // Reads a GPX or FIT file and shows its trail in the Route step. With `restore` (a saved plan) its settings are
-  // put back. `planned`: the file is a route of the Route step, { route, name, planner }: go on to Details.
-  const loadFile = async (file, restore = null, fromLink = false, planned = null) => {
+  // put back. Routes of the planner are taken over by takeRoute.
+  const loadFile = async (file, restore = null, fromLink = false) => {
     if (!file) return;
     if (isBackupFile(file)) { await restoreBackup(file); return; }
+    takeTurn.current += 1; // a route on its way to the results is not wanted any more
     let locked = fromLink || Boolean(restore?.readOnly);
     setReadOnly(locked);
     setShowParams(false);
@@ -1312,41 +1350,31 @@ export default function TrailAnalyzer() {
       }
       setFoundHeights(heights);
       setReversed(Boolean(restore?.settings?.reversed));
-      setWaterOffline(Boolean(restore?.settings?.waterOffline));
-      setResupplyOffline(Boolean(restore?.settings?.resupplyOffline));
       // Weather and other online data saved with the plan (#63), so it opens without internet
-      // A route changed without a connection goes on with the data of the trail it was made from
-      const carry = Boolean(planned) && !isOnline() && current?.id === session.id;
-      if (!carry) netCacheRef.current = restore?.net ? { ...restore.net } : { weather: {}, countries: {} };
-      setPlanRestored(Boolean(restore));
+      onlineDelay.current = 0;
+      waterAlong.current = result ? waterLine(result.points) : null;
+      resupplyAlong.current = waterAlong.current;
+      netCacheRef.current = restore?.net ? { ...restore.net } : { weather: {}, countries: {} };
       setRefreshKey(0);
       if (!restore) { setStartKm(0); setLocating(null); }
       openFilters(restore?.settings ?? {}, locked);
       // A saved plan brings its water points, unless they are older than WATER_CACHE_DAYS (#59)
-      if (!carry) {
-        const cached = freshPoints(restore?.water);
-        setWaterCache(cached && { ...cached, restored: true });
-        const rsCached = freshPoints(restore?.resupply);
-        setResupplyCache(rsCached && { ...rsCached, restored: true });
-      }
+      setWaterCache(freshPoints(restore?.water, WATER_LIST_VERSION));
+      setResupplyCache(freshPoints(restore?.resupply, RESUPPLY_LIST_VERSION));
       setReverseDraft(null);
       setSecond(null);
       setSecondError('');
       setFound(null);
       setAnalysis(result);
-      if (planned) {
-        setTrailName(planned.name);
-        setCurrent({ id: session.id, route: planned.route, planner: planned.planner });
-      } else if (result) {
+      if (result) {
         const back = Boolean(restore?.settings?.reversed);
         openSession(back ? reverseAnalysis(result) : result, restore?.settings?.trailName || nameOfFile(file.name), back ? null : restore?.planner ?? null);
       }
       if (result && restore) {
         applySettings(restore.settings, restore.dayEnds, result);
-        setTab('overview');
       }
-      // A shared link shows its results at once; everything else goes through the steps in order
-      if (result) setStep(fromLink || restore?.shownAtOnce ? STEP.results : planned ? STEP.details : STEP.route);
+      // On a phone the map, the profile and the bar with the results have the whole screen; beside the map there is room
+      if (result) openTile(wide ? 'time' : null);
     } catch {
       setError('Could not read this file. Use a GPX file or a Garmin FIT course or activity file.');
       setAnalysis(null);
@@ -1394,7 +1422,7 @@ export default function TrailAnalyzer() {
       }));
       setFound({ list: read, a: picks[0], b: picks[1] ?? null, c: picks[2] ?? null });
     } else setFound(null);
-    setStep(STEP.compare);
+    setComparing(true);
   };
   // Opens Compare from Start with the plans ticked there, each with its own settings
   const comparePlans = async () => {
@@ -1408,22 +1436,73 @@ export default function TrailAnalyzer() {
     if (bad.length) { setError(`Could not read ${bad.map((p) => p.trailName || p.fileName).join(' and ')}.`); return; }
     setSecondError('');
     setFound({ ownSettings: true, list: items, a: 0, b: 1, c: items.length > 2 ? 2 : null });
-    setStep(STEP.compare);
+    setComparing(true);
   };
-  // Details takes over a route of the Route step
-  const planRouteFound = ({ file, startAt, route, name, planner }) => {
-    // Nothing changed: keep the file and the details that were filled in
-    if (analysis && current?.id === session.id && route === current.route) { if (!readOnly) setTrailName(name); setStep(STEP.details); return; }
-    if (startAt) { setStartDateTime(startAt); setPlanMode('daylight'); }
-    loadFile(file, null, false, { route, name, planner });
+  // ---------- Live: the results follow the route on the map ----------
+  // What belongs to a route is kept while the app is open, so going back to it (undo, or another of the routes found) shows
+  // its results at once, and a file that was changed and changed back is still the file with its recorded times
+  const keptRoutes = useRef(new WeakMap());
+  const plannedRoutes = useRef(new WeakSet()); // made in the planner, not opened from a file or the lists
+  const usedStart = useRef(null); // the search whose start time was taken over already
+  const onlineDelay = useRef(0); // how long to wait before water and resupply are asked for: a route may change again
+  const waterAlong = useRef(null); // the line the water points in waterCache were loaded along
+  const resupplyAlong = useRef(null); // the same for the resupply points
+  const takeRoute = async ({ file, startAt, route, name, planner }) => {
+    const turn = ++takeTurn.current;
+    if (current && analysis) {
+      keptRoutes.current.set(current.route, {
+        fileAnalysis, loadedFile, fileName, trailName, readOnly, foundHeights, reversed, waterCache, resupplyCache,
+        startKm, dayEndsState, planner: current.planner, net: netCacheRef.current, waterAlong: waterAlong.current, resupplyAlong: resupplyAlong.current,
+      });
+    }
+    if (startAt && planner.result.req !== usedStart.current) {
+      usedStart.current = planner.result.req;
+      setStartDateTime(startAt);
+      setPlanMode('daylight');
+    }
+    const kept = keptRoutes.current.get(route);
+    const show = (k) => {
+      setError(''); setHover(null); setLocating(null); setReverseDraft(null);
+      setLoadedFile(k.loadedFile); setFileName(k.fileName); setTrailName(k.trailName); setReadOnly(k.readOnly); setFoundHeights(k.foundHeights);
+      setReversed(k.reversed); setWaterCache(k.waterCache); setResupplyCache(k.resupplyCache);
+      setStartKm(k.startKm); if (k.dayEndsState) setDayEndsState(k.dayEndsState);
+      netCacheRef.current = k.net; waterAlong.current = k.waterAlong; resupplyAlong.current = k.resupplyAlong;
+      if (!k.waterCache) setWaterPoints({ status: 'loading', points: [] });
+      if (!k.resupplyCache) setResupply({ status: 'loading', points: [] });
+      setAnalysis(k.fileAnalysis);
+      setCurrent({ id: session.id, route, planner });
+    };
+    if (kept) { onlineDelay.current = 0; show(kept); return; }
+    try {
+      let { analysis: result } = await readTrailFile(file, file.name);
+      const heights = result && !hasHeights(result) && isOnline() ? await findHeights(result) : null;
+      if (turn !== takeTurn.current) return;
+      if (!result) { setError('The results of this route could not be worked out.'); return; }
+      if (heights) result = putHeights(result, heights);
+      if (readOnly) openFilters({}, false);
+      plannedRoutes.current.add(route);
+      const sameHike = current?.id === session.id;
+      // Without a connection the data of the route it was made from goes on; with one, points loaded along a route close to it do
+      const nearby = sameHike && waterCache && (!isOnline() || waterCovers(waterAlong.current, result.points));
+      const closeShops = sameHike && resupplyCache && (!isOnline() || waterCovers(resupplyAlong.current, result.points));
+      onlineDelay.current = 2500;
+      show({
+        fileAnalysis: result, loadedFile: file, fileName: file.name, trailName: name, readOnly: false, foundHeights: heights, reversed: false,
+        waterCache: nearby ? waterCache : null, resupplyCache: closeShops ? resupplyCache : null,
+        startKm: 0, dayEndsState: null, net: sameHike ? netCacheRef.current : { weather: {}, countries: {} }, waterAlong: nearby ? waterAlong.current : waterLine(result.points), resupplyAlong: closeShops ? resupplyAlong.current : waterLine(result.points),
+      });
+    } catch {
+      if (turn === takeTurn.current) setError('The results of this route could not be worked out.');
+    }
   };
 
   // Every setting a saved plan keeps (#43)
   const planSettings = {
     trailName, startDateTime, planMode, maxDayHours, maxDayKm, movingSpeed, breakPerKm, breakPer100m,
-    packWeight, packBreakRate, bodyWeightText, lphOverride, groupSize, hideSprings, morningStart,
-    stopBeforeSunset, overnightLitres, ascentMl, wpHiddenTypes, wpHiddenConfidence, wpMaxM, reversed, rsHiddenGroups, rsHiddenTypes, rsHiddenConfidence,
-    waterOffline, resupplyOffline, startKm, paramSet: activeSet, calibration,
+    packWeight, packBreakRate, bodyWeightText, lphOverride,
+    groupSize: 1, // water is always for one person; still written, so that plans count as unchanged and other versions can read them
+    hideSprings, morningStart, stopBeforeSunset, overnightLitres, ascentMl, wpHiddenTypes, wpHiddenConfidence, wpHiddenQuality, wpMaxM, reversed, rsHiddenGroups, rsHiddenConfidence,
+    startKm, paramSet: activeSet, calibration,
     ...(packSlowdown && { packSlowdown }),
   };
   const applySettings = (st = {}, ends = [], result = null) => {
@@ -1432,7 +1511,7 @@ export default function TrailAnalyzer() {
     set(st.maxDayHours, setMaxDayHours); set(st.maxDayKm, setMaxDayKm); set(st.movingSpeed, setMovingSpeed);
     set(st.breakPerKm, setBreakPerKm); set(st.breakPer100m, setBreakPer100m); set(st.packWeight, setPackWeight);
     set(st.packBreakRate, setPackBreakRate); set(st.bodyWeightText, setBodyWeightText); setGivenSlowdown(st.packSlowdown ?? null); set(st.lphOverride, setLphOverride);
-    set(st.groupSize, setGroupSize); set(st.morningStart, setMorningStart);
+    set(st.morningStart, setMorningStart);
     set(st.stopBeforeSunset, setStopBeforeSunset); set(st.overnightLitres, setOvernightLitres); set(st.ascentMl, setAscentMl);
     set(st.paramSet, setActiveSet); setCalibration(st.calibration ?? null);
     setStartKm(Number(st.startKm) > 0 ? Number(st.startKm) : 0);
@@ -1460,14 +1539,16 @@ export default function TrailAnalyzer() {
       return [];
     }
   };
-  // Closes the open plan. A route that is being planned beside it stays
+  // Closes the open plan, with its route on the map
   const closePlan = () => {
     setLoadedFile(null);
     setAnalysis(null);
     setCurrent(null);
-    if (step === STEP.route && session.id !== current?.id) return;
-    setSession(NEW_HIKE);
-    setStep(STEP.start);
+    takeTurn.current += 1;
+    if (session.id !== current?.id) return;
+    forgetDraft(session.id);
+    setSession({ ...NEW_HIKE, key: `new ${Date.now()}` });
+    openTile('plans');
   };
   const BIN_FAILED = { error: 'Nothing was deleted, because the plans could not be moved to the bin. The storage of this browser may be full: empty the bin or delete recent plans first.' };
   // Returns the ids in the bin, or null when it did not work. An open plan is closed, or its next automatic save would bring it back
@@ -1566,12 +1647,14 @@ export default function TrailAnalyzer() {
 
   // Zoom of the elevation profile (#103): [fromKm, toKm], or null for the whole trail; reset by a new trail.
   // Mouse: drag across the graph to zoom to that part, Ctrl + scroll (or a touchpad pinch) zooms, Shift + scroll
-  // moves along. Phone: pinch with two fingers, and move them to go along. The map follows the profile.
+  // moves along. Phone: pinch with two fingers, and move them to go along.
+  // The map and the profile show the same part, see KeepTogether. by: 'graph', 'map' or 'focus', what asked for it.
   const [profZoomState, setProfZoomState] = useState({ for: null, range: null });
-  const profZoom = profZoomState.for === analysis ? profZoomState.range : null;
+  const zoomNow = profZoomState.for === analysis ? profZoomState : null;
+  const profZoom = zoomNow?.range ?? null;
   const zoomRef = useRef(null);
   useEffect(() => { zoomRef.current = { range: profZoom, total: s?.totalDistance ?? 0, analysis }; });
-  const setProfZoom = useCallback((range) => setProfZoomState({ for: zoomRef.current.analysis, range }), []);
+  const setProfZoom = useCallback((range, by = 'graph') => setProfZoomState({ for: zoomRef.current.analysis, range, by }), []);
   const [profileEl, setProfileEl] = useState(null);
   useProfileRelease(profileEl, analysis);
   const [dragSel, setDragSel] = useState(null);
@@ -1728,8 +1811,6 @@ export default function TrailAnalyzer() {
   const [selectedSectionState, setSelectedSectionState] = useState({ for: null, id: null });
   // Water point picked in the table on Elevation & Map (#46); cleared when another trail loads
   const [selectedWaterState, setSelectedWaterState] = useState({ for: null, id: null });
-  const elevationTopRef = useRef(null);
-  const mapBoxRef = useRef(null);
   const selectedSectionId = selectedSectionState.for === analysis ? selectedSectionState.id : null;
   // Selecting a key climb or descent also selects its hiking day and clears a picked water point (#51)
   const selectSection = (id) => {
@@ -1744,18 +1825,25 @@ export default function TrailAnalyzer() {
   // From the Key Climbs and Descents list: select it, then bring the map (zoomed to it) into view (#49)
   const openSectionOnMap = (id) => {
     selectSection(id);
-    setSectionOpen(MAP_SECTION, true);
-    if (selectedSectionId !== id) setTimeout(() => mapBoxRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 0);
   };
   const arrows = useMemo(() => directionArrows(analysis?.points ?? []), [analysis]);
   // The selected key section is highlighted on the profile and map; days have their own bands (#30)
   const highlight = selectedSection ? { ...selectedSection, label: selectedSection.id, color: SECTION_COLOR[selectedSection.kind] } : null;
   const multiDay = effectiveDays > 1 && weatherDays.length > 1;
+  // The chosen day stands out on the map: its part of the route gets a white line with a dark edge, all else fades.
+  // Not while the route is edited, where every part matters the same.
+  const shownLeg = editRoute ? null : selectedLeg;
+  const legLine = useMemo(() => {
+    if (!shownLeg || !analysis) return null;
+    const pts = analysis.points.slice(shownLeg.fromIndex, shownLeg.toIndex + 1);
+    return pts.length < 2 ? null : { positions: pts.map((p) => [p.lat, p.lon]), lines: buildTrailLines(pts, analysis.slopes.slice(shownLeg.fromIndex, shownLeg.toIndex)) };
+  }, [shownLeg, analysis]);
+  const faded = (km) => (legLine && (km < shownLeg.fromKm || km > shownLeg.toKm) ? FADED : 1);
   const isLoop = isLoopTrail(data);
   // A click on the elevation profile (#51): a water point within 250 m of it, else the key climb or
   // descent under it, else the hiking day under it. Selected everywhere on the screen.
-  // What the elevation profile shows (#70): climbs, descents, water and resupply points can be hidden from the
-  // legend below it; remembered on this device
+  // What the elevation profile and the map show (#70): climbs, descents, water and resupply points can be hidden
+  // in the map's legend; remembered on this device. The two kinds of points are also layers in the map's layer menu.
   const [profileHidden, setProfileHidden] = useState(() => {
     try { return JSON.parse(localStorage.getItem('profileHidden') || '[]'); } catch { return []; }
   });
@@ -1764,12 +1852,20 @@ export default function TrailAnalyzer() {
     try { localStorage.setItem('profileHidden', JSON.stringify(next)); } catch { /* no storage */ }
     return next;
   });
-  // Hiding climbs or descents also lets go of a selected one, so its highlight goes too (#83)
+  const isHidden = (key) => (OVERLAY_OF[key] ? hiddenOverlays.includes(OVERLAY_OF[key]) : profileHidden.includes(key));
+  const showOverlay = (name, show) => changeFilter('hiddenOverlays', show ? hiddenOverlays.filter((x) => x !== name) : [...new Set([...hiddenOverlays, name])]);
+  // Hiding also lets go of a selected climb, descent or point, so its highlight goes too (#83)
   const showOnProfile = (key, show) => {
+    if (OVERLAY_OF[key]) {
+      showOverlay(OVERLAY_OF[key], show);
+      if (!show) setSelectedWaterState({ for: analysis, id: null });
+      return;
+    }
     toggleProfile(key, show);
     if (!show && selectedSection?.kind === key) setSelectedSectionState({ for: analysis, id: null });
   };
-  const handleChartClick = (state) => {
+  const handleChartClick = (state, event) => {
+    if (event?.detail > 1) return; // the second click of a double-click, which shows the whole trail
     if (suppressClickRef.current) { suppressClickRef.current = false; return; }
     const index = Number(state?.activeTooltipIndex);
     const km = Number.isInteger(index) && data[index] ? data[index].distance : null;
@@ -1778,41 +1874,57 @@ export default function TrailAnalyzer() {
       .map((wp) => ({ wp, d: Math.abs(wp.atKm - km) }))
       .filter((x) => x.d <= 0.25)
       .sort((a, b) => a.d - b.d)[0];
-    if (near) { pickWater(near.wp.id, false); return; }
+    if (near) { pickWater(near.wp.id); return; }
     const sec = profSections.find((x) => km >= x.fromKm && km <= x.toKm);
     if (sec) { selectSection(sec.id); return; }
     const day = weatherDays.length > 1 ? weatherDays.find((d) => km >= d.fromKm && km <= d.toKm) : null;
     if (day) pickDay(day.day);
   };
-  // Picking a day selects it on the profile, the map and the day chips, and zooms the map to it (#51)
-  // The day chips toggle; clicking a day on the profile or the map only selects it. The screen stays where it is (#89)
-  const pickDay = (day, toggle = true) => {
-    const next = toggle && selectedDay === day ? null : day;
-    setSelectedDay(next);
+  // Picking a day selects it on the profile, the map and the day chips, and zooms the map and the profile to it (#51).
+  // Picking it again, anywhere, shows the whole trail. The screen stays where it is (#89)
+  const pickDay = (day) => {
+    setSelectedDay(selectedDay === day && !selectedSection ? null : day); // from a climb, first its whole day
     setSelectedSectionState({ for: analysis, id: null });
     setSelectedWaterState({ for: analysis, id: null });
   };
+  const showWhole = () => {
+    setSelectedDay(null);
+    setSelectedSectionState({ for: analysis, id: null });
+    setSelectedWaterState({ for: analysis, id: null });
+    setProfZoom(null);
+  };
   // What the map zooms to: the selected climb or descent, else the selected day (#51)
   const mapFocus = selectedSection
-    ? { key: `s-${selectedSection.id}`, fromIndex: selectedSection.fromIndex, toIndex: selectedSection.toIndex }
-    : selectedLeg ? { key: `d-${selectedLeg.day}-${selectedLeg.fromIndex}-${selectedLeg.toIndex}`, fromIndex: selectedLeg.fromIndex, toIndex: selectedLeg.toIndex } : null;
+    ? { key: `s-${selectedSection.id}`, fromIndex: selectedSection.fromIndex, toIndex: selectedSection.toIndex, around: 0.3 }
+    : selectedLeg ? { key: `d-${selectedLeg.day}-${selectedLeg.fromIndex}-${selectedLeg.toIndex}`, fromIndex: selectedLeg.fromIndex, toIndex: selectedLeg.toIndex, around: 0 } : null;
   const daylight = useMemo(() => planDaylight(weatherDays, stopBeforeSunset), [weatherDays, stopBeforeSunset]);
   const finishAt = planFinish(daylight, timing);
   const [dayWeather, setDayWeather] = useState({ status: 'idle', days: [] });
-  const weatherRetry = useRetryKey(dayWeather.status === 'error' || dayWeather.days.some((d) => d.error));
+  const weatherRetry = useRetryKey(dayWeather.status === 'error' || (!dayWeather.renewing && dayWeather.days.some((d) => d.error || d.old)), fileAnalysis);
   useEffect(() => {
     const controller = new AbortController();
     const timer = setTimeout(() => {
       if (weatherDays.length === 0) { setDayWeather({ status: 'idle', days: [] }); return; }
-      setDayWeather((w) => ({ ...w, status: 'loading' }));
-      loadPlanWeather(weatherDays, netCacheRef, refreshKey, controller.signal)
+      // The saved weather shows until the latest is there
+      const saved = savedPlanWeather(weatherDays, netCacheRef);
+      setDayWeather((w) => (saved ? { status: 'ok', days: saved, renewing: true } : { ...w, status: 'loading' }));
+      loadPlanWeather(weatherDays, netCacheRef, weatherSince, controller.signal)
         .then((list) => setDayWeather({ status: 'ok', days: list }))
         .catch((e) => { if (e.name !== 'AbortError') setDayWeather({ status: 'error', days: [] }); });
     }, 800);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [weatherDays, refreshKey, weatherRetry]);
+  }, [weatherDays, weatherSince, weatherRetry]);
+  // An app that stays open: old weather is renewed when it comes back into view
+  useEffect(() => {
+    const look = () => {
+      if (document.visibilityState === 'visible' && isOnline() && dayWeather.days.some((d) => !d.error && weatherIsOld(d.weather, d.start, d.hours))) setWeatherSince(Date.now() - 1);
+    };
+    document.addEventListener('visibilitychange', look);
+    return () => document.removeEventListener('visibilitychange', look);
+  }, [dayWeather]);
+  const weatherAt = dayWeather.days.map((d) => d.weather?.at ?? 0).join();
 
-  const { knownTemps, dayLphFromTemp, lphFromTemp, litresPerHour, dayWater, water } = planWater(analysis, timing, weatherDays, dayWeather, { lphOverride, overnightLitres, ascentMl, groupSize });
+  const { knownTemps, dayLphFromTemp, lphFromTemp, litresPerHour, dayWater, water } = planWater(analysis, timing, weatherDays, dayWeather, { lphOverride, overnightLitres, ascentMl });
   const tempText = !knownTemps.length ? null
     : Math.max(...knownTemps) - Math.min(...knownTemps) < 0.1 ? `${knownTemps[0].toFixed(1)} °C`
       : `${Math.min(...knownTemps).toFixed(1)} to ${Math.max(...knownTemps).toFixed(1)} °C`;
@@ -1833,48 +1945,45 @@ export default function TrailAnalyzer() {
 
   // Springs follow the "Hide springs" setting (#29); the other types their tick boxes (#25)
   const isTypeShown = (type) => (type === SPRING ? !hideSprings : !wpHiddenTypes.includes(type));
-  const waterShown = (points) => points.filter((wp) => wp.offTrailM <= wpMaxM && isTypeShown(wp.type) && !wpHiddenConfidence.includes(wp.confidence));
+  const waterShown = (points) => points.filter((wp) => wp.offTrailM <= wpMaxM && isTypeShown(wp.type) && !wpHiddenConfidence.includes(waterKind(wp)) && !wpHiddenQuality.includes(waterKind(wp)));
   const shownWaterPoints = waterShown(waterPoints.points);
-  const fixedWater = waterPoints.status === 'ok' && waterPoints.fixedDate; // the fixed Israel dataset is shown (#93)
   const countOfType = (label) => waterPoints.points.filter((wp) => wp.type === label).length;
-  // The fixed dataset has many types: only those near this trail are listed
-  const waterTypeLabels = fixedWater ? ISRAEL_WATER_TYPES.filter((t) => countOfType(t) > 0) : WATER_TYPES.map(([, , label]) => label);
+  // Only the types near this trail are listed
+  const waterTypeLabels = WATER_TYPES.filter((t) => countOfType(t) > 0);
+  // Points come with a confidence, except in lists saved with older plans, which say whether the water is drinkable
+  const gradedWater = waterPoints.points.length === 0 || waterPoints.points.some((wp) => wp.confidence);
+  const gradedResupply = resupply.points.some((r) => r.confidence);
   // Resupply points shown (#57): same shape as water points (type = kind), with their group colour
-  // The fixed Israel dataset (#97) is filtered by its own types and by confidence instead of by group
-  const fixedResupply = resupply.status === 'ok' && resupply.fixedDate;
-  const resupplyShown = (points, fixed) => points.filter((r) => (fixed
-    ? !rsHiddenTypes.includes(r.kind) && !rsHiddenConfidence.includes(r.confidence)
-    : !rsHiddenGroups.includes(r.group))
-    && r.offTrailM <= (r.group === 'Village / town' ? PLACE_MAX_M : RESUPPLY_MAX_M));
-  const shownResupply = resupplyShown(resupply.points, fixedResupply)
-    .map((r) => ({ ...r, id: `r:${r.id}`, type: r.kind, color: r.confidence ? RESUPPLY_CONFIDENCE_COLOR[r.confidence] : RESUPPLY_COLOR[r.group] }));
-  const countOfKind = (label) => resupply.points.filter((r) => r.kind === label).length;
-  // Only the types of the fixed dataset found near this trail are listed
-  const resupplyTypeLabels = ISRAEL_RESUPPLY_TYPES.filter((t) => countOfKind(t) > 0);
-  const profWater = profileHidden.includes('water') ? [] : shownWaterPoints;
-  const profResupply = profileHidden.includes('resupply') ? [] : shownResupply;
-  const profSections = [...keySections.climbs, ...keySections.descents].filter((x) => !profileHidden.includes(x.kind));
+  const resupplyShown = (points) => points.filter((r) => !rsHiddenGroups.includes(r.group) && !(r.confidence && rsHiddenConfidence.includes(r.confidence)) && nearEnough(r));
+  const shownResupply = resupplyShown(resupply.points).map((r) => ({ ...r, id: `r:${r.id}`, type: r.kind, color: RESUPPLY_COLOR[r.group] }));
+  // The lines of the legend for water and resupply points, each with its checkbox: the legend and the Water panel share them
+  const switchIn = (filter, hidden, key) => ({ shown: !hidden.includes(key), show: (on) => changeFilter(filter, on ? hidden.filter((x) => x !== key) : [...new Set([...hidden, key])]) });
+  const confidenceKind = ([key, label]) => ({ key, label, shape: 'h-3 w-3 rounded-full', color: CONFIDENCE_COLOR[key], ...switchIn('wpHiddenConfidence', wpHiddenConfidence, key) });
+  const drinkableKind = ([key, label, short]) => ({ key, label, short, shape: 'h-3 w-3 rounded-full', color: WATER_POINT_COLOR[key], ...switchIn('wpHiddenQuality', wpHiddenQuality, key) });
+  const waterKinds = gradedWater ? [...CONFIDENCE.map(confidenceKind), drinkableKind(['false', 'Not drinking water'])]
+    : [['true', 'Drinking water', 'Yes'], ['null', 'Drinkable: unknown', 'Unknown'], ['false', 'Not drinking water', 'No']].map(drinkableKind);
+  const resupplyKinds = RESUPPLY_GROUPS.map(([key, color]) => ({ key, label: key, shape: 'mx-0.5 h-2.5 w-2.5 rotate-45', color, ...switchIn('rsHiddenGroups', rsHiddenGroups, key) }));
+  const profWater = isHidden('water') ? [] : shownWaterPoints;
+  const profResupply = isHidden('resupply') ? [] : shownResupply;
+  const profSections = [...keySections.climbs, ...keySections.descents].filter((x) => !isHidden(x.kind));
   // The point picked in a table, on the map or the graph: a water point or a resupply point
   const selectedWater = selectedWaterState.for === analysis
     ? [...shownWaterPoints, ...shownResupply].find((wp) => wp.id === selectedWaterState.id) ?? null : null;
   // A water point picked in the table, on the map or on the profile is shown in all three (#46, #51)
-  const pickWater = (id, scroll = true) => {
+  const pickWater = (id) => {
     setSelectedWaterState({ for: analysis, id: selectedWater?.id === id ? null : id });
-    if (scroll) setSectionOpen(MAP_SECTION, true);
-    if (scroll && selectedWater?.id !== id) elevationTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
   // Resupply points on each hiking day (#57)
   const resupplyOnDay = (d, i) => shownResupply.filter((wp) => wp.atKm >= d.fromKm && (i === weatherDays.length - 1 ? wp.atKm <= d.toKm + 1e-9 : wp.atKm < d.toKm));
   // Water points on each hiking day (#46): by the km where they meet the trail
   const waterPointsOnDay = (d, i) => shownWaterPoints.filter((wp) => wp.atKm >= d.fromKm && (i === weatherDays.length - 1 ? wp.atKm <= d.toKm + 1e-9 : wp.atKm < d.toKm));
 
-  const israelTrail = useMemo(() => Boolean(fileAnalysis && trailInIsrael(fileAnalysis.points)), [fileAnalysis]);
 
-  // The lists that failed, or came from the offline list instead, are loaded once the connection is back
-  const failedList = (list) => list.status === 'error' || Boolean(list.fixedDate && !list.chosen);
-  const waterRetry = useRetryKey(failedList(waterPoints));
-  const resupplyRetry = useRetryKey(failedList(resupply));
-  const countriesRetry = useRetryKey(countries.status === 'error');
+  // The lists that failed are loaded once the connection is back, or after a while when the servers were busy
+  const failedList = (list) => list.status === 'error' || Boolean(list.refreshFailed);
+  const waterRetry = useRetryKey(failedList(waterPoints), fileAnalysis);
+  const resupplyRetry = useRetryKey(failedList(resupply), fileAnalysis);
+  const countriesRetry = useRetryKey(countries.status === 'error', fileAnalysis);
 
   // Water points are loaded once per trail, or taken from the saved plan (#59)
   useEffect(() => {
@@ -1882,61 +1991,38 @@ export default function TrailAnalyzer() {
     const controller = new AbortController();
     const timer = setTimeout(() => {
       const show = (cache, extra = {}) => setWaterPoints({ status: 'ok', points: waterPointsAlongTrail(cache.points, analysis.points), cachedAt: cache.restored ? cache.fetchedAt : null, ...extra });
-      if (waterOffline && israelTrail) {
-        setWaterPoints({ status: 'loading', points: [] });
-        loadIsraelWater(map.bounds).then((fixed) => { if (!controller.signal.aborted) show(fixed, { fixedDate: fixed.date, chosen: true }); })
-          .catch(() => { if (!controller.signal.aborted) setWaterPoints({ status: 'error', points: [] }); });
-        return;
-      }
       if (waterCache && (waterCache.gen ?? 0) >= refreshKey) { show(waterCache); return; }
-      setWaterPoints({ status: 'loading', points: [] });
-      // In Israel a fixed dataset stands in when the online search fails or takes too long (#93)
-      const israel = !waterCache && trailInIsrael(analysis.points);
-      fetchWaterPoints(map.bounds, israel ? AbortSignal.any([controller.signal, AbortSignal.timeout(ISRAEL_ONLINE_LIMIT_MS)]) : controller.signal)
-        .then((wps) => setWaterCache({ fetchedAt: Date.now(), points: wps, gen: refreshKey }))
-        .catch(async () => {
+      // A list of the older, shorter search stays until the new one is there
+      if (waterCache?.gen < 0) show(waterCache); else setWaterPoints({ status: 'loading', points: [] });
+      fetchWaterPoints(analysis.points, controller.signal)
+        .then((wps) => { waterAlong.current = waterLine(analysis.points); setWaterCache({ fetchedAt: Date.now(), version: WATER_LIST_VERSION, points: wps, gen: refreshKey }); })
+        .catch(() => {
           if (controller.signal.aborted) return;
-          if (waterCache) { show({ ...waterCache, restored: true }, { refreshFailed: true }); return; }
-          // Not kept with the plan, so the online search is tried again the next time it opens
-          const fixed = israel ? await loadIsraelWater(map.bounds).catch(() => null) : null;
-          if (controller.signal.aborted) return;
-          if (fixed) show(fixed, { fixedDate: fixed.date });
+          if (waterCache) show({ ...waterCache, restored: true }, { refreshFailed: true });
           else setWaterPoints({ status: 'error', points: [] });
         });
-    }, 0);
+    }, waterCache ? 0 : onlineDelay.current);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [map, analysis, waterPointsTry, waterRetry, waterCache, refreshKey, waterOffline, israelTrail]);
+  }, [map, analysis, waterPointsTry, waterRetry, waterCache, refreshKey]);
 
   // Resupply points (#57): loaded once per trail along the trail line, or taken from the saved plan
   useEffect(() => {
     if (!fileAnalysis) return undefined;
     const controller = new AbortController();
     const timer = setTimeout(() => {
-      const show = (cache, extra = {}) => setResupply({ status: 'ok', points: waterPointsAlongTrail(cache.points, analysis.points, extra.fixedDate ? RESUPPLY_MAX_M : PLACE_MAX_M), cachedAt: cache.restored ? cache.fetchedAt : null, ...extra });
-      if (resupplyOffline && israelTrail) {
-        setResupply({ status: 'loading', points: [] });
-        loadIsraelResupply(fileAnalysis.points).then((fixed) => { if (!controller.signal.aborted) show(fixed, { fixedDate: fixed.date, chosen: true }); })
-          .catch(() => { if (!controller.signal.aborted) setResupply({ status: 'error', points: [] }); });
-        return;
-      }
+      const show = (cache, extra = {}) => setResupply({ status: 'ok', points: waterPointsAlongTrail(cache.points, analysis.points, PLACE_MAX_M).filter(nearEnough), cachedAt: cache.restored ? cache.fetchedAt : null, ...extra });
       if (resupplyCache && (resupplyCache.gen ?? 0) >= refreshKey) { show(resupplyCache); return; }
-      setResupply({ status: 'loading', points: [] });
-      // In Israel a fixed dataset stands in when the online search fails or takes too long (#97)
-      const israel = !resupplyCache && trailInIsrael(fileAnalysis.points);
-      fetchResupply(fileAnalysis.points, israel ? AbortSignal.any([controller.signal, AbortSignal.timeout(ISRAEL_ONLINE_LIMIT_MS)]) : controller.signal)
-        .then((pts) => setResupplyCache({ fetchedAt: Date.now(), points: pts, gen: refreshKey }))
-        .catch(async () => {
+      if (resupplyCache?.gen < 0) show(resupplyCache); else setResupply({ status: 'loading', points: [] });
+      fetchResupply(fileAnalysis.points, controller.signal)
+        .then((pts) => { resupplyAlong.current = waterLine(fileAnalysis.points); setResupplyCache({ fetchedAt: Date.now(), version: RESUPPLY_LIST_VERSION, points: pts, gen: refreshKey }); })
+        .catch(() => {
           if (controller.signal.aborted) return;
-          if (resupplyCache) { show({ ...resupplyCache, restored: true }, { refreshFailed: true }); return; }
-          // Not kept with the plan, so the online search is tried again the next time it opens
-          const fixed = israel ? await loadIsraelResupply(fileAnalysis.points).catch(() => null) : null;
-          if (controller.signal.aborted) return;
-          if (fixed) show(fixed, { fixedDate: fixed.date });
+          if (resupplyCache) show({ ...resupplyCache, restored: true }, { refreshFailed: true });
           else setResupply({ status: 'error', points: [] });
         });
-    }, 0);
+    }, resupplyCache ? 0 : onlineDelay.current);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [fileAnalysis, analysis, resupplyTry, resupplyRetry, resupplyCache, refreshKey, resupplyOffline, israelTrail]);
+  }, [fileAnalysis, analysis, resupplyTry, resupplyRetry, resupplyCache, refreshKey]);
 
   // Countries along the trail (#49), in walking order
   useEffect(() => {
@@ -1955,22 +2041,23 @@ export default function TrailAnalyzer() {
           setCountries({ status: 'ok', list });
         })
         .catch((e) => { if (e.name !== 'AbortError') setCountries(cached?.list ? { status: 'ok', list: cached.list } : { status: 'error', list: [] }); });
-    }, 0);
+    }, onlineDelay.current);
     return () => { clearTimeout(timer); controller.abort(); };
   }, [analysis, refreshKey, countriesRetry]);
 
   // ---------- Parameter sets (#63) ----------
   const currentParams = {
     movingSpeed, breakPerKm, breakPer100m, packBreakRate, morningStart, stopBeforeSunset, maxDayHours, maxDayKm,
-    packWeight, bodyWeightText, groupSize, overnightLitres, lphOverride, ascentMl, hideSprings,
+    packWeight, bodyWeightText, overnightLitres, lphOverride, ascentMl, hideSprings,
   };
   const PARAM_SETTERS = {
     movingSpeed: setMovingSpeed, breakPerKm: setBreakPerKm, breakPer100m: setBreakPer100m, packBreakRate: setPackBreakRate,
     morningStart: setMorningStart, stopBeforeSunset: setStopBeforeSunset, maxDayHours: setMaxDayHours, maxDayKm: setMaxDayKm,
-    packWeight: setPackWeight, bodyWeightText: setBodyWeightText, groupSize: setGroupSize, overnightLitres: setOvernightLitres,
+    packWeight: setPackWeight, bodyWeightText: setBodyWeightText, overnightLitres: setOvernightLitres,
     lphOverride: setLphOverride, ascentMl: setAscentMl, hideSprings: (v) => changeFilter('hideSprings', v),
   };
-  const setValues = (name) => ({ ...FACTORY_PARAMS, ...(paramSets[name] || {}) });
+  // Only what the app still knows: older sets also hold a number of people
+  const setValues = (name) => Object.fromEntries(Object.entries({ ...FACTORY_PARAMS, ...paramSets[name] }).filter(([k]) => k in FACTORY_PARAMS));
   const paramsChanged = JSON.stringify(currentParams) !== JSON.stringify(setValues(activeSet));
   const applyParamSet = (name) => {
     const values = setValues(name);
@@ -2022,11 +2109,11 @@ export default function TrailAnalyzer() {
   // A distance in metres as "350 m" or "1.2 km"
   const distText = (m) => (m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(1)} km`);
 
-  // ---------- Refresh the online data of a saved plan (#63) ----------
-  // Saved data older than the refresh is loaded again; if that fails, the saved data stays
+  // ---------- Load the online data again, after "Update" of a plan available offline (#63) ----------
+  // If that fails, the saved data stays
   const refreshData = () => {
     setRefreshKey((k) => k + 1);
-    setPlanRestored(false);
+    setWeatherSince(Date.now());
   };
 
   // Closing the Hike Plan Parameters sheet applies a changed hiking direction (#49)
@@ -2049,27 +2136,17 @@ export default function TrailAnalyzer() {
   }, [showParams]);
 
   const canCalculate = Boolean(analysis && parseDateTimeLocal(startDateTime));
-  const tabs = [
-    ['overview', 'Overview'],
-    ['elevation', 'Elevation & Map'],
-    ['weather', 'Weather'],
-    ['water', 'Water'],
-    ['days', 'Day by Day Plan'],
-    ...(recorded ? [['actual', 'Planned vs Actual']] : []),
-  ];
-  const activeTab = tabs.some(([id]) => id === tab) ? tab : 'overview';
   const routeReadyFor = (route) => Boolean(analysis) && current?.id === session.id && route === current.route;
-  const routeReady = routeReadyFor(shownRoute);
-  const canOpen = (n) => ({
-    [STEP.start]: true, [STEP.route]: planning || Boolean(analysis), [STEP.details]: step === STEP.route ? canGoOn : routeReady, [STEP.results]: routeReady && canCalculate,
-    [STEP.compare]: Boolean(parseDateTimeLocal(startDateTime)) && (step === STEP.route ? canGoOn : step === STEP.compare || routeReady),
-  })[n];
+  // ready: the results are those of the route on the map. While a changed route is read, the old ones stay, a little paler
+  const ready = Boolean(shownRoute) && routeReadyFor(shownRoute) && Boolean(s && timing);
+  const has = ready || Boolean(shownRoute && s && timing);
+  const canCompare = canGoOn && Boolean(parseDateTimeLocal(startDateTime));
   // The hardest day rates the trip
   const rating = useMemo(() => (analysis ? rateTrip(analysis, weatherDays) : null), [analysis, weatherDays]);
   const effortNote = rating && (rating.split ? `Hardest is day ${rating.hardestDay}: ${effortText(rating.hardest)}` : effortText(rating.hardest));
 
   // ---------- Start: load a file, plan a new hike, or open a recent plan ----------
-  // Saves the plan whenever the results are shown or a setting changes there (#43), half a second after the last change
+  // Saves the plan whenever a route or a setting changes (#43), one and a half seconds after the last change
   const openPlan = (file, settings, ends) => ({
     id: planId(file.name, file.size), fileName: file.name, trailName: settings.trailName, savedAt: Date.now(),
     distanceKm: analysis.stats.totalDistance, days: effectiveDays, settings, dayEnds: ends, file, water: waterCache, resupply: resupplyCache,
@@ -2089,7 +2166,7 @@ export default function TrailAnalyzer() {
         const days = planDays(read, planTiming(read, { ...pace, startDateTime: start }), { ...dayRules, planMode: mode }).legs.length;
         plan = {
           id: planId(file.name, file.size), fileName: file.name, trailName: name, savedAt: Date.now(), distanceKm: read.stats.totalDistance, days: Math.max(1, days),
-          settings: { ...planSettings, trailName: name, startDateTime: start, planMode: mode, reversed: false, startKm: 0, waterOffline: false, resupplyOffline: false },
+          settings: { ...planSettings, trailName: name, startDateTime: start, planMode: mode, reversed: false, startKm: 0 },
           dayEnds: [], file, water: null, resupply: null, net: null, planner, heights: null, readOnly: false,
         };
       } catch { return false; }
@@ -2098,68 +2175,79 @@ export default function TrailAnalyzer() {
     if (ok) { setSavedPlans(await listPlans()); askToProtect(); }
     return ok;
   };
-  const planKey = (step === STEP.results || (step === STEP.compare && !found)) && analysis && loadedFile ? JSON.stringify([planSettings, dayEnds]) : null;
+  const planKey = ready && canCalculate && loadedFile ? JSON.stringify([planSettings, dayEnds]) : null;
+  const autoSaved = useRef(null); // { id, search }: the plan of a planned route put in Recent last
   useEffect(() => {
     if (!planKey) return undefined;
     const file = loadedFile;
     const [settings, ends] = JSON.parse(planKey);
     const timer = setTimeout(async () => {
+      const id = planId(file.name, file.size);
+      const old = autoSaved.current;
+      const known = savedPlans.some((p) => p.id === id);
       const ok = await savePlan(openPlan(file, settings, ends));
-      if (ok) { setSavedPlans(await listPlans()); askToProtect(); }
-    }, 500);
+      if (!ok) return;
+      let list = await listPlans();
+      // Every change of a planned route makes a new file: only the last one of a search stays in Recent
+      const search = current.planner?.result?.req ?? session.id;
+      if (old && old.id !== id && old.search === search && !offline.areas[old.id] && list.some((p) => p.id === old.id && !p.saved)) {
+        await deletePlans([old.id]);
+        list = await listPlans();
+      }
+      if (plannedRoutes.current.has(current.route) && !known) autoSaved.current = { id, search };
+      else if (old?.id !== id) autoSaved.current = null;
+      setSavedPlans(list);
+      askToProtect();
+    }, 1500);
     return () => clearTimeout(timer);
-  }, [planKey, analysis, effectiveDays, loadedFile, waterCache, resupplyCache, dayWeather.status, countries.status, readOnly, current, foundHeights]); // eslint-disable-line react-hooks/exhaustive-deps -- openPlan reads only these
+  }, [planKey, analysis, effectiveDays, loadedFile, waterCache, resupplyCache, dayWeather.status, weatherAt, countries.status, readOnly, current, foundHeights]); // eslint-disable-line react-hooks/exhaustive-deps -- openPlan reads only these
 
-  // Back to the hike that Details and Results are about, with changes not taken over yet. Opened afresh if the
-  // Route step has moved on to another hike or is empty
-  const resume = () => {
-    if (!routeReady && !(shownRoute && current.id === session.id)) openSession(directed, trailName, reversed ? null : current.planner);
-    setStep(STEP.route);
+  const [testPlans, setTestPlans] = useState([]); // plans that exist only in the test version of this layout
+  useEffect(() => { listPlans().then(testPlansMissing).then(setTestPlans); }, []);
+  const addTestPlans = async () => {
+    setBackupNote(null);
+    try {
+      const { added } = await addPlans(testPlans);
+      answerTestPlans();
+      setTestPlans([]);
+      setSavedPlans(await listPlans());
+      setBackupNote({ text: `${added} ${added === 1 ? 'plan' : 'plans'} added from the test version.` });
+    } catch {
+      setBackupNote({ error: 'The plans could not be stored. The storage of this browser may be full.' });
+    }
   };
-  const stepStart = (
-    <section className="max-w-3xl mx-auto">
-      <h2 className="text-2xl font-semibold mb-1">How would you like to start?</h2>
-      <p className="text-slate-600 mb-4">{savedPlans.length > 0 ? 'Load a trail you have, plan a new one, or open one of your plans.' : 'Load a trail you have, or plan a new one.'}</p>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <label
-          className={`flex flex-col items-center justify-center text-center px-4 py-8 rounded-2xl border-2 border-dashed cursor-pointer transition-colors ${dragOver ? 'bg-emerald-50 border-emerald-500' : 'bg-white border-slate-300 hover:border-emerald-400 hover:bg-emerald-50/40'}`}
-          onDragOver={handleDragOver}
-          onDragLeave={() => setDragOver(false)}
-          onDrop={handleDrop}
-        >
-          <svg className="w-10 h-10 text-emerald-600" fill="currentColor" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" aria-hidden="true">
-            <path d="M16.88 9.1A4 4 0 0 1 16 17H5a5 5 0 0 1-1-9.9V7a3 3 0 0 1 4.52-2.59A4.98 4.98 0 0 1 17 8c0 .38-.04.74-.12 1.1zM11 11h3l-4-4-4 4h3v3h2v-3z" />
-          </svg>
-          <span className="mt-3 text-lg font-medium">Load a GPX or FIT file</span>
-          <span className="mt-1 text-sm text-slate-500">Select or drop a file. Recorded files (FIT, or GPX with times) also unlock Planned vs Actual</span>
-          <input type="file" className="hidden" accept=".gpx,.fit,.json" onChange={handleFileUpload} />
-        </label>
-        <button type="button" onClick={() => { setPlanning(true); setSession(NEW_HIKE); setStep(STEP.route); }}
-          className="flex flex-col items-center justify-center text-center px-4 py-8 rounded-2xl border-2 border-slate-300 bg-white hover:border-emerald-400 hover:bg-emerald-50/40 cursor-pointer">
-          <svg viewBox="0 0 24 24" className="w-10 h-10 text-emerald-600" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+  const plansPanel = (
+    <div>
+      <div className="grid grid-cols-2 gap-2">
+        <button type="button" onClick={() => { if (session.id !== 'new') setSession(NEW_HIKE); openTile('route'); }}
+          className="flex flex-col items-center rounded-2xl border-2 border-slate-300 bg-white px-2 py-3 text-center hover:border-emerald-400 hover:bg-emerald-50/40">
+          <svg viewBox="0 0 24 24" className="h-7 w-7 text-emerald-600" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <circle cx="6" cy="19" r="2.5" /><circle cx="18" cy="5" r="2.5" /><path d="M8.5 19H16a3.5 3.5 0 0 0 0-7H8a3.5 3.5 0 0 1 0-7h7.5" />
           </svg>
-          <span className="mt-3 text-lg font-medium">Plan a new hike</span>
-          <span className="mt-1 text-sm text-slate-500">Make a route on the map: a loop, from A to B, or out and back</span>
+          <span className="mt-1 font-medium">Plan a new hike</span>
+          <span className="text-xs text-slate-500">Loop, A to B, or out and back</span>
         </button>
+        <label className={`flex cursor-pointer flex-col items-center rounded-2xl border-2 border-dashed px-2 py-3 text-center focus-within:ring-2 focus-within:ring-emerald-500 ${dragOver ? 'border-emerald-500 bg-emerald-50' : 'border-slate-300 bg-white hover:border-emerald-400 hover:bg-emerald-50/40'}`}>
+          <svg viewBox="0 0 24 24" className="h-7 w-7 text-emerald-600" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 16v4h16v-4" /></svg>
+          <span className="mt-1 font-medium">Open a file</span>
+          <span className="text-xs text-slate-500">GPX or FIT. Recorded ones show Planned vs Actual</span>
+          <input type="file" className="sr-only" accept=".gpx,.fit,.json" onChange={handleFileUpload} />
+        </label>
       </div>
-      {loading && (
-        <p className="mt-4 flex items-center gap-2 text-slate-600">
-          <span className="inline-block h-5 w-5 animate-spin rounded-full border-2 border-emerald-600 border-r-transparent" />
-          Reading the trail…
-        </p>
-      )}
-      {error && <p className="mt-4 text-red-600">{error}</p>}
-      {analysis && !loading && (
-        <button type="button" className={BTN_SECONDARY + ' mt-4 w-full break-words'} onClick={resume}>
-          Continue with {trailName}
-        </button>
+      {testPlans.length > 0 && (
+        <div className="mt-3 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-sm text-sky-900">
+          <p>{testPlans.length === 1 ? 'One plan exists' : `${testPlans.length} plans exist`} only in the test version of this app: {testPlans.slice(0, 3).map((p) => p.trailName || p.fileName).join(', ')}{testPlans.length > 3 ? ' and more' : ''}.</p>
+          <div className="mt-1 flex gap-4">
+            <button type="button" className="font-semibold underline disabled:opacity-50" disabled={loading} onClick={addTestPlans}>Add {testPlans.length === 1 ? 'it' : 'them'} here</button>
+            <button type="button" className="underline" onClick={() => { answerTestPlans(); setTestPlans([]); }}>No, thank you</button>
+          </div>
+        </div>
       )}
       <PlanLists plans={savedPlans} busy={loading} note={showData ? null : backupNote}
         onOpen={openSavedPlan} onKeep={keepPlan} onDelete={removeSavedPlan} offline={offline} online={online} onDropOffline={dropOffline}
         ticked={ticked.map((p) => p.id)} onTick={toggleTick} onClearTicks={() => setTicks([])}
         paired={Boolean(sync.code)} onSync={SYNC_ADDRESS ? () => openData(true) : null} onRestore={restoreBackup} />
-    </section>
+    </div>
   );
 
   // A plan from someone else becomes a plan of one's own, in the Saved list; theirs stays as it is
@@ -2173,17 +2261,8 @@ export default function TrailAnalyzer() {
   const ownCopyButton = readOnly && analysis && loadedFile && (
     <button type="button" className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-sm font-medium hover:bg-emerald-700" onClick={makeOwnCopy}>Make my own copy</button>
   );
-  const readOnlyNote = readOnly && (
-    <p className="mb-3 rounded-xl bg-sky-50 border border-sky-200 text-sky-900 text-sm px-3 py-2">
-      <strong>Shared plan, read only.</strong> You can look at everything, but not change the settings.
-      <span className="mt-2 block">{ownCopyButton}</span>
-    </p>
-  );
 
   // ---------- Details: main planning parameters ----------
-  // On the start day the time is enough
-  const finishText = finishAt && (toDateTimeLocalValue(finishAt).slice(0, 10) === startDateTime.slice(0, 10) ? finishAt.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
-    : finishAt.toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }));
   const planModes = [
     ['km', 'By max km per day', 'Each day ends at this distance, or earlier before sunset.'],
     ['hours', 'By max hiking hours per day', 'Each day ends at this hiking time (breaks included), or earlier before sunset.'],
@@ -2207,162 +2286,6 @@ export default function TrailAnalyzer() {
       hint={[hint, kmCapText].filter(Boolean).join(' ')}
       value={maxDayKm} onChange={(v) => setMaxDayKm(clampNumber(v, MAX_DAY_KM_MIN, MAX_DAY_KM_MAX))} {...props} />
   );
-  const stepPlan = s && (
-    <section className="max-w-xl mx-auto">
-      {readOnlyNote}
-      <h2 className="text-2xl font-semibold mb-3">Hike plan details</h2>
-      <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 sm:p-6">
-        <fieldset disabled={readOnly} className="min-w-0 disabled:opacity-80">
-        <p className="text-sm text-slate-500">Trail</p>
-        <h3 className="text-xl font-semibold break-words">{trailName}</h3>
-        <p className="text-sm text-slate-600 mt-1">
-          {s.totalDistance.toFixed(1)} km · ↑ {Math.round(s.totalAscent)} m · ↓ {Math.round(s.totalDescent)} m
-        </p>
-
-        <div className="mt-6">
-          <label className="block font-semibold mb-1" htmlFor="startDate">Planned start date and time</label>
-          {/* Date, and a time in 15-minute steps (#63) */}
-          <div className="flex gap-2">
-            <input
-              type="date"
-              id="startDate"
-              className={INPUT + ' flex-1'}
-              value={startDateTime.slice(0, 10)}
-              onChange={(e) => e.target.value && setStartDateTime(`${e.target.value}T${startDateTime.slice(11, 16) || '08:00'}`)}
-            />
-            <select
-              aria-label="Start time"
-              className={INPUT + ' !w-28'}
-              value={startDateTime.slice(11, 16)}
-              onChange={(e) => setStartDateTime(`${startDateTime.slice(0, 10)}T${e.target.value}`)}
-            >
-              {!QUARTER_TIMES.includes(startDateTime.slice(11, 16)) && <option value={startDateTime.slice(11, 16)}>{startDateTime.slice(11, 16)}</option>}
-              {QUARTER_TIMES.map((t) => <option key={t} value={t}>{t}</option>)}
-            </select>
-          </div>
-        </div>
-
-        {/* Where the hike starts (#63) */}
-        <fieldset className="mt-6">
-          <legend className="font-semibold mb-2">Start</legend>
-          <div className="grid gap-2">
-            <label className={`flex items-start gap-3 rounded-xl border p-3 cursor-pointer ${startKm === 0 && locating === null ? 'border-emerald-500 bg-emerald-50' : 'border-slate-200'}`}>
-              <input type="radio" name="startFrom" className="mt-1 accent-emerald-600" checked={startKm === 0 && locating === null} onChange={startFromBeginning} />
-              <span><span className="font-medium">Start from the beginning</span><span className="block text-sm text-slate-500">The whole trail, from its first point</span></span>
-            </label>
-            <label className={`flex items-start gap-3 rounded-xl border p-3 cursor-pointer ${startKm > 0 || locating !== null ? 'border-emerald-500 bg-emerald-50' : 'border-slate-200'}`}>
-              <input type="radio" name="startFrom" className="mt-1 accent-emerald-600" checked={startKm > 0 || locating !== null} onChange={locateStart} />
-              <span>
-                <span className="font-medium">Start from current location</span>
-                <span className="block text-sm text-slate-500">Plans the rest of the trail from the point nearest to you</span>
-                {locating === 'busy' && <span className="block text-sm text-slate-600 mt-1">Finding your location…</span>}
-                {locating?.error && <span className="block text-sm text-red-700 mt-1">{locating.error}</span>}
-                {locating?.offM !== undefined && (
-                  <span className={`block text-sm mt-1 ${locating.usable ? 'text-emerald-800' : 'text-amber-800'}`}>
-                    {locating.offM > 100 ? `You are ${distText(locating.offM)} away from the trail.` : 'You are on the trail.'}
-                    {' '}Location accuracy ±{distText(locating.acc)}.
-                  </span>
-                )}
-                {locating?.offM !== undefined && !locating.usable && (
-                  <span className="block text-sm text-amber-800">
-                    {locating.acc > ROUGH_ACC_M
-                      ? 'Your position is too rough to choose a start point, so the plan starts at the beginning of the trail. This device probably has no GPS; use a phone outdoors.'
-                      : `You are more than ${FAR_OFF_M / 1000} km from the trail, so the plan starts at the beginning of the trail.`}
-                  </span>
-                )}
-                {startKm > 0 && (
-                  <span className="block text-sm text-emerald-800">
-                    The plan starts {startKm.toFixed(1)} of {directed.stats.totalDistance.toFixed(1)} km along the trail.{' '}
-                    <button type="button" className="underline" onClick={(e) => { e.preventDefault(); locateStart(); }}>Update</button>
-                  </span>
-                )}
-                {locating?.usable && startKm === 0 && <span className="block text-sm text-slate-600">You are at the start or the end of the trail, so the whole trail is planned.</span>}
-                {locating?.offM !== undefined && startKm === 0 && (
-                  <button type="button" className="block text-sm underline mt-1" onClick={(e) => { e.preventDefault(); locateStart(); }}>Update</button>
-                )}
-              </span>
-            </label>
-          </div>
-        </fieldset>
-
-        <fieldset className="mt-6">
-          <legend className="font-semibold mb-2">Multi-day hiking plan</legend>
-          <div className="grid gap-2">
-            {planModes.map(([id, label, hint]) => (
-              <div key={id} className={`rounded-xl border p-3 ${planMode === id ? 'border-emerald-500 bg-emerald-50' : 'border-slate-200'}`}>
-                <label className="flex items-start gap-3 cursor-pointer">
-                  <input type="radio" name="planMode" className="mt-1 accent-emerald-600" checked={planMode === id} onChange={() => setPlanMode(id)} />
-                  <span>
-                    <span className="font-medium">{label}</span>
-                    <span className="block text-sm text-slate-500">{hint}</span>
-                  </span>
-                </label>
-                {id === planMode && id === 'hours' && <div className="mt-2 ml-7 max-w-48">{maxHoursInput({ id: 'maxHoursPlan' })}</div>}
-                {id === planMode && id === 'km' && <div className="mt-2 ml-7 max-w-48">{maxKmInput({ id: 'maxKmPlan' })}</div>}
-                {id === planMode && id === 'daylight' && (
-                  <div className="mt-2 ml-7 grid sm:grid-cols-2 gap-3 max-w-lg">
-                    <div>
-                      <label className={LABEL} htmlFor="morningStartPlan">Next days start at</label>
-                      <select id="morningStartPlan" className={INPUT} value={morningStart} onChange={(e) => setMorningStart(e.target.value)}>
-                        <option value="sunrise">Sunrise</option>
-                        {!QUARTER_TIMES.includes(morningStart) && morningStart !== 'sunrise' && <option value={morningStart}>{morningStart}</option>}
-                        {QUARTER_TIMES.map((t) => <option key={t} value={t}>{t}</option>)}
-                      </select>
-                    </div>
-                    <div>
-                      <label className={LABEL} htmlFor="stopBeforeSunsetPlan">Stop hiking before sunset</label>
-                      <select id="stopBeforeSunsetPlan" className={INPUT} value={stopBeforeSunset} onChange={(e) => setStopBeforeSunset(Number(e.target.value))}>
-                        {![...Array(13).keys()].map((i) => i * 15).includes(stopBeforeSunset) && <option value={stopBeforeSunset}>{stopBeforeSunset} min</option>}
-                        {[...Array(13).keys()].map((i) => i * 15).map((m) => <option key={m} value={m}>{m === 0 ? 'At sunset' : `${hm(m)} before`}</option>)}
-                      </select>
-                    </div>
-                    {dayWindow && (
-                      <p className={HINT + ' sm:col-span-2'}>
-                        Next days: {morningStart === 'sunrise' ? 'sunrise ' : ''}{clockText(dayWindow.from)} to {clockText(dayWindow.until)} (sunset {clockText(dayWindow.sunset)} − {stopBeforeSunset} min), about {hm(Math.round(dayWindow.hours * 60))} a day.
-                      </p>
-                    )}
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        </fieldset>
-
-        </fieldset>
-        <div className="mt-6">
-          <label className="block font-semibold mb-1" htmlFor="paramSetPlan">Parameter set</label>
-          <div className="flex items-center gap-2">
-            <select id="paramSetPlan" className={INPUT + ' flex-1'} disabled={readOnly} value={activeSet} onChange={(e) => applyParamSet(e.target.value)}>
-              {setNames(paramSets).map((n) => <option key={n} value={n}>{n}</option>)}
-            </select>
-            {/* Opens Hike Plan Parameters (#70) */}
-            <button type="button" className="shrink-0 p-2.5 rounded-xl border border-slate-300 text-slate-600 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-400"
-              onClick={() => setShowParams(true)} aria-label={readOnly ? 'Show the parameters' : 'Edit the parameters'} title={readOnly ? 'Show the parameters (Hike Plan Parameters)' : 'Edit the parameters (Hike Plan Parameters)'}>
-              <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
-              </svg>
-            </button>
-          </div>
-          <p className={HINT}>
-            The Hike Plan Parameters (speed, breaks, pack, water…) used for the plan.{paramsChanged && ' Changed since the set was chosen.'}
-          </p>
-        </div>
-
-        {/* The outcome of every change, always in view; 4 Results has the rest */}
-        <div className="sticky bottom-0 z-10 mt-6 -mx-4 -mb-4 sm:-mx-6 sm:-mb-6 rounded-b-2xl border-t border-slate-200 bg-white px-4 py-3 sm:px-6" role="status" aria-label="Your plan">
-          {canCalculate && timing && finishAt ? (
-            <>
-              <p className="font-semibold text-slate-900">{hm(timing.minutes)} · {effectiveDays} {effectiveDays === 1 ? 'day' : 'days'} · finish {finishText}</p>
-              {dayPlan.startMoved && <p className="text-sm text-amber-800">The start is too close to sunset, so hiking begins the next morning.</p>}
-              {dayPlan.tooLong && <p className="text-sm text-red-700">The trail needs more than 30 days at this pace.</p>}
-            </>
-          ) : <p className="text-sm text-amber-800">Choose a start date and time.</p>}
-        </div>
-      </div>
-      <button type="button" className="mt-3 text-sm text-slate-600 underline" onClick={() => setStep(STEP.route)}>← Back to the route</button>
-    </section>
-  );
-
   // ---------- Calibrate pace (#56) ----------
   const addCalFiles = async (files) => {
     setCalBusy(true);
@@ -2489,7 +2412,71 @@ export default function TrailAnalyzer() {
     </div>
   );
 
-  // ---------- Hike Plan Parameters (sheet on top of any step) ----------
+  // ---------- Hike Plan Parameters: the groups are in the sheet, and in the panel they matter for ----------
+  const speedGroup = (
+          <ParamGroup title="Speed & Time">
+            <div className="@lg:col-span-2">
+              <label className={LABEL} htmlFor="movingSpeed">Moving speed: <span className="text-emerald-700">{movingSpeed.toFixed(1)} km/h</span></label>
+              <input
+                type="range"
+                id="movingSpeed"
+                min={MOVING_SPEED_MIN}
+                max={MOVING_SPEED_MAX}
+                step="0.1"
+                className="w-full accent-emerald-600"
+                value={movingSpeed}
+                onChange={(e) => setMovingSpeed(parseFloat(e.target.value))}
+              />
+              <div className="flex justify-between text-xs text-slate-500"><span>{MOVING_SPEED_MIN} km/h</span><span>On flat ground, without breaks. Slopes slow it</span><span>{MOVING_SPEED_MAX} km/h</span></div>
+            </div>
+            <NumberField id="breakPerKm" label="Break minutes per km" hint={`Default ${BREAK_MIN_PER_KM_DEFAULT}. Shorter breaks on hikes under ${BREAK_FULL_HOURS} moving hours`} min={0} max={BREAK_INPUT_MAX} step={0.1}
+              value={breakPerKm} onChange={(v) => setBreakPerKm(clampNumber(v, 0, BREAK_INPUT_MAX))} />
+            <NumberField id="breakPer100m" label="Break minutes per 100 m ascent" hint={`Default ${BREAK_MIN_PER_100M_DEFAULT}. Shorter breaks on hikes under ${BREAK_FULL_HOURS} moving hours`} min={0} max={BREAK_INPUT_MAX} step={1}
+              value={breakPer100m} onChange={(v) => setBreakPer100m(clampNumber(v, 0, BREAK_INPUT_MAX))} />
+            <NumberField id="packBreakRate" label="Pack break minutes per moving hour per kg" hint={`Default ${PACK_BREAK_MIN_PER_KG_HOUR_DEFAULT}: your Garmin hikes show no extra breaks with a heavier pack`} min={0} max={PACK_BREAK_INPUT_MAX} step={0.05}
+              value={packBreakRate} onChange={(v) => setPackBreakRate(clampNumber(v, 0, PACK_BREAK_INPUT_MAX))} />
+            <div className="@lg:col-span-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+              <button type="button" className={BTN_SECONDARY + ' !py-2 !px-3 text-sm'} onClick={() => setShowCal(true)}>Calibrate from my hikes…</button>
+              <span className="text-xs text-slate-500">
+                {calibration
+                  ? `Calibrated ${new Date(calibration.at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })} from ${calibration.hikes} ${calibration.hikes === 1 ? 'hike' : 'hikes'}: ${calibration.movingSpeed} km/h, ${calibration.breakPerKm} min/km, ${calibration.breakPer100m} min/100 m.${calibration.movingSpeed === movingSpeed && calibration.breakPerKm === breakPerKm && calibration.breakPer100m === breakPer100m ? '' : ' The values have been changed since.'}`
+                  : 'Work out moving speed and breaks from hikes you recorded.'}
+              </span>
+            </div>
+          </ParamGroup>
+  );
+  const weightGroup = (
+          <ParamGroup title="Weight">
+            <NumberField id="packWeight" label="Pack weight (kg)" hint={`Default ${PACK_WEIGHT_DEFAULT_KG}. Slows moving speed, most on steep climbs and descents`} min={0} max={PACK_WEIGHT_MAX} step={0.5}
+              value={packWeight} onChange={(v) => setPackWeight(clampNumber(v, 0, PACK_WEIGHT_MAX))} />
+            <NumberField id="bodyWeight" label="Body weight (kg)" hint={packSlowdown ? `Not shared by the sender. ${slowdownUsed ? "The times use the sender's slowdown by the pack until you enter your own weight." : `Enter your own weight. Until then ${BODY_WEIGHT_DEFAULT_KG} kg is used, because the pack or the speed was changed.`}` : `Default ${BODY_WEIGHT_DEFAULT_KG} (Garmin Index S2), ${BODY_WEIGHT_MIN} to ${BODY_WEIGHT_MAX}`} min={BODY_WEIGHT_MIN} max={BODY_WEIGHT_MAX} step={0.1}
+              value={bodyWeightText} onChange={setBodyWeightText} />
+          </ParamGroup>
+  );
+  const waterGroup = (
+          <ParamGroup title="Water">
+            <NumberField id="overnightLitres" label="Overnight water per night (litres)" hint="Dinner, drinking during the night and breakfast" min={0} max={10} step={0.1}
+              value={overnightLitres} onChange={(v) => { const n = parseFloat(v); setOvernightLitres(Number.isFinite(n) ? Math.min(10, Math.max(0, n)) : 0); }} />
+            <div>
+              <NumberField id="litresPerHour" label="Water per hour (L/h)" min={0.1} max={3} step={0.05}
+                value={litresPerHour} onChange={(v) => { const n = parseFloat(v); setLphOverride(Number.isFinite(n) && n > 0 ? n : null); }}
+                hint={lphOverride !== null ? null : (tempText
+                  ? `${ratesDiffer ? 'Average; each day uses its own temperature' : 'From the temperature'} (${tempText}): ${LPH_MIN} L/h at ${LPH_COOL_TEMP} °C up to ${LPH_MAX} L/h at ${LPH_HOT_TEMP} °C.`
+                  : `Default ${LPH_FALLBACK} L/h until a temperature is available.`)} />
+              {lphOverride !== null && (
+                <button type="button" className="text-xs text-emerald-700 underline" onClick={() => setLphOverride(null)}>
+                  Reset to {lphFromTemp.toFixed(2)} L/h from temperature
+                </button>
+              )}
+            </div>
+            <NumberField id="ascentMl" label="Extra water per 100 m ascent (ml)" hint="Descent adds none. 0 switches it off." min={0} max={ASCENT_ML_MAX} step={10}
+              value={ascentMl} onChange={(v) => { const n = parseFloat(v); setAscentMl(Number.isFinite(n) ? Math.min(ASCENT_ML_MAX, Math.max(0, n)) : 0); }} />
+            <label className="flex items-center gap-2 text-sm @lg:col-span-2">
+              <input type="checkbox" className="accent-emerald-600" checked={hideSprings} onChange={(e) => changeFilter('hideSprings', e.target.checked)} />
+              Hide springs from the water points along the trail (default on)
+            </label>
+          </ParamGroup>
+  );
   const paramsSheet = (
     <div className="fixed inset-0 z-[3000] bg-black/40 flex items-end sm:items-center justify-center" onClick={closeParams}>
       <div
@@ -2504,7 +2491,7 @@ export default function TrailAnalyzer() {
           <button type="button" className="text-2xl leading-none px-2 text-slate-500" aria-label="Close" onClick={closeParams}>×</button>
         </div>
         {/* The fields scroll inside the sheet (#72); the fieldset inside locks them for a shared plan */}
-        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
+        <div className="@container flex-1 min-h-0 overflow-y-auto overscroll-contain">
         <fieldset disabled={readOnly} className="min-w-0 px-4 sm:px-6 py-4 space-y-5">
           {readOnly && <p className="rounded-xl bg-sky-50 border border-sky-200 text-sky-900 text-sm px-3 py-2"><strong>Shared plan, read only.</strong> These are the settings the plan was made with.</p>}
           {/* Parameter sets (#63) */}
@@ -2542,42 +2529,13 @@ export default function TrailAnalyzer() {
             </p>
           </div>
 
-          <ParamGroup title="Speed & Time">
-            <div className="sm:col-span-2">
-              <label className={LABEL} htmlFor="movingSpeed">Moving speed: <span className="text-emerald-700">{movingSpeed.toFixed(1)} km/h</span></label>
-              <input
-                type="range"
-                id="movingSpeed"
-                min={MOVING_SPEED_MIN}
-                max={MOVING_SPEED_MAX}
-                step="0.1"
-                className="w-full accent-emerald-600"
-                value={movingSpeed}
-                onChange={(e) => setMovingSpeed(parseFloat(e.target.value))}
-              />
-              <div className="flex justify-between text-xs text-slate-500"><span>{MOVING_SPEED_MIN} km/h</span><span>On flat ground, without breaks. Slopes slow it</span><span>{MOVING_SPEED_MAX} km/h</span></div>
-            </div>
-            <NumberField id="breakPerKm" label="Break minutes per km" hint={`Default ${BREAK_MIN_PER_KM_DEFAULT}. Shorter breaks on hikes under ${BREAK_FULL_HOURS} moving hours`} min={0} max={BREAK_INPUT_MAX} step={0.1}
-              value={breakPerKm} onChange={(v) => setBreakPerKm(clampNumber(v, 0, BREAK_INPUT_MAX))} />
-            <NumberField id="breakPer100m" label="Break minutes per 100 m ascent" hint={`Default ${BREAK_MIN_PER_100M_DEFAULT}. Shorter breaks on hikes under ${BREAK_FULL_HOURS} moving hours`} min={0} max={BREAK_INPUT_MAX} step={1}
-              value={breakPer100m} onChange={(v) => setBreakPer100m(clampNumber(v, 0, BREAK_INPUT_MAX))} />
-            <NumberField id="packBreakRate" label="Pack break minutes per moving hour per kg" hint={`Default ${PACK_BREAK_MIN_PER_KG_HOUR_DEFAULT}: your Garmin hikes show no extra breaks with a heavier pack`} min={0} max={PACK_BREAK_INPUT_MAX} step={0.05}
-              value={packBreakRate} onChange={(v) => setPackBreakRate(clampNumber(v, 0, PACK_BREAK_INPUT_MAX))} />
-            <div className="sm:col-span-2 flex flex-wrap items-center gap-x-3 gap-y-1">
-              <button type="button" className={BTN_SECONDARY + ' !py-2 !px-3 text-sm'} onClick={() => setShowCal(true)}>Calibrate from my hikes…</button>
-              <span className="text-xs text-slate-500">
-                {calibration
-                  ? `Calibrated ${new Date(calibration.at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })} from ${calibration.hikes} ${calibration.hikes === 1 ? 'hike' : 'hikes'}: ${calibration.movingSpeed} km/h, ${calibration.breakPerKm} min/km, ${calibration.breakPer100m} min/100 m.${calibration.movingSpeed === movingSpeed && calibration.breakPerKm === breakPerKm && calibration.breakPer100m === breakPer100m ? '' : ' The values have been changed since.'}`
-                  : 'Work out moving speed and breaks from hikes you recorded.'}
-              </span>
-            </div>
-          </ParamGroup>
+          {speedGroup}
 
           <ParamGroup title="Plan Hiking Days">
-            <div className="sm:col-span-2 text-sm text-slate-600">
-              Plan mode: <strong>{planModes.find(([id]) => id === planMode)?.[1]}</strong> (change it on the Plan screen).
+            <div className="@lg:col-span-2 text-sm text-slate-600">
+              Plan mode: <strong>{planModes.find(([id]) => id === planMode)?.[1]}</strong> (change it under Days).
             </div>
-            <div className="sm:col-span-2">
+            <div className="@lg:col-span-2">
               <label className="flex items-center gap-2 text-sm font-medium text-slate-700">
                 <input
                   type="checkbox"
@@ -2624,37 +2582,9 @@ export default function TrailAnalyzer() {
             {maxKmInput({ hint: `Default ${MAX_DAY_KM_DEFAULT}. Used when planning by max km.` })}
           </ParamGroup>
 
-          <ParamGroup title="Weight">
-            <NumberField id="packWeight" label="Pack weight (kg)" hint={`Default ${PACK_WEIGHT_DEFAULT_KG}. Slows moving speed, most on steep climbs and descents`} min={0} max={PACK_WEIGHT_MAX} step={0.5}
-              value={packWeight} onChange={(v) => setPackWeight(clampNumber(v, 0, PACK_WEIGHT_MAX))} />
-            <NumberField id="bodyWeight" label="Body weight (kg)" hint={packSlowdown ? `Not shared by the sender. ${slowdownUsed ? "The times use the sender's slowdown by the pack until you enter your own weight." : `Enter your own weight. Until then ${BODY_WEIGHT_DEFAULT_KG} kg is used, because the pack or the speed was changed.`}` : `Default ${BODY_WEIGHT_DEFAULT_KG} (Garmin Index S2), ${BODY_WEIGHT_MIN} to ${BODY_WEIGHT_MAX}`} min={BODY_WEIGHT_MIN} max={BODY_WEIGHT_MAX} step={0.1}
-              value={bodyWeightText} onChange={setBodyWeightText} />
-          </ParamGroup>
+          {weightGroup}
 
-          <ParamGroup title="Water">
-            <NumberField id="groupSize" label="Number of people" hint={`${GROUP_MIN} to ${GROUP_MAX}`} min={GROUP_MIN} max={GROUP_MAX} step={1}
-              value={groupSize} onChange={(v) => setGroupSize(clampInt(v, GROUP_MIN, GROUP_MAX))} />
-            <NumberField id="overnightLitres" label="Overnight water per person per night (litres)" hint="Dinner, drinking during the night and breakfast" min={0} max={10} step={0.1}
-              value={overnightLitres} onChange={(v) => { const n = parseFloat(v); setOvernightLitres(Number.isFinite(n) ? Math.min(10, Math.max(0, n)) : 0); }} />
-            <div>
-              <NumberField id="litresPerHour" label="Water per hour per person (L/h)" min={0.1} max={3} step={0.05}
-                value={litresPerHour} onChange={(v) => { const n = parseFloat(v); setLphOverride(Number.isFinite(n) && n > 0 ? n : null); }}
-                hint={lphOverride !== null ? null : (tempText
-                  ? `${ratesDiffer ? 'Average; each day uses its own temperature' : 'From the temperature'} (${tempText}): ${LPH_MIN} L/h at ${LPH_COOL_TEMP} °C up to ${LPH_MAX} L/h at ${LPH_HOT_TEMP} °C.`
-                  : `Default ${LPH_FALLBACK} L/h until a temperature is available.`)} />
-              {lphOverride !== null && (
-                <button type="button" className="text-xs text-emerald-700 underline" onClick={() => setLphOverride(null)}>
-                  Reset to {lphFromTemp.toFixed(2)} L/h from temperature
-                </button>
-              )}
-            </div>
-            <NumberField id="ascentMl" label="Extra water per 100 m ascent (ml)" hint="Per person. Descent adds none. 0 switches it off." min={0} max={ASCENT_ML_MAX} step={10}
-              value={ascentMl} onChange={(v) => { const n = parseFloat(v); setAscentMl(Number.isFinite(n) ? Math.min(ASCENT_ML_MAX, Math.max(0, n)) : 0); }} />
-            <label className="flex items-center gap-2 text-sm sm:col-span-2">
-              <input type="checkbox" className="accent-emerald-600" checked={hideSprings} onChange={(e) => changeFilter('hideSprings', e.target.checked)} />
-              Hide springs from the water points along the trail (default on)
-            </label>
-          </ParamGroup>
+          {waterGroup}
         </fieldset>
         </div>
         <div className="px-4 sm:px-6 py-3 border-t flex justify-end">
@@ -2667,63 +2597,6 @@ export default function TrailAnalyzer() {
   // ---------- Results ----------
   // Overview (#81): difficulty, the trip at a glance, duration, then the climb data
   const DIFFICULTY_TEXT = { Hard: 'text-red-700', Moderate: 'text-amber-700', Easy: 'text-emerald-700' };
-  const overviewTab = s && timing && (
-    <div className="grid gap-4 md:grid-cols-2">
-      <Card title="Trail Difficulty" className="md:col-span-2">
-        <p className="text-lg">
-          <strong className={DIFFICULTY_TEXT[rating.level]}>{rating.level}</strong>
-          {rating.split && <span className="text-slate-600"> · {rating.split}</span>}
-        </p>
-        <p className="text-slate-600">{effortNote}</p>
-        <p className="mt-1 text-xs text-slate-500">{rating.split && 'The hardest day decides. '}{RATING_RULE}</p>
-      </Card>
-      <Card title="Trail">
-        <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
-          <div className="col-span-2">
-            <Stat
-              label={countries.list.length > 1 ? 'Countries' : 'Country'}
-              value={countries.status === 'ok' ? countries.list.map((c) => c.name).join(' → ') || 'Unknown'
-                : countries.status === 'loading' ? 'Looking up…' : online ? 'Could not be looked up' : 'Unknown while offline'}
-              note={countries.status === 'ok' && countries.list.length > 1 ? 'In the order you walk through them' : null}
-            />
-          </div>
-          <Stat label="Total distance" value={`${s.totalDistance.toFixed(2)} km`} />
-          <Stat label="Total ascent" value={`${Math.round(s.totalAscent)} m`} />
-          <div className="col-span-2">
-            <Stat label="Number of days" value={String(effectiveDays)} note={`${effectiveDays - 1} ${effectiveDays - 1 === 1 ? 'night' : 'nights'} on the trail`} />
-          </div>
-          <Stat label="Start" value={timing.start ? formatDateTime(timing.start) : 'Not set'} />
-          <Stat label="Estimated finish" value={finishAt ? formatDateTime(finishAt) : 'Not set'} note={effectiveDays > 1 && finishAt ? `End of day ${effectiveDays}` : null} />
-        </dl>
-        {dayPlan.startMoved && <p className="mt-2 text-sm text-amber-800">The start is too close to sunset, so hiking begins the next morning.</p>}
-        {dayPlan.tooLong && <p className="mt-2 text-sm text-red-700">The trail needs more than 30 days at this pace; the last day is shown as the rest.</p>}
-      </Card>
-      <Card title="Duration">
-        <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
-          <Stat label="Moving speed" value={`${timing.packSpeed.toFixed(1)} km/h`}
-            note={`${movingSpeed.toFixed(1)} km/h on flat ground; slopes add ${Math.round((timing.gradeFactor - 1) * 100)} %${packWeight > 0 ? ` and a ${packWeight} kg pack ${Math.round((timing.packFactor - 1) * 100)} %` : ''} to the moving time`} />
-          <Stat label="Moving time" value={formatDuration(timing.movingMinutes)} />
-          <Stat label="Break time" value={formatDuration(timing.breakMinutes)}
-            note={`Distance ${formatDuration(timing.distanceBreakMinutes)}, climbing ${formatDuration(timing.climbBreakMinutes)}${timing.packBreakMinutes > 0 ? `, pack ${formatDuration(timing.packBreakMinutes)}` : ''}`} />
-          <Stat label="Total time" value={formatDuration(timing.minutes)} />
-        </dl>
-      </Card>
-      <Card title="Climb Data" className="md:col-span-2">
-        <dl className="grid grid-cols-2 md:grid-cols-4 gap-x-4 gap-y-3">
-          <Stat label="Total descent" value={`${Math.round(s.totalDescent)} m`} />
-          <Stat label="Max ascent slope" value={`${s.maxAscentSlope.toFixed(1)} %`} />
-          <Stat label="Max descent slope" value={`${s.maxDescentSlope.toFixed(1)} %`} />
-          <Stat label="Average slope" value={`${s.averageSlope.toFixed(1)} %`} />
-          <Stat label="Starting elevation" value={`${Math.round(data[0].elevation)} m`} />
-          <Stat label="Max elevation" value={`${Math.round(s.maxElevation)} m`} />
-          <Stat label="Min elevation" value={`${Math.round(s.minElevation)} m`} />
-          <Stat label="Elevation range" value={`${Math.round(s.elevationRange)} m`} />
-        </dl>
-        <p className={HINT + ' mt-3'}>Max slopes are measured over at least {SLOPE_WINDOW_M} m.</p>
-      </Card>
-    </div>
-  );
-
   // Heat and sun risk per hiking day (#45): sun feel along the hike, hot climbs, and a better start time
   const timeProfile = useMemo(() => {
     if (!analysis || !timing) return null;
@@ -2732,7 +2605,7 @@ export default function TrailAnalyzer() {
   const heatDays = useMemo(() => planHeat({ dayWeather, t: timeProfile?.t, keySections, legs: weatherDays, daylight, stopBeforeSunset }),
     [dayWeather, timeProfile, keySections, weatherDays, daylight, stopBeforeSunset]);
   // ---------- Compare: the open trail (A) and the second one (B), planned with the same settings; or two or three routes found ----------
-  const secondRules = { pace, dayRules, refreshKey, waterOffline, resupplyOffline, limitMs: ISRAEL_ONLINE_LIMIT_MS };
+  const secondRules = { pace, dayRules, refreshKey, weatherSince };
   const [foundA, foundB, foundC] = ['a', 'b', 'c'].map((side) => (found && found[side] !== null ? found.list[found[side]] : null));
   const firstRoute = useSecondRoute(foundA, secondRules);
   const secondRoute = useSecondRoute(foundB ?? second, secondRules);
@@ -2742,24 +2615,22 @@ export default function TrailAnalyzer() {
     roadKm,
     recorded: recordedMinutes(r.analysis.stats),
     heat: planHeat({ dayWeather: r.dayWeather, t: r.t, keySections: r.keySections, legs: r.dayPlan.legs, daylight: r.daylight, stopBeforeSunset: own ? own.dayRules.stopBeforeSunset : stopBeforeSunset }),
-    ...planWater(r.analysis, r.timing, r.dayPlan.legs, r.dayWeather, own?.waterRules ?? { lphOverride, overnightLitres, ascentMl, groupSize }),
-    waterPoints: { status: r.waterPoints.status, points: waterShown(r.waterPoints.points), source: r.waterPoints.fixedDate ? 'israel' : 'osm' },
-    resupply: { status: r.resupply.status, points: resupplyShown(r.resupply.points, r.resupply.fixedDate), source: r.resupply.fixedDate ? 'israel' : 'osm' },
+    ...planWater(r.analysis, r.timing, r.dayPlan.legs, r.dayWeather, own?.waterRules ?? { lphOverride, overnightLitres, ascentMl }),
+    waterPoints: { status: r.waterPoints.status, points: waterShown(r.waterPoints.points), source: 'osm' },
+    resupply: { status: r.resupply.status, points: resupplyShown(r.resupply.points), source: 'osm' },
   });
   const nameFound = (x) => `${x.label}${x.reversed ? ' (other direction)' : ''}`;
   const foundRoadKm = (x) => x.roadKm ?? roadKmOf(x.route);
-  const compareRoutes = step === STEP.compare && (found || (analysis && timing)) ? {
+  const compareRoutes = comparing && (found || (analysis && timing)) ? {
     a: compareRoute(found ? firstRoute : { analysis, timing, dayPlan, daylight, finishAt, dayWeather, keySections, countries, waterPoints, resupply, t: timeProfile.t },
       foundA ? foundRoadKm(foundA) : roadKmOf(startKm > 0 ? null : current?.route), foundA?.rules),
     b: secondRoute && compareRoute(secondRoute, foundB ? foundRoadKm(foundB) : second?.roadKm, foundB?.rules),
     ...(thirdRoute && { c: compareRoute(thirdRoute, foundRoadKm(foundC), foundC.rules) }),
   } : null;
-  // Goes on with one of the routes found; the Route step shows it as the chosen one from now on
+  // Goes on with one of the routes found: it becomes the chosen one on the map
   const planFound = (i) => {
-    const { route, planner } = found.list[i];
-    chooseRoute(session.id, planner.chosen);
-    setShownRoute(route);
-    planRouteFound(found.list[i]);
+    plannerRef.current?.choose(found.list[i].planner.chosen);
+    openTile('route');
   };
   // Goes on with one of the plans ticked in Start, as it stands here
   const planTicked = ({ plan, settings, reversed: turned }) => openSavedPlan(turned ? { ...plan, settings: { ...settings, reversed: !settings.reversed }, dayEnds: [] } : plan);
@@ -2791,13 +2662,11 @@ export default function TrailAnalyzer() {
         // Planned with the settings of that plan when each has its own
         const own = found?.ownSettings ? { ...foundOf[side].settings, trailName: undefined, reversed: false, startKm: 0 } : null;
         await loadFile(file, own && { settings: own });
-        window.scrollTo({ top: 0 });
       }}
       settings={found?.ownSettings && <PlanSettings sides={['a', 'b', 'c'].filter((side) => foundOf[side]).map((side) => ({ side, name: compareNames[side], item: foundOf[side] }))} />}
       onRemove={() => { setSecond(null); setSecondError(''); }}
       onOpenSecond={async () => {
         await (second.plan ? openSavedPlan({ ...second.plan, shownAtOnce: true }) : loadFile(second.file));
-        window.scrollTo({ top: 0 });
       }}
       foot={found && (
         <FoundChoice names={compareNames} plans={['a', 'b', 'c'].filter((side) => found[side] !== null).map((side) => [side, () => (found.ownSettings ? planTicked(foundOf[side]) : planFound(found[side]))])}
@@ -2812,7 +2681,7 @@ export default function TrailAnalyzer() {
           <h2 className="text-2xl font-semibold">Compare {found?.ownSettings ? `${found.list.length} plans` : `${found?.list.length > 2 ? 'two or three' : 'two'} routes`}</h2>
           <p className="text-sm text-slate-600">{found?.ownSettings ? 'Each plan keeps its own date, pack and speed.' : compareRoutes.b ? `${compareRoutes.c ? 'All' : 'Both'} get the same start time, speed, breaks and pack.` : 'Optional: see which of two routes suits you better.'}</p>
         </div>
-        <button type="button" className="text-sm text-slate-600 underline" onClick={() => setStep(found?.ownSettings ? STEP.start : found ? STEP.route : STEP.results)}>← Back to {found?.ownSettings ? 'Start' : found ? 'the routes' : 'the results'}</button>
+        <button type="button" className="text-sm text-slate-600 underline" onClick={() => openTile(found?.ownSettings ? 'plans' : found ? 'route' : tile)}>← Back to the map</button>
       </div>
       {found && !found.ownSettings && (
         <FoundPicker list={found.list} a={found.a} b={found.b} c={found.c} other={second?.name ?? ''} reversed={Boolean(second?.reversed)}
@@ -2831,10 +2700,9 @@ export default function TrailAnalyzer() {
     <DaySplit
       legs={weatherDays}
       water={dayWater}
-      groupSize={groupSize}
       totalKm={s.totalDistance}
       selected={selectedDay}
-      onSelect={(d) => setSelectedDay(selectedDay === d ? null : d)}
+      onSelect={pickDay}
       onEndKm={readOnly ? null : (i, km) => {
         const next = Array.from({ length: Math.max(dayEnds.length, i + 1) }, (_, k) => dayEnds[k] ?? null);
         next[i] = km;
@@ -2853,13 +2721,9 @@ export default function TrailAnalyzer() {
       sections={[...keySections.climbs, ...keySections.descents]}
       onOpenSection={(id) => {
         setSelectedSectionState({ for: analysis, id });
-        setSectionOpen(MAP_SECTION, true);
-        setTab('elevation');
-        window.scrollTo({ top: 0 });
       }}
     />
   );
-  const dayWidget = selectedLeg && daysTab ? React.cloneElement(daysTab, { only: selectedLeg.day, onClose: () => pickDay(selectedLeg.day) }) : null;
 
   // ---------- On-trail mode (#55) ----------
   useEffect(() => { trackPointsRef.current = analysis?.points ?? []; }, [analysis]);
@@ -2892,10 +2756,7 @@ export default function TrailAnalyzer() {
     );
   };
   const showMeOnMap = () => {
-    setTab('elevation');
-    setSectionOpen(MAP_SECTION, true);
     setFollowTick((k) => k + 1);
-    setTimeout(() => mapBoxRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 150);
   };
   const saveMapTiles = async () => {
     const layer = TILE_LAYERS[baseLayer] ?? TILE_LAYERS.OpenStreetMap;
@@ -2911,21 +2772,679 @@ export default function TrailAnalyzer() {
   const onTrailInfo = gps?.status === 'ok' && comparable(gps) && timeProfile && weatherDays.length
     ? compareWithPlan({ legs: weatherDays, t: timeProfile.t, index: gps.index, km: gps.km, now: gps.time, water: shownWaterPoints })
     : null;
-  const elevationTab = s && (
-    <div ref={elevationTopRef} className="scroll-mt-28">
-      {/* Map and elevation graph. When maximised they fill the window: map on top, slightly smaller graph below */}
-          <div className={maximized ? 'fixed inset-0 z-[2000] bg-white p-3 flex flex-col gap-2' : ''}>
-          {/* Elevation profile */}
-          <Section title={PROFILE_SECTION} force={maximized} gap="mb-2" className={maximized ? 'order-2 flex-[1] min-h-[140px] portrait:min-h-fit flex flex-col' : 'mb-6'}>
-            {multiDay && (
-              <div className="flex gap-1 overflow-x-auto pb-2 text-sm" role="group" aria-label="Show a hiking day">
+  // Water points on a day: their number, with the km of the first four
+  const dayWaterPoints = (d, i) => {
+    if (waterPoints.status !== 'ok') return waterPoints.status === 'loading' ? '…' : '–';
+    const pts = waterPointsOnDay(d, i);
+    if (pts.length === 0) return <span className="text-red-700">0</span>;
+    return (
+      <span title={pts.map((wp) => `km ${wp.atKm.toFixed(1)} ${wp.type}`).join(', ')}>{pts.length}<span className="text-xs text-slate-500"> (km {pts.slice(0, 4).map((wp) => wp.atKm.toFixed(1)).join(', ')}{pts.length > 4 ? ', …' : ''})</span></span>
+    );
+  };
+  const dayTemp = (w) => (w.temp === null ? '–' : `${w.temp.toFixed(1)} °C`);
+  const daysWater = dayWater.reduce((t, w) => t + w.perPerson, 0);
+  // grid-cols-1 keeps the cards as wide as the screen; without it they grow with their widest table
+  const waterTab = s && water && (
+    <div className="grid grid-cols-1 gap-4">
+      <Card title="Water Needed">
+        <dl className="grid grid-cols-2 @lg:grid-cols-4 gap-3">
+          <Stat label="Water per person" value={`${waterL(water.perPerson)}`} note={`${effectiveDays} ${effectiveDays === 1 ? 'day' : 'days'}, ${water.nights} ${water.nights === 1 ? 'night' : 'nights'}`} />
+          <Stat label="Water per hour" value={`${litresPerHour.toFixed(2)} L/h`} note={lphOverride !== null ? 'Set below' : tempText ? `${ratesDiffer ? 'Average, at' : 'At'} ${tempText} while hiking` : 'Default until a temperature is loaded'} />
+        </dl>
+        <div className="overflow-x-auto mt-4">
+          <table className="w-full text-sm [&_td]:px-2 [&_th]:px-2 [&_td]:py-1">
+            <thead>
+              <tr className="text-left text-slate-500">
+                <th className="font-medium">What</th>
+                <th className="font-medium text-right">Water</th>
+              </tr>
+            </thead>
+            <tbody>
+              {[
+                ['Hiking', `${formatDuration(timing.minutes)} at ${litresPerHour.toFixed(2)} L/h${ratesDiffer ? ' on average' : ''}`, water.hiking],
+                ['Ascent', `${Math.round(s.totalAscent)} m at ${ascentMl} ml per 100 m`, water.ascent],
+                ['Overnight', `${water.nights} ${water.nights === 1 ? 'night' : 'nights'} at ${overnightLitres} L`, water.overnight],
+              ].map(([what, how, v]) => (
+                <tr key={what} className="border-t">
+                  <td className="whitespace-normal">{what} <span className="text-xs text-slate-500">{how}</span></td>
+                  <td className="text-right whitespace-nowrap">{waterL(v)}</td>
+                </tr>
+              ))}
+              <tr className="border-t font-semibold">
+                <td>Total</td>
+                <td className="text-right whitespace-nowrap">{waterL(water.perPerson)}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </Card>
+
+      {/* Water per day (#32) */}
+      {dayWater.length > 0 && (
+        <Card title="Water per Day">
+          {/* Wide screens: one table */}
+          <div className="hidden @3xl:block overflow-x-auto">
+            <table className="w-full text-sm whitespace-nowrap [&_td]:px-2 [&_th]:px-2 [&_td]:py-1">
+              <thead>
+                <tr className="text-left text-slate-500">
+                  <th className="font-medium">Day</th>
+                  <th className="font-medium">Date</th>
+                  <th className="font-medium text-right">Water pts</th>
+                  <th className="font-medium text-right">Temperature</th>
+                  <th className="font-medium text-right">Water per hour</th>
+                  <th className="font-medium text-right">Water</th>
+                </tr>
+              </thead>
+              <tbody>
+                {weatherDays.map((d, i) => dayWater[i] && (
+                  <tr key={d.day} className="border-t">
+                    <td>{d.start.toLocaleDateString(undefined, { weekday: 'long' })} <span className="text-slate-500">(day {d.day})</span></td>
+                    <td>{d.start.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}</td>
+                    <td className="text-right">{dayWaterPoints(d, i)}</td>
+                    <td className="text-right">{dayTemp(dayWater[i])}</td>
+                    <td className="text-right">{dayWater[i].lph.toFixed(2)} L/h</td>
+                    <td className="text-right">{waterL(dayWater[i].perPerson)}</td>
+                  </tr>
+                ))}
+                <tr className="border-t font-semibold">
+                  <td colSpan={2}>Total</td>
+                  <td className="text-right">{waterPoints.status === 'ok' ? shownWaterPoints.length : '–'}</td>
+                  <td colSpan={2} />
+                  <td className="text-right">{waterL(daysWater)}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          {/* Phones: a block per day, so nothing is wider than the screen */}
+          <div className="@3xl:hidden text-sm">
+            {weatherDays.map((d, i) => dayWater[i] && (
+              <div key={d.day} className="border-t py-1.5 first:border-t-0 first:pt-0">
+                <p className="font-medium">Day {d.day} <span className="font-normal text-slate-500">{d.start.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'short', year: 'numeric' })}</span></p>
+                <p className="flex flex-wrap gap-x-3 text-slate-700">
+                  <strong className="text-slate-900">{waterL(dayWater[i].perPerson)}</strong>
+                  <span>{dayWaterPoints(d, i)} water points</span>
+                  <span>{dayWater[i].lph.toFixed(2)} L/h at {dayTemp(dayWater[i])}</span>
+                </p>
+              </div>
+            ))}
+            <p className="border-t pt-3 font-semibold">
+              Total: {waterL(daysWater)}{waterPoints.status === 'ok' && ` · ${shownWaterPoints.length} water ${shownWaterPoints.length === 1 ? 'point' : 'points'}`}
+            </p>
+          </div>
+          <Note>Each day: hiking + ascent that day + the night after it (not after the last day). Temperature: the average of that day&apos;s hiking hours, which sets its water per hour. Water points: those shown under Water Points Along the Trail (same filters), by the km where they meet the trail.</Note>
+        </Card>
+      )}
+    </div>
+  );
+
+  const heatCard = dayWeather.status === 'ok' && heatDays.length > 0 && (
+    <Card title="Heat & Sun" className="mb-4">
+      {heatDays.every((h) => !h.heat.level) ? (
+        <p className="text-sm text-slate-600">No heat risk: in the sun it feels under 24 °C on every hiking day.</p>
+      ) : (
+        <ul className="divide-y">
+          {heatDays.map((h) => {
+            const hotClimbs = h.heat.climbs.filter((c) => c.level);
+            return (
+              <li key={h.day} className="py-2 text-sm">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium">{heatDays.length > 1 ? `Day ${h.day}, ` : ''}{h.start.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}</span>
+                  {h.heat.level ? <HeatBadge level={h.heat.level} /> : <span className="text-xs text-emerald-700">No heat risk</span>}
+                  {h.heat.peak !== null && <span className="text-slate-600">up to {Math.round(h.heat.peak)} °C in the sun at {clock(h.heat.peakAt)}</span>}
+                </div>
+                {hotClimbs.length > 0 && (
+                  <p className="mt-1 text-slate-700">
+                    Hot climbs: {hotClimbs.map((c) => `${c.id} at ${clock(c.at)} (${Math.round(c.feel)} °C)`).join(', ')}
+                  </p>
+                )}
+                {h.suggestion && (
+                  <div className="mt-1 flex flex-wrap items-center gap-2 text-amber-900">
+                    <span>
+                      Start at <strong>{clock(h.suggestion.start)}</strong> instead of {clock(h.start)}: about {h.suggestion.less} % less heat
+                      {h.suggestion.start < daylight[weatherDays.findIndex((w) => w.day === h.day)]?.sunrise ? ' (in the twilight before sunrise)' : ''}.
+                    </span>
+                    {!readOnly && (
+                      <button type="button" className="text-emerald-700 underline" onClick={() => applyHeatStart(h)}>
+                        {h.day === 1 ? 'Use this start' : 'Use for the next days'}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <Note>
+        An estimate: the feels-like temperature plus up to 5 °C in full sun, as most trails give little shade. Climbs count as 2 °C hotter.
+        Warm from 24 °C, hot from 28 °C, very hot from 32 °C. A suggested start stays between 30 minutes before sunrise and the latest start that still ends the day before sunset.
+        {weatherDays.length > 1 && ' For day 2 on, "Use for the next days" sets "Next days start at" for all following days.'}
+      </Note>
+    </Card>
+  );
+
+  // GPX of the plan with waypoints (#44), for Garmin, Komoot, OsmAnd and other map apps
+  const planGpx = () => {
+    return buildPlanGpx({
+      name: `${trailName}${reversed ? ' (reversed)' : ''}`,
+      points: data,
+      days: weatherDays.map((d, i) => ({ ...d, finish: daylight[i]?.finish ?? null })),
+      sections: [...keySections.climbs, ...keySections.descents].sort((a, b) => a.fromKm - b.fromKm),
+      water: waterPoints.status === 'ok' ? shownWaterPoints : [],
+      fmt: { dateTime: formatDateTime },
+    });
+  };
+  const gpxFileName = (fileName) => `${safeFileName(fileName).replace(/\.gpx$/i, '')}.gpx`;
+  const exportGpx = (fileName) => downloadText(planGpx(), gpxFileName(fileName));
+  // Straight to another app, where the device can hand over such a file
+  const canSendGpx = () => { try { return Boolean(navigator.canShare?.({ files: [new File(['x'], 'x.gpx', { type: 'application/gpx+xml' })] })); } catch { return false; } };
+  const sendGpx = (fileName) => navigator.share({ files: [new File([planGpx()], gpxFileName(fileName), { type: 'application/gpx+xml' })], title: trailName })
+    .catch((e) => { if (e.name !== 'AbortError') exportGpx(fileName); });
+  // File name dialog for the exports (#63): null or { kind: 'gpx', name }
+  const defaultExportName = `${safeFileName(trailName)} - plan${reversed ? ' (reversed)' : ''}`;
+  const exportDialog = exportName && (
+    <div className="fixed inset-0 z-[3000] bg-black/40 flex items-end sm:items-center justify-center" onClick={() => setExportName(null)}>
+      <form role="dialog" aria-modal="true" aria-labelledby="exportTitle" className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl shadow-xl p-4 sm:p-6"
+        onClick={(e) => e.stopPropagation()}
+        onSubmit={(e) => { e.preventDefault(); exportGpx(exportName.name || defaultExportName); setExportName(null); }}>
+        <h2 id="exportTitle" className="text-lg font-semibold mb-3">Share as GPX</h2>
+        <label className={LABEL} htmlFor="exportFileName">File name</label>
+        <div className="flex items-center gap-1">
+          <input id="exportFileName" autoFocus className={INPUT} value={exportName.name} onChange={(e) => setExportName({ ...exportName, name: e.target.value })} onFocus={(e) => e.target.select()} />
+          <span className="text-slate-500">.gpx</span>
+        </div>
+        <p className={HINT}>The trail with one segment per day, and waypoints for day starts and ends, key climbs and descents, and water points.</p>
+        <div className="mt-4 flex justify-end gap-2">
+          <button type="button" className={BTN_SECONDARY} onClick={() => setExportName(null)}>Cancel</button>
+          {canSendGpx() && <button type="button" className={BTN_SECONDARY} onClick={() => { sendGpx(exportName.name || defaultExportName); setExportName(null); }}>Send</button>}
+          <button type="submit" className={BTN_PRIMARY}>Download</button>
+        </div>
+      </form>
+    </div>
+  );
+  // Share the plan (#58): a GPX file with the settings inside, or a link
+  // The shared settings say which browser shared them and from which saved plan (#77)
+  // The body weight stays here: the plan carries the slowdown that results from it
+  const sharePlan = () => ({
+    settings: { ...planSettings, bodyWeightText: '', packSlowdown: sharedSlowdown(movingSpeed, packWeight, bodyWeight, packSlowdown), sharedBy: browserId(), sharedFrom: loadedFile ? planId(loadedFile.name, loadedFile.size) : null },
+    dayEnds,
+  });
+  const shareFileText = () => buildPlanFile({ name: trailName, points: fileAnalysis.points, plan: { ...sharePlan(), water: waterCache, resupply: resupplyCache } });
+  const openShare = () => setShare({ status: 'asking' });
+  const makeShareLink = async () => {
+    setShare({ status: 'building' });
+    const base = window.location.origin + window.location.pathname;
+    let link = null;
+    try {
+      link = { url: await makeShortLink({ address: SYNC_ADDRESS, send: sendShare, base, name: trailName, gpxText: shareFileText(), browserKey: browserKey() }), short: true };
+    } catch {
+      // The online storage cannot take it now: a long link, with the plan inside
+      link = await buildPlanLink({ base, name: trailName, points: fileAnalysis.points, plan: sharePlan() }).catch(() => null);
+    }
+    // Not when the dialog was closed meanwhile
+    setShare((v) => (v?.status === 'building' ? { status: 'ready', url: null, ...link, copied: false } : v));
+  };
+  const sendShareLink = () => navigator.share({ title: trailName, url: share.url }).catch(() => {});
+  const copyShareLink = async () => {
+    try {
+      await navigator.clipboard.writeText(share.url);
+      setShare((v) => ({ ...v, copied: true }));
+    } catch {
+      setShare((v) => ({ ...v, copied: 'failed' }));
+    }
+  };
+  const shareFileName = () => `${safeFileName(trailName)} - plan.gpx`;
+  const sendShareFile = async () => {
+    const file = new File([shareFileText()], shareFileName(), { type: 'application/gpx+xml' });
+    if (navigator.canShare?.({ files: [file] })) {
+      try { await navigator.share({ files: [file], title: trailName }); return; } catch (e) { if (e.name === 'AbortError') return; }
+    }
+    downloadText(shareFileText(), shareFileName());
+  };
+  // ---------- Share dialog (#58) ----------
+  const shareDialog = share && (
+    <div className="fixed inset-0 z-[3000] bg-black/40 flex items-end sm:items-center justify-center" onClick={() => setShare(null)}>
+      <div role="dialog" aria-modal="true" aria-labelledby="shareTitle"
+        className="bg-white w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl shadow-xl" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between px-4 sm:px-6 py-3 border-b">
+          <h2 id="shareTitle" className="text-lg font-semibold">Share this plan</h2>
+          <button type="button" className="text-2xl leading-none px-2 text-slate-500" aria-label="Close" onClick={() => setShare(null)}>×</button>
+        </div>
+        <div className="px-4 sm:px-6 py-4 space-y-5 text-sm">
+          <p className="text-slate-600">The trail and every setting (start, days, pace, pack, water) open the same way on another device, except your body weight: only the slowdown by the pack is shared. Others can look at the plan, or make their own copy of it to change. Your plan stays as it is.</p>
+          <div>
+            <h3 className="font-semibold mb-1">Link</h3>
+            {share.status === 'asking' && (
+              <>
+                <button type="button" className={BTN_PRIMARY + ' !py-2'} onClick={makeShareLink}>Make a link</button>
+                <p className={HINT + ' mt-1'}>The plan as it is now is encrypted and stored online. Only people with the link can open it. It is deleted when nobody has opened it for a year.</p>
+              </>
+            )}
+            {share.status === 'building' && <p className="text-slate-500">Making the link…</p>}
+            {share.status === 'ready' && !share.url && <p className="text-red-700">This browser cannot make links. Send the plan file instead.</p>}
+            {share.status === 'ready' && share.url && (
+              <>
+                <div className="flex gap-2">
+                  <input readOnly value={share.url} onFocus={(e) => e.target.select()} aria-label="Plan link"
+                    className="flex-1 min-w-0 border rounded px-2 py-1.5 text-xs text-slate-600 bg-slate-50" />
+                  <button type="button" className={BTN_PRIMARY + ' !py-1.5 !px-3'} onClick={copyShareLink}>
+                    {share.copied === true ? 'Copied' : 'Copy link'}
+                  </button>
+                  {typeof navigator !== 'undefined' && navigator.share && <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3'} onClick={sendShareLink}>Send</button>}
+                </div>
+                {share.copied === 'failed' && <p className="text-red-700 mt-1">Could not copy. Select the link and copy it.</p>}
+                <p className={HINT + ' mt-1'}>
+                  {share.short ? 'Later changes to your plan are not in this link. Make a new one to share them.'
+                    : `The online storage could not be used, so the plan is inside the link itself: ${(share.url.length / 1000).toFixed(1)} thousand characters. Some messengers cut such links.`}
+                  {share.thinnedM > 0 && ` To keep the link short, the track keeps points about ${share.thinnedM} m apart; the plan file keeps every point.`}
+                </p>
+              </>
+            )}
+          </div>
+          <div>
+            <h3 className="font-semibold mb-1">Plan file</h3>
+            <button type="button" className={BTN_SECONDARY + ' !py-2'} onClick={sendShareFile}>
+              {typeof navigator !== 'undefined' && navigator.canShare ? 'Send plan file' : 'Download plan file'}
+            </button>
+            <p className={HINT + ' mt-1'}>
+              A GPX file with the plan inside{waterCache ? ' (and the water points)' : ''}. Open it in this app to see the whole plan; map apps show the trail.
+              {fileAnalysis?.stats?.recorded && ' Recording times are not included.'}
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
+  // On-trail panel (#55): position against the plan, and getting the app and the map ready for offline
+  const fmtMin = (min) => (min >= 60 ? `${Math.floor(min / 60)} h ${min % 60} min` : `${min} min`);
+  const fmtKm = (km) => (km < 1 ? `${Math.round(km * 1000)} m` : `${km.toFixed(1)} km`);
+  const shownPlan = loadedFile && savedPlans.find((p) => p.id === planId(loadedFile.name, loadedFile.size));
+  const onTrailPanel = gps && (
+    <Card title="On trail" className="mb-4 !border-blue-200">
+      {gps.status === 'waiting' && <p className="text-sm text-slate-600">Finding your position…</p>}
+      {gps.status === 'error' && <p className="text-sm text-red-700">{gps.error}</p>}
+      {gps.status === 'ok' && (
+        <div className="grid gap-3 @lg:grid-cols-2 @3xl:grid-cols-4 text-sm">
+          <div>
+            <div className="text-xs uppercase tracking-wide text-slate-500">Position</div>
+            {gps.offM > 100 ? (
+              <>
+                <div className="font-semibold text-base text-amber-700">You are {fmtKm(gps.offM / 1000)} away from the trail</div>
+                <div className="text-slate-600">Nearest trail point: {gps.km.toFixed(1)} of {s.totalDistance.toFixed(1)} km along the trail</div>
+              </>
+            ) : (
+              <>
+                <div className="font-semibold text-base">You are on the trail</div>
+                <div className="text-slate-600">{gps.km.toFixed(1)} of {s.totalDistance.toFixed(1)} km along the trail</div>
+              </>
+            )}
+            <div className="text-slate-500">Location accuracy ±{fmtKm(gps.acc / 1000)}</div>
+          </div>
+          {gps.acc > ROUGH_ACC_M ? (
+            <p className="@lg:col-span-1 @3xl:col-span-3 text-amber-700">
+              Your position is too rough (±{fmtKm(gps.acc / 1000)}) to compare with the plan. This device probably has no GPS and guesses from its internet connection. Use a phone outdoors.
+            </p>
+          ) : gps.offM > FAR_OFF_M && (
+            <p className="@lg:col-span-1 @3xl:col-span-3 text-amber-700">
+              You are more than {FAR_OFF_M / 1000} km from the trail, so there is no comparison with the plan. It starts when you are near the trail.
+            </p>
+          )}
+          {onTrailInfo && (
+            <div>
+              <div className="text-xs uppercase tracking-wide text-slate-500">Against the plan</div>
+              {onTrailInfo.notStarted ? (
+                <div className="font-semibold text-base">Hike starts {formatDateTime(onTrailInfo.hikeStart)}</div>
+              ) : onTrailInfo.beforeDayStart ? (
+                <div className="font-semibold text-base">Day {onTrailInfo.leg.day} starts {formatDateTime(onTrailInfo.leg.start)}</div>
+              ) : (
+                <div className={`font-semibold text-base ${onTrailInfo.aheadMin >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>
+                  {Math.abs(onTrailInfo.aheadMin) < 5 ? 'On time' : `${fmtMin(Math.abs(onTrailInfo.aheadMin))} ${onTrailInfo.aheadMin > 0 ? 'ahead' : 'behind'}`}
+                </div>
+              )}
+              <div className="text-slate-600">Planned here at {formatDateTime(new Date(onTrailInfo.planned))}</div>
+            </div>
+          )}
+          {onTrailInfo && (
+            <div>
+              <div className="text-xs uppercase tracking-wide text-slate-500">Day {onTrailInfo.leg.day} end</div>
+              <div className="font-semibold text-base">{fmtKm(onTrailInfo.dayKmLeft)} · {fmtMin(Math.round(onTrailInfo.dayHoursLeft * 60))}</div>
+              <div className="text-slate-600">At the planned pace about {formatDateTime(new Date(onTrailInfo.dayEta))}</div>
+            </div>
+          )}
+          {onTrailInfo && (
+            <div>
+              <div className="text-xs uppercase tracking-wide text-slate-500">Next water</div>
+              {onTrailInfo.next ? (
+                <>
+                  <div className="font-semibold text-base">{fmtKm(onTrailInfo.next.kmAway)} · {fmtMin(Math.round(onTrailInfo.next.hoursAway * 60))}</div>
+                  <div className="text-slate-600">{onTrailInfo.next.name ? `${onTrailInfo.next.type} ${onTrailInfo.next.name}` : onTrailInfo.next.type} at km {onTrailInfo.next.atKm.toFixed(1)}</div>
+                </>
+              ) : <div className="text-slate-600">{waterPoints.status === 'ok' ? 'No more water points on the plan' : 'Water points not loaded'}</div>}
+            </div>
+          )}
+        </div>
+      )}
+      <div className="mt-3 flex flex-wrap gap-2">
+        {gps.status === 'ok' && <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3 text-sm'} onClick={showMeOnMap}>Show me on the map</button>}
+        {gps.status === 'error' && <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3 text-sm'} onClick={() => { stopOnTrail(); startOnTrail(); }}>Try again</button>}
+      </div>
+      <details className="mt-3 text-sm">
+        <summary className="cursor-pointer font-medium text-slate-700">Get ready for no signal</summary>
+        <ul className="mt-2 space-y-2 text-slate-700">
+          <li>
+            <span className="font-medium">App:</span>{' '}
+            {swReady ? 'saved on this device, it opens without internet.' : 'open the app once with internet (the online site, not a local copy) to save it on this device.'}
+            {installEvent && <button type="button" className="ml-2 underline" onClick={async () => { installEvent.prompt(); await installEvent.userChoice.catch(() => {}); setInstallEvent(null); }}>Install the app</button>}
+            {!installEvent && <span className="block text-slate-500">To add it to the home screen: Android Chrome menu ⋮ → Install app; iPhone Safari Share → Add to Home Screen.</span>}
+          </li>
+          <li><span className="font-medium">Plan:</span> saved on this device with its weather and water points (Saved or Recent under Plans).</li>
+          {shownPlan && (
+            <li>
+              <span className="font-medium">Route changes:</span> to change the route without signal, the paths must be saved too. A saved map is only a picture of them.
+              <OfflineButton plan={shownPlan} offline={offline} online={online} onDrop={dropOffline} onUpdate={refreshData} className="mt-1" />
+            </li>
+          )}
+          <li>
+            <span className="font-medium">Map:</span> map areas you look at are kept.{' '}
+            {tileDl?.status === 'busy' ? (
+              <>Saving {tileDl.layer} map along the trail… {tileDl.done} / {tileDl.total}{' '}
+                <button type="button" className="underline" onClick={stopTiles}>Stop</button></>
+            ) : (
+              <>
+                <button type="button" className="underline disabled:opacity-40 disabled:cursor-not-allowed" onClick={saveMapTiles} disabled={!online || !swReady}>Save the {baseLayer} map along the trail</button>
+                {!online && ' (needs internet)'}
+                {tileDl?.status === 'done' && ` · Saved ${tileDl.total - tileDl.failed} map tiles${tileDl.failed ? `, ${tileDl.failed} failed` : ''}.`}
+                {tileDl?.status === 'stopped' && ` · Stopped at ${tileDl.done} / ${tileDl.total}${tileDl.offline ? ': the connection was lost. Save again to go on from there' : ''}.`}
+              </>
+            )}
+            <span className="block text-slate-500">Zoom levels 12 to {(TILE_LAYERS[baseLayer] ?? TILE_LAYERS.OpenStreetMap).maxZoom} around the trail, at most 1500 tiles. Choose the map type on the map first.</span>
+          </li>
+        </ul>
+      </details>
+    </Card>
+  );
+
+  // ---------- One screen: what the map shows of the results ----------
+  // While the route is being changed, a tap on a point of the plan counts as a tap on the map: the route can pass a spring
+  const tapThrough = editRoute ? '-under' : ''; // Leaflet sets this once, so the shape is made again
+  // What is picked on the map is explained in its own panel, if a panel is open
+  const follow = (id) => { if (tile && tile !== 'route') openTile(id); };
+  const mapOverlays = (
+    <>
+<LayersControl.Overlay checked={!isHidden('water')} name="Water pts">
+                      <LayerGroup>
+                        {has && shownWaterPoints.map((wp) => (
+                          <CircleMarker
+                            key={`${wp.id}${tapThrough}`}
+                            interactive={!editRoute}
+                            pane="waterPoints"
+                            bubblingMouseEvents={false}
+                            center={[wp.lat, wp.lon]}
+                            radius={6}
+                            pathOptions={{ color: '#fff', weight: 2, opacity: faded(wp.atKm), fillColor: waterColor(wp), fillOpacity: faded(wp.atKm) }}
+                            eventHandlers={{ click: () => { pickWater(wp.id); follow('water'); } }}
+                          >
+                            <MapTooltip direction="top" offset={[0, -6]}>
+                              <strong>{wp.type}</strong>{wp.name && ` · ${wp.name}`}<br />
+                              {waterQuality(wp)}<br />
+                              {wp.confidence && wp.hours && <>Open: {wp.hours}<br /></>}
+                              At {wp.atKm.toFixed(1)} km, {Math.round(wp.offTrailM)} m off the trail
+                            </MapTooltip>
+                          </CircleMarker>
+                        ))}
+                      </LayerGroup>
+                    </LayersControl.Overlay>
+                    <LayersControl.Overlay checked={!isHidden('resupply')} name="Resupply pts">
+                      <LayerGroup>
+                        {has && shownResupply.map((r) => (
+                          <Marker key={`${r.id}${tapThrough}`} interactive={!editRoute} position={[r.lat, r.lon]} icon={diamondIcon(r.color)} opacity={faded(r.atKm)} eventHandlers={{ click: () => { pickWater(r.id); follow('water'); } }}>
+                            <MapTooltip direction="top" offset={[0, -6]}>
+                              <strong>{r.type}</strong>{r.name && ` · ${r.name}`}<br />
+                              {r.confidence && <>Resupply {r.confidence}: {r.note}<br /></>}
+                              {resupplyHours(r) && <>Open: {resupplyHours(r)}<br /></>}
+                              At {r.atKm.toFixed(1)} km, {Math.round(r.offTrailM)} m off the trail
+                            </MapTooltip>
+                          </Marker>
+                        ))}
+                      </LayerGroup>
+                    </LayersControl.Overlay>
+    </>
+  );
+  const mapLayers = (
+    <>
+      <LayerWatch
+                    onBase={() => {}}
+                    onOverlay={showOverlay}
+                  />
+      {ready && map && (
+        <>
+{/* Hiking days: a wide band under the trail in alternating colours (#30) */}
+                  {multiDay && weatherDays.map((d) => (
+                    <Polyline
+                      key={`dayband-${d.day}${tapThrough}`}
+                      interactive={!editRoute}
+                      pane="dayBands"
+                      bubblingMouseEvents={false}
+                      positions={data.slice(d.fromIndex, d.toIndex + 1).map((p) => [p.lat, p.lon])}
+                      pathOptions={{ color: dayColor(d.day), weight: 17, opacity: legLine ? 0.12 : 0.4 }}
+                      eventHandlers={{ click: () => { pickDay(d.day); follow('days'); } }}
+                    />
+                  ))}
+                  {/* Its own pane, over the faded rest of the route: also right where a trail goes there and back */}
+                  <Pane name="chosenDay" style={{ zIndex: 422, pointerEvents: 'none' }}>
+                    {legLine && (
+                      <React.Fragment key={`${shownLeg.day}-${shownLeg.fromIndex}-${shownLeg.toIndex}`}>
+                        <Polyline interactive={false} positions={legLine.positions} pathOptions={{ color: CHOSEN_DAY, weight: 19, opacity: 1 }} />
+                        <Polyline interactive={false} positions={legLine.positions} pathOptions={{ color: '#fff', weight: 13, opacity: 1 }} />
+                        {highlight && <Polyline interactive={false} positions={data.slice(highlight.fromIndex, highlight.toIndex + 1).map((p) => [p.lat, p.lon])} pathOptions={{ color: highlight.color, weight: 13, opacity: 0.5 }} />}
+                        {legLine.lines.map((line, i) => <Polyline key={i} interactive={false} positions={line.positions} pathOptions={{ color: line.color, weight: 6, opacity: 1 }} />)}
+                      </React.Fragment>
+                    )}
+                  </Pane>
+                  {highlight && (
+                    <Polyline
+                      pane="dayBands"
+                      positions={data.slice(highlight.fromIndex, highlight.toIndex + 1).map((p) => [p.lat, p.lon])}
+                      pathOptions={{ color: highlight.color, weight: 12, opacity: 0.35 }}
+                    />
+                  )}
+                  {map.lines.map((line, i) => (
+                    <Polyline key={i} pane="slope" interactive={false} positions={line.positions} pathOptions={{ color: line.color, weight: 5, opacity: legLine ? FADED : 1 }} />
+                  ))}
+                  {/* Where each day starts (numbered) and the finish (#30) */}
+                  {multiDay && weatherDays.map((d) => data[d.fromIndex] && (
+                    <Marker
+                      key={`daystart-${d.day}${tapThrough}`}
+                      interactive={!editRoute}
+                      position={[data[d.fromIndex].lat, data[d.fromIndex].lon]}
+                      icon={legLine && shownLeg.day === d.day ? badgeIcon(d.day, CHOSEN_DAY, 30) : badgeIcon(d.day, dayColor(d.day))}
+                      zIndexOffset={legLine && shownLeg.day === d.day ? 1000 : 0}
+                      opacity={legLine && d.day !== shownLeg.day && d.day !== shownLeg.day + 1 ? FADED : 1}
+                      eventHandlers={{ click: () => { pickDay(d.day); follow('days'); } }}
+                    >
+                      <MapTooltip direction="top" offset={[0, -10]}>
+                        Day {d.day} starts at km {d.fromKm.toFixed(1)}, {d.distance.toFixed(1)} km that day{d.day === 1 && isLoop && ' (also the finish)'}
+                      </MapTooltip>
+                    </Marker>
+                  ))}
+                  {/* A loop finishes where day 1 starts: then the day 1 badge says so instead */}
+                  {multiDay && !isLoop && (
+                    <Marker position={[data[data.length - 1].lat, data[data.length - 1].lon]} icon={badgeIcon('🏁', '#0f172a')}>
+                      <MapTooltip direction="top" offset={[0, -10]}>Finish, km {s.totalDistance.toFixed(1)}</MapTooltip>
+                    </Marker>
+                  )}
+                  {/* Key climbs and descents, labelled where they start (#30). The legend's checkboxes hide them (#83),
+                      except one opened from the Key Climbs and Descents list */}
+                  {[...keySections.climbs, ...keySections.descents].filter((x) => !isHidden(x.kind) || x.id === selectedSectionId).map((x) => data[x.fromIndex] && (
+                    <Marker
+                      key={`section-${x.id}${tapThrough}`}
+                      interactive={!editRoute}
+                      position={[data[x.fromIndex].lat, data[x.fromIndex].lon]}
+                      icon={badgeIcon(x.id, SECTION_COLOR[x.kind], 24)}
+                      opacity={x.id === selectedSectionId || (legLine && x.toKm > shownLeg.fromKm && x.fromKm < shownLeg.toKm) ? 1 : faded(x.fromKm)}
+                      eventHandlers={{ click: () => { selectSection(x.id); follow('climbs'); } }}
+                    >
+                      <MapTooltip direction="top" offset={[0, -10]}>
+                        {x.kind === 'climb' ? 'Climb' : 'Descent'} {x.id}: km {x.fromKm.toFixed(1)}–{x.toKm.toFixed(1)}, {x.kind === 'climb' ? '+' : '−'}{Math.round(Math.abs(x.heightM))} m, average {Math.abs(x.avgSlope).toFixed(0)} %
+                      </MapTooltip>
+                    </Marker>
+                  ))}
+                  {/* Water point picked in the table (#46) */}
+                  {selectedWater && (
+                    <CircleMarker
+                      key={`sel-${selectedWater.id}`}
+                      center={[selectedWater.lat, selectedWater.lon]}
+                      radius={11}
+                      pathOptions={{ color: '#0f172a', weight: 3, fillColor: selectedWater.color ?? waterColor(selectedWater), fillOpacity: 1 }}
+                      eventHandlers={{ click: () => pickWater(selectedWater.id) }}
+                    >
+                      <MapTooltip permanent direction="top" offset={[0, -10]}>
+                        <strong>{selectedWater.type}</strong>{selectedWater.name && ` · ${selectedWater.name}`} · {selectedWater.atKm.toFixed(1)} km
+                      </MapTooltip>
+                    </CircleMarker>
+                  )}
+                  <PanTo point={selectedWater} />
+                  {/* Point hovered on the graph or the map, shown on the map */}
+                  {hoverPoint && (
+                    <CircleMarker
+                      center={[hoverPoint.lat, hoverPoint.lon]}
+                      radius={7}
+                      pathOptions={{ color: '#fff', weight: 2, fillColor: '#2563eb', fillOpacity: 1 }}
+                      interactive={false}
+                    >
+                      <MapTooltip permanent direction="top" offset={[0, -8]}>
+                        {hoverPoint.distance.toFixed(2)} km · {hoverPoint.elevation.toFixed(0)} m
+                      </MapTooltip>
+                    </CircleMarker>
+                  )}
+                  {/* The hiker's position (#55) */}
+                  {gps?.status === 'ok' && (
+                    <>
+                      {gps.acc > 15 && <Circle center={[gps.lat, gps.lon]} radius={gps.acc} pathOptions={{ color: '#2563eb', weight: 1, fillOpacity: 0.1 }} interactive={false} />}
+                      <CircleMarker center={[gps.lat, gps.lon]} radius={8} pathOptions={{ color: '#fff', weight: 3, fillColor: '#2563eb', fillOpacity: 1 }}>
+                        <MapTooltip direction="top" offset={[0, -8]}>You · km {gps.km.toFixed(1)}</MapTooltip>
+                      </CircleMarker>
+                    </>
+                  )}
+                  <PanToPosition pos={gps?.status === 'ok' ? gps : null} tick={followTick} />
+                  <MapHover points={data} onHover={handleMapHover} />
+                  <KeepTogether focus={mapFocus} zoom={zoomNow} points={data} bounds={map.bounds} onRange={setProfZoom} />
+                  {!editRoute && arrows.map((a, k) => (
+                    <Marker key={`arrow-${k}`} position={[a.lat, a.lon]} icon={arrowIcon(a.angle)} opacity={faded(a.km)} interactive={false} keyboard={false} zIndexOffset={-500} />
+                  ))}
+        </>
+      )}
+    </>
+  );
+  // One line of the legend within water or resupply points. It is the same filter as in the Water panel.
+  const legendKind = ({ key, label, shape, color, shown, show }) => (
+    <label key={key} className={`flex select-none items-center gap-1.5 py-px pointer-coarse:py-1 ${readOnly ? '' : 'cursor-pointer'} ${shown ? '' : 'text-slate-500'}`}>
+      <input type="checkbox" className="h-3 w-3 accent-emerald-600 pointer-coarse:h-4.5 pointer-coarse:w-4.5" disabled={readOnly} checked={shown} onChange={(e) => show(e.target.checked)} />
+      <span className={`inline-block border border-white ${shape} ${shown ? '' : 'opacity-40'}`} style={{ background: color }} />
+      {label}
+    </label>
+  );
+  // A line of the legend that switches something on or off, on the map and on the elevation profile
+  // parts: the lines below it; a dash in the box tells that some of them are off
+  const legendSwitch = (key, label, swatch, parts = []) => (
+    <label className="flex cursor-pointer select-none items-center gap-1.5 py-0.5 pointer-coarse:py-1" title="Show on the map and the elevation profile">
+      <input type="checkbox" className="h-3.5 w-3.5 accent-emerald-600 pointer-coarse:h-4.5 pointer-coarse:w-4.5" checked={!isHidden(key)} onChange={(e) => showOnProfile(key, e.target.checked)}
+        ref={(el) => { if (el) el.indeterminate = !isHidden(key) && parts.some((x) => !x.shown); }} />
+      {swatch}{label}
+    </label>
+  );
+  const mapLegend = !(full ? fullLegend : legendOpen) ? (
+                  <button
+                    type="button"
+                    onClick={() => toggleLegend(true)}
+                    className="absolute bottom-6 right-2 z-[1000] bg-white/90 rounded-md shadow px-3 py-1.5 text-xs font-bold flex items-center gap-1 hover:bg-white"
+                    aria-expanded="false"
+                    title="Show the legend"
+                  >
+                    Legend <span aria-hidden="true">▴</span>
+                  </button>
+                ) : (
+                <div className="absolute bottom-6 right-2 z-[1000] max-h-[calc(100%-2rem)] overflow-y-auto overscroll-contain bg-white/90 rounded-md shadow px-3 py-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => toggleLegend(false)}
+                    className="float-right -mr-1 -mt-0.5 ml-2 px-1 text-slate-500 hover:text-slate-900"
+                    aria-expanded="true"
+                    aria-label="Hide the legend"
+                    title="Hide the legend"
+                  >
+                    ▾
+                  </button>
+                  <div className="font-bold mb-1">Slope Difficulty</div>
+                  {SLOPE_LEGEND.map(([color, label]) => (
+                    <div key={color} className="flex items-center gap-2">
+                      <span className="inline-block w-6 h-1 rounded" style={{ background: color }} />
+                      {label}
+                    </div>
+                  ))}
+                  {multiDay && (
+                    <>
+                      <div className="font-bold mt-2 mb-1">Hiking Days</div>
+                      <div className="flex items-center gap-2">
+                        {DAY_COLORS.map((c) => <span key={c} className="inline-block w-3 h-2 rounded" style={{ background: c, opacity: 0.5 }} />)}
+                        Band per day, ① day start
+                      </div>
+                    </>
+                  )}
+                  <div className="mt-2 flex items-center gap-3">
+                    {legendSwitch('climb', 'C climb', <span className="inline-block w-3 h-3 rounded-full" style={{ background: SECTION_COLOR.climb }} />)}
+                    {legendSwitch('descent', 'D descent', <span className="inline-block w-3 h-3 rounded-full" style={{ background: SECTION_COLOR.descent }} />)}
+                  </div>
+                  {[['water', 'Water pts', waterKinds], ['resupply', 'Resupply pts', resupplyKinds]].map(([key, label, kinds]) => (
+                    <div key={key} role="group" aria-label={label}>
+                      <div className="mt-1 font-bold">{legendSwitch(key, label, null, kinds)}</div>
+                      {!isHidden(key) && <div className="pl-5">{kinds.map(legendKind)}</div>}
+                    </div>
+                  ))}
+                </div>
+                );
+
+  // ---------- One screen: the elevation profile below the map ----------
+  const heightsKnown = has && hasHeights(analysis);
+  const kind = wide ? 'wide' : 'narrow';
+  const usualHeight = Math.max(118, Math.min(230, Math.round(box.h * (wide ? 0.25 : 0.19))));
+  const profileShown = profileOpen && heightsKnown;
+  const profileHeight = profileShown ? Math.max(LEAST_PROFILE, Math.round(profileShares[kind] ? profileShares[kind] * box.h : usualHeight)) : 36;
+  const keepShare = (share) => {
+    const next = { ...profileShares, [kind]: share };
+    setProfileShares(next);
+    try { localStorage.setItem('profileShares', JSON.stringify(next)); } catch { /* no storage */ }
+  };
+  // Pulled down to almost nothing it folds, pulled up from there it opens again
+  const setProfileHeight = (h) => {
+    if (h < LEAST_PROFILE - 24) { setProfileOpen(false); return; }
+    setProfileOpen(true);
+    keepShare(Math.max(LEAST_PROFILE, h) / box.h);
+  };
+  const profileStrip = has && (wide ? !(box.h < 520 && tile) : !tile || tile === 'climbs') && (
+    <section aria-label="Elevation profile" className={`relative z-[900] flex min-h-9 flex-col border-t border-slate-200 bg-white px-2 pt-1 ${profileShown ? '' : 'shrink-0'} ${ready ? '' : 'opacity-60'}`}
+      style={{ height: profileShown ? profileHeight : undefined }}>
+      {heightsKnown && (
+        <HeightHandle height={profileHeight} max={box.h - (full ? 0 : wide ? 64 : 108) - LEAST_MAP} turned={landscape === 'rotated'}
+          onHeight={setProfileHeight} onReset={() => { setProfileOpen(true); keepShare(undefined); }} />
+      )}
+      <div className="flex h-7 shrink-0 items-center gap-1.5 text-xs">
+        <button type="button" className="inline-flex shrink-0 items-center gap-1 font-semibold text-slate-900 hover:text-emerald-700" aria-expanded={profileOpen} onClick={() => setProfileOpen(!profileOpen)}
+          title={coarsePointer ? 'Pinch with two fingers to zoom' : 'Drag across the graph to zoom · Ctrl + scroll zooms · Shift + scroll moves'}>
+          Elevation
+          <svg viewBox="0 0 16 16" className={`h-4 w-4 text-slate-500 ${profileOpen ? '' : 'rotate-180'}`} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
+        </button>
+        <div className="min-w-0 flex-1">
+          {multiDay && (
+            <div className="flex gap-1 overflow-x-auto min-w-0 text-xs" role="group" aria-label="Show a hiking day">
                 {weatherDays.map((d) => (
                   <button
                     key={d.day}
                     type="button"
                     onClick={() => pickDay(d.day)}
                     aria-pressed={selectedLeg?.day === d.day}
-                    className="shrink-0 px-3 py-1 rounded-full border whitespace-nowrap"
+                    className="shrink-0 px-2 py-0.5 rounded-full border whitespace-nowrap"
                     style={selectedLeg?.day === d.day
                       ? { background: dayColor(d.day), borderColor: dayColor(d.day), color: '#fff' }
                       : { borderColor: dayColor(d.day), color: dayColor(d.day) }}
@@ -2934,41 +3453,19 @@ export default function TrailAnalyzer() {
                   </button>
                 ))}
               </div>
-            )}
-            {/* The selected day's details, as in the Day by Day plan (#63) */}
-            {!maximized && dayWidget}
-            {/* Zoom of the profile (#103) */}
-            <div className="flex flex-wrap items-center justify-end gap-2 mb-1 text-xs">
-              <span className="mr-auto text-slate-500">
-                {profZoom
-                  ? `Showing ${profZoom[0].toFixed(1)} to ${profZoom[1].toFixed(1)} km of the ${s.totalDistance.toFixed(1)} km trail`
-                  : coarsePointer ? 'Pinch with two fingers to zoom' : 'Drag across the graph to zoom · Ctrl + scroll zooms · Shift + scroll moves'}
-              </span>
-              {mapFocus && (() => {
-                const a = data[mapFocus.fromIndex]?.distance;
-                const b = data[mapFocus.toIndex]?.distance;
-                if (a === undefined || b === undefined) return null;
-                const label = selectedSection ? selectedSection.id : `Day ${selectedLeg?.day}`;
-                return (
-                  <button type="button" onClick={() => setProfZoom(clampRange(a, b, s.totalDistance))}
-                    className="px-2 py-1 rounded-full border border-slate-300 hover:bg-slate-100">
-                    Zoom to {label}
-                  </button>
-                );
-              })()}
-              {profZoom && (
-                <button type="button" onClick={() => setProfZoom(null)}
-                  className="px-2 py-1 rounded-full border border-emerald-600 text-emerald-700 font-medium hover:bg-emerald-50">
-                  ⤢ Whole trail
-                </button>
-              )}
-            </div>
-            <div ref={setProfileEl} style={{ touchAction: 'pan-y' }} onDoubleClick={() => profZoom && setProfZoom(null)}
-              className={`select-none ${PROFILE_TOUCH} ${maximized ? 'flex-1 min-h-0 portrait:min-h-36 w-full' : 'h-64 w-full'}`}>
+          )}
+          {!multiDay && <span className="block truncate text-slate-600">↑ {Math.round(s.totalAscent)} m · ↓ {Math.round(s.totalDescent)} m · highest {Math.round(s.maxElevation)} m</span>}
+        </div>
+        {profileOpen && profZoom && wide && <span className="shrink-0 text-slate-500">{profZoom[0].toFixed(1)} to {profZoom[1].toFixed(1)} of {s.totalDistance.toFixed(1)} km</span>}
+      </div>
+      {!heightsKnown && <p className="pb-1.5 text-sm text-slate-600">No heights are known for this route.{!online && ' Looking them up needs the internet.'}</p>}
+      {profileOpen && heightsKnown && (
+            <div ref={setProfileEl} style={{ touchAction: 'pan-y' }} onDoubleClick={showWhole}
+              className={`select-none min-h-0 flex-1 ${PROFILE_TOUCH}`}>
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart
                   data={data}
-                  margin={{ top: 5, right: 20, left: 10, bottom: 5 }}
+                  margin={{ top: 6, right: 14, left: 0, bottom: 0 }}
                   onMouseMove={handleChartHover}
                   onTouchMove={oneFinger(handleChartHover)}
                   onMouseLeave={() => setHover((prev) => (prev?.source === 'chart' ? null : prev))}
@@ -2983,10 +3480,15 @@ export default function TrailAnalyzer() {
                     allowDataOverflow={!!profZoom}
                     ticks={profZoom ? zoomTicks(profZoom[0], profZoom[1]) : undefined}
                     tickFormatter={(v) => v.toFixed(profZoom && profZoom[1] - profZoom[0] < 1.5 ? 2 : 1)}
-                    label={{ value: 'Distance (km)', position: 'insideBottomRight', offset: -5 }}
+                    tick={{ fontSize: 11 }}
+                    height={18}
+                    unit=" km"
                   />
                   <YAxis
-                    label={{ value: 'Elevation (m)', angle: -90, position: 'insideLeft' }}
+                    tick={{ fontSize: 11 }}
+                    width={52}
+                    unit=" m"
+                    tickCount={wide ? 5 : 3}
                     domain={profYDomain ?? [Math.floor(s.minElevation / 50) * 50, Math.ceil(s.maxElevation / 50) * 50]}
                     allowDataOverflow={!!profYDomain}
                   />
@@ -3096,290 +3598,267 @@ export default function TrailAnalyzer() {
                 </LineChart>
               </ResponsiveContainer>
             </div>
-            <div className="flex flex-wrap justify-center gap-x-4 gap-y-1 mt-1 text-xs">
-              {SLOPE_LEGEND.map(([color, label]) => (
-                <span key={color} className="flex items-center gap-1">
-                  <span className="inline-block w-6 h-1 rounded" style={{ background: color }} />
-                  {label}
-                </span>
-              ))}
-              {multiDay && (
-                <span className="flex items-center gap-1">
-                  {DAY_COLORS.map((c) => <span key={c} className="inline-block w-3 h-3" style={{ background: c, opacity: 0.35 }} />)}
-                  Hiking days
-                </span>
-              )}
-              {/* Show or hide these on the profile (#70); climbs and descents on the map too (#83) */}
-              {[
-                ['climb', 'C climbs', <span key="s" className="inline-block w-3 h-3 rounded" style={{ background: SECTION_COLOR.climb, opacity: 0.3 }} />],
-                ['descent', 'D descents', <span key="s" className="inline-block w-3 h-3 rounded" style={{ background: SECTION_COLOR.descent, opacity: 0.3 }} />],
-                ['water', 'Water pts', <span key="s" className="inline-block w-3 h-3 rounded-full" style={{ background: WATER_POINT_COLOR.true }} />],
-                ['resupply', 'Resupply pts', <span key="s" className="inline-block w-2.5 h-2.5 rotate-45" style={{ background: RESUPPLY_COLOR.Shop }} />],
-              ].map(([key, label, swatch]) => (
-                <label key={key} className="flex items-center gap-1 cursor-pointer select-none">
-                  <input type="checkbox" className="accent-emerald-600" checked={!profileHidden.includes(key)} onChange={(e) => showOnProfile(key, e.target.checked)} />
-                  {swatch}{label}
-                </label>
-              ))}
-            </div>
-          </Section>
+      )}
+    </section>
+  );
 
-          {/* Trail Map */}
-          {map && (
-            <Section title={MAP_SECTION} force={maximized} gap="mb-2" className={maximized ? 'order-1 flex-[3] min-h-0 flex flex-col' : 'mb-6'}>
-              <div ref={mapBoxRef} className={`relative isolate border rounded-2xl overflow-hidden ${maximized ? 'flex-1 min-h-0' : 'h-[60vh] sm:h-[32rem]'}`}>
-                <MapContainer bounds={map.bounds} className="h-full w-full" scrollWheelZoom>
-                  <OfflineMap />
-                  {/* Water points sit above the day bands and the trail, so a click on one reaches it (#63) */}
-                  <Pane name="waterPoints" style={{ zIndex: 450 }} />
-                  <LayersControl position="topright">
-                    <BaseLayers shown={baseLayer} />
-                    <LayersControl.Overlay checked={!hiddenOverlays.includes('Water pts')} name="Water pts">
-                      <LayerGroup>
-                        {shownWaterPoints.map((wp) => (
-                          <CircleMarker
-                            key={wp.id}
-                            pane="waterPoints"
-                            center={[wp.lat, wp.lon]}
-                            radius={6}
-                            pathOptions={{ color: '#fff', weight: 2, fillColor: waterColor(wp), fillOpacity: 1 }}
-                            eventHandlers={{ click: () => pickWater(wp.id, false) }}
-                          >
-                            <MapTooltip direction="top" offset={[0, -6]}>
-                              <strong>{wp.type}</strong>{wp.name && ` · ${wp.name}`}<br />
-                              {waterQuality(wp)}<br />
-                              {wp.confidence && wp.hours && <>Open: {wp.hours}<br /></>}
-                              At {wp.atKm.toFixed(1)} km, {Math.round(wp.offTrailM)} m off the trail
-                            </MapTooltip>
-                          </CircleMarker>
-                        ))}
-                      </LayerGroup>
-                    </LayersControl.Overlay>
-                    <LayersControl.Overlay checked={!hiddenOverlays.includes('Resupply pts')} name="Resupply pts">
-                      <LayerGroup>
-                        {shownResupply.map((r) => (
-                          <Marker key={r.id} position={[r.lat, r.lon]} icon={diamondIcon(r.color)} eventHandlers={{ click: () => pickWater(r.id, false) }}>
-                            <MapTooltip direction="top" offset={[0, -6]}>
-                              <strong>{r.type}</strong>{r.name && ` · ${r.name}`}<br />
-                              {r.confidence && <>Resupply {r.confidence}: {r.note}<br /></>}
-                              {resupplyHours(r) && <>Open: {resupplyHours(r)}<br /></>}
-                              At {r.atKm.toFixed(1)} km, {Math.round(r.offTrailM)} m off the trail
-                            </MapTooltip>
-                          </Marker>
-                        ))}
-                      </LayerGroup>
-                    </LayersControl.Overlay>
-                  </LayersControl>
-                  {/* Hiking days: a wide band under the trail in alternating colours (#30) */}
-                  {multiDay && weatherDays.map((d) => (
-                    <Polyline
-                      key={`dayband-${d.day}`}
-                      positions={data.slice(d.fromIndex, d.toIndex + 1).map((p) => [p.lat, p.lon])}
-                      pathOptions={{ color: dayColor(d.day), weight: selectedLeg?.day === d.day ? 16 : 12, opacity: selectedLeg?.day === d.day ? 0.6 : 0.4 }}
-                      eventHandlers={{ click: () => pickDay(d.day, false) }}
-                    />
-                  ))}
-                  {highlight && (
-                    <Polyline
-                      positions={data.slice(highlight.fromIndex, highlight.toIndex + 1).map((p) => [p.lat, p.lon])}
-                      pathOptions={{ color: highlight.color, weight: 12, opacity: 0.35 }}
-                    />
-                  )}
-                  {map.lines.map((line, i) => (
-                    <Polyline key={i} positions={line.positions} pathOptions={{ color: line.color, weight: 4, opacity: 0.9 }} />
-                  ))}
-                  {drawnRoute && <HandMarks route={drawnRoute} kinds={DRAWN_KIND} />}
-                  {/* Where each day starts (numbered) and the finish (#30) */}
-                  {multiDay && weatherDays.map((d) => data[d.fromIndex] && (
-                    <Marker
-                      key={`daystart-${d.day}`}
-                      position={[data[d.fromIndex].lat, data[d.fromIndex].lon]}
-                      icon={badgeIcon(d.day, dayColor(d.day))}
-                      eventHandlers={{ click: () => pickDay(d.day, false) }}
-                    >
-                      <MapTooltip direction="top" offset={[0, -10]}>
-                        Day {d.day} starts at km {d.fromKm.toFixed(1)}, {d.distance.toFixed(1)} km that day{d.day === 1 && isLoop && ' (also the finish)'}
-                      </MapTooltip>
-                    </Marker>
-                  ))}
-                  {/* A loop finishes where day 1 starts: then the day 1 badge says so instead */}
-                  {multiDay && !isLoop && (
-                    <Marker position={[data[data.length - 1].lat, data[data.length - 1].lon]} icon={badgeIcon('🏁', '#0f172a')}>
-                      <MapTooltip direction="top" offset={[0, -10]}>Finish, km {s.totalDistance.toFixed(1)}</MapTooltip>
-                    </Marker>
-                  )}
-                  {/* Key climbs and descents, labelled where they start (#30). The legend's checkboxes hide them (#83),
-                      except one opened from the Key Climbs and Descents list */}
-                  {[...keySections.climbs, ...keySections.descents].filter((x) => !profileHidden.includes(x.kind) || x.id === selectedSectionId).map((x) => data[x.fromIndex] && (
-                    <Marker
-                      key={`section-${x.id}`}
-                      position={[data[x.fromIndex].lat, data[x.fromIndex].lon]}
-                      icon={badgeIcon(x.id, SECTION_COLOR[x.kind], 24)}
-                      eventHandlers={{ click: () => selectSection(x.id) }}
-                    >
-                      <MapTooltip direction="top" offset={[0, -10]}>
-                        {x.kind === 'climb' ? 'Climb' : 'Descent'} {x.id}: km {x.fromKm.toFixed(1)}–{x.toKm.toFixed(1)}, {x.kind === 'climb' ? '+' : '−'}{Math.round(Math.abs(x.heightM))} m, average {Math.abs(x.avgSlope).toFixed(0)} %
-                      </MapTooltip>
-                    </Marker>
-                  ))}
-                  {/* Water point picked in the table (#46) */}
-                  {selectedWater && (
-                    <CircleMarker
-                      key={`sel-${selectedWater.id}`}
-                      center={[selectedWater.lat, selectedWater.lon]}
-                      radius={11}
-                      pathOptions={{ color: '#0f172a', weight: 3, fillColor: selectedWater.color ?? waterColor(selectedWater), fillOpacity: 1 }}
-                      eventHandlers={{ click: () => pickWater(selectedWater.id, false) }}
-                    >
-                      <MapTooltip permanent direction="top" offset={[0, -10]}>
-                        <strong>{selectedWater.type}</strong>{selectedWater.name && ` · ${selectedWater.name}`} · {selectedWater.atKm.toFixed(1)} km
-                      </MapTooltip>
-                    </CircleMarker>
-                  )}
-                  <PanTo point={selectedWater} />
-                  {/* Point hovered on the graph or the map, shown on the map */}
-                  {hoverPoint && (
-                    <CircleMarker
-                      center={[hoverPoint.lat, hoverPoint.lon]}
-                      radius={7}
-                      pathOptions={{ color: '#fff', weight: 2, fillColor: '#2563eb', fillOpacity: 1 }}
-                      interactive={false}
-                    >
-                      <MapTooltip permanent direction="top" offset={[0, -8]}>
-                        {hoverPoint.distance.toFixed(2)} km · {hoverPoint.elevation.toFixed(0)} m
-                      </MapTooltip>
-                    </CircleMarker>
-                  )}
-                  {/* The hiker's position (#55) */}
-                  {gps?.status === 'ok' && (
-                    <>
-                      {gps.acc > 15 && <Circle center={[gps.lat, gps.lon]} radius={gps.acc} pathOptions={{ color: '#2563eb', weight: 1, fillOpacity: 0.1 }} interactive={false} />}
-                      <CircleMarker center={[gps.lat, gps.lon]} radius={8} pathOptions={{ color: '#fff', weight: 3, fillColor: '#2563eb', fillOpacity: 1 }}>
-                        <MapTooltip direction="top" offset={[0, -8]}>You · km {gps.km.toFixed(1)}</MapTooltip>
-                      </CircleMarker>
-                    </>
-                  )}
-                  <PanToPosition pos={gps?.status === 'ok' ? gps : null} tick={followTick} />
-                  <LayerWatch
-                    onBase={(name) => changeFilter('baseLayer', name)}
-                    onOverlay={(name, show) => changeFilter('hiddenOverlays', show ? hiddenOverlays.filter((x) => x !== name) : [...new Set([...hiddenOverlays, name])])}
-                  />
-                  <MapHover points={data} onHover={handleMapHover} />
-                  <ScaleControl position="bottomleft" metric imperial={false} />
-                  <FitBounds bounds={map.bounds} />
-                  <FitFocus focus={mapFocus} points={data} bounds={map.bounds} />
-                  <FitRange range={profZoom} points={data} bounds={map.bounds} focus={mapFocus} />
-                  {/* Walking direction (#49) */}
-                  {arrows.map((a, k) => (
-                    <Marker key={`arrow-${k}`} position={[a.lat, a.lon]} icon={arrowIcon(a.angle)} interactive={false} keyboard={false} zIndexOffset={-500} />
-                  ))}
-                  <MapResize bounds={map.bounds} fitKey={maximized} />
-                </MapContainer>
-
-                {/* Maximise / restore button, below the zoom buttons */}
-                <button
-                  type="button"
-                  onClick={() => setMaximized((m) => !m)}
-                  title={maximized ? 'Back to normal view (Esc)' : 'Maximise map and elevation profile'}
-                  aria-label={maximized ? 'Back to normal view' : 'Maximise map and elevation profile'}
-                  className="absolute top-[82px] left-[10px] z-[1000] w-[34px] h-[34px] flex items-center justify-center bg-white rounded border-2 border-black/20 bg-clip-padding hover:bg-gray-100 cursor-pointer"
-                >
-                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" className="text-slate-700" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    {maximized
-                      ? <path d="M6 1v5H1M10 1v5h5M6 15v-5H1M10 15v-5h5" />
-                      : <path d="M1 6V1h5M15 6V1h-5M1 10v5h5M15 10v5h-5" />}
-                  </svg>
-                </button>
-
-                {/* Legend, collapsible to save space (#59) */}
-                {!legendOpen ? (
-                  <button
-                    type="button"
-                    onClick={() => toggleLegend(true)}
-                    className="absolute bottom-6 right-2 z-[1000] bg-white/90 rounded-md shadow px-3 py-1.5 text-xs font-bold flex items-center gap-1 hover:bg-white"
-                    aria-expanded="false"
-                    title="Show the legend"
-                  >
-                    Legend <span aria-hidden="true">▴</span>
-                  </button>
-                ) : (
-                <div className="absolute bottom-6 right-2 z-[1000] bg-white/90 rounded-md shadow px-3 py-2 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => toggleLegend(false)}
-                    className="float-right -mr-1 -mt-0.5 ml-2 px-1 text-slate-500 hover:text-slate-900"
-                    aria-expanded="true"
-                    aria-label="Hide the legend"
-                    title="Hide the legend"
-                  >
-                    ▾
-                  </button>
-                  <div className="font-bold mb-1">Slope Difficulty</div>
-                  {SLOPE_LEGEND.map(([color, label]) => (
-                    <div key={color} className="flex items-center gap-2">
-                      <span className="inline-block w-6 h-1 rounded" style={{ background: color }} />
-                      {label}
-                    </div>
-                  ))}
-                  {multiDay && (
-                    <>
-                      <div className="font-bold mt-2 mb-1">Hiking Days</div>
-                      <div className="flex items-center gap-2">
-                        {DAY_COLORS.map((c) => <span key={c} className="inline-block w-3 h-2 rounded" style={{ background: c, opacity: 0.5 }} />)}
-                        Band per day, ① day start
-                      </div>
-                    </>
-                  )}
-                  <div className="flex items-center gap-2 mt-2">
-                    <span className="inline-block w-3 h-3 rounded-full" style={{ background: SECTION_COLOR.climb }} />C climb
-                    <span className="inline-block w-3 h-3 rounded-full" style={{ background: SECTION_COLOR.descent }} />D descent
-                  </div>
-                  <div className="font-bold mt-2 mb-1">Water pts</div>
-                  {(fixedWater
-                    ? [...CONFIDENCE.map(([c, label]) => [c, label, CONFIDENCE_COLOR[c]]), ['no', 'Not drinking water', WATER_POINT_COLOR.false]]
-                    : [['true', 'Drinking water', WATER_POINT_COLOR.true], ['null', 'Drinkable: unknown', WATER_POINT_COLOR.null], ['false', 'Not drinking water', WATER_POINT_COLOR.false]]
-                  ).map(([k, label, color]) => (
-                    <div key={k} className="flex items-center gap-2">
-                      <span className="inline-block w-3 h-3 rounded-full border border-white" style={{ background: color }} />
-                      {label}
-                    </div>
-                  ))}
-                  <div className="font-bold mt-2 mb-1">Resupply pts</div>
-                  {(fixedResupply ? CONFIDENCE.map(([k, label]) => [k, label, RESUPPLY_CONFIDENCE_COLOR[k]]) : RESUPPLY_GROUPS.map(([g, c]) => [g, g, c])).map(([k, label, c]) => (
-                    <div key={k} className="flex items-center gap-2">
-                      <span className="inline-block w-2.5 h-2.5 ml-0.5 mr-0.5 rotate-45 border border-white" style={{ background: c }} />
-                      {label}
-                    </div>
-                  ))}
-                </div>
-                )}
-              </div>
-            </Section>
-          )}
+  // ---------- One screen: the panels. Each holds a result and the settings that change it ----------
+  const noRoute = !has && (
+    <div className="rounded-2xl border border-slate-200 bg-white p-3 text-sm text-slate-600">
+      <p>The results appear here as soon as there is a route.</p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <button type="button" className={BTN_PRIMARY + ' !px-3 !py-1.5'} onClick={() => openTile('route')}>Plan a route</button>
+        <button type="button" className={BTN_SECONDARY + ' !px-3 !py-1.5'} onClick={() => openTile('plans')}>Open a file or plan</button>
+      </div>
+    </div>
+  );
+  // Not twice in the page: the sheet with all parameters has the same fields
+  const settingsBox = (title, now, group) => (
+    <SettingsFold title={title} now={now}>
+      {!showParams && <fieldset disabled={readOnly} className="min-w-0 space-y-4">{group}</fieldset>}
+    </SettingsFold>
+  );
+  const box1 = 'rounded-2xl border border-slate-200 bg-white p-3 shadow-sm';
+  const timePanel = (
+    <div className="grid gap-3">
+      <fieldset disabled={readOnly} className={`${box1} grid min-w-0 gap-3 disabled:opacity-80`}>
+        <div className="">
+          <label className="block font-semibold mb-1" htmlFor="startDate">Planned start date and time</label>
+          {/* Date, and a time in 15-minute steps (#63) */}
+          <div className="flex gap-2">
+            <input
+              type="date"
+              id="startDate"
+              className={INPUT + ' flex-1'}
+              value={startDateTime.slice(0, 10)}
+              onChange={(e) => e.target.value && setStartDateTime(`${e.target.value}T${startDateTime.slice(11, 16) || '08:00'}`)}
+            />
+            <select
+              aria-label="Start time"
+              className={INPUT + ' !w-28'}
+              value={startDateTime.slice(11, 16)}
+              onChange={(e) => setStartDateTime(`${startDateTime.slice(0, 10)}T${e.target.value}`)}
+            >
+              {!QUARTER_TIMES.includes(startDateTime.slice(11, 16)) && <option value={startDateTime.slice(11, 16)}>{startDateTime.slice(11, 16)}</option>}
+              {QUARTER_TIMES.map((t) => <option key={t} value={t}>{t}</option>)}
+            </select>
           </div>
+        </div>
+        {analysis && <fieldset>
+          <legend className="sr-only">Where the hike starts</legend>
+          <div className="grid grid-cols-2 gap-2">
+            <label className={`flex items-start gap-2 rounded-xl border p-2 text-sm cursor-pointer ${startKm === 0 && locating === null ? 'border-emerald-500 bg-emerald-50' : 'border-slate-200'}`}>
+              <input type="radio" name="startFrom" className="mt-1 accent-emerald-600" checked={startKm === 0 && locating === null} onChange={startFromBeginning} />
+              <span><span className="font-medium">Start from the beginning</span></span>
+            </label>
+            <label className={`flex items-start gap-2 rounded-xl border p-2 text-sm cursor-pointer ${startKm > 0 || locating !== null ? 'border-emerald-500 bg-emerald-50' : 'border-slate-200'}`}>
+              <input type="radio" name="startFrom" className="mt-1 accent-emerald-600" checked={startKm > 0 || locating !== null} onChange={locateStart} />
+              <span>
+                <span className="font-medium">Start from current location</span>
+                
+                {locating === 'busy' && <span className="block text-sm text-slate-600 mt-1">Finding your location…</span>}
+                {locating?.error && <span className="block text-sm text-red-700 mt-1">{locating.error}</span>}
+                {locating?.offM !== undefined && (
+                  <span className={`block text-sm mt-1 ${locating.usable ? 'text-emerald-800' : 'text-amber-800'}`}>
+                    {locating.offM > 100 ? `You are ${distText(locating.offM)} away from the trail.` : 'You are on the trail.'}
+                    {' '}Location accuracy ±{distText(locating.acc)}.
+                  </span>
+                )}
+                {locating?.offM !== undefined && !locating.usable && (
+                  <span className="block text-sm text-amber-800">
+                    {locating.acc > ROUGH_ACC_M
+                      ? 'Your position is too rough to choose a start point, so the plan starts at the beginning of the trail. This device probably has no GPS; use a phone outdoors.'
+                      : `You are more than ${FAR_OFF_M / 1000} km from the trail, so the plan starts at the beginning of the trail.`}
+                  </span>
+                )}
+                {startKm > 0 && (
+                  <span className="block text-sm text-emerald-800">
+                    The plan starts {startKm.toFixed(1)} of {directed.stats.totalDistance.toFixed(1)} km along the trail.{' '}
+                    <button type="button" className="underline" onClick={(e) => { e.preventDefault(); locateStart(); }}>Update</button>
+                  </span>
+                )}
+                {locating?.usable && startKm === 0 && <span className="block text-sm text-slate-600">You are at the start or the end of the trail, so the whole trail is planned.</span>}
+                {locating?.offM !== undefined && startKm === 0 && (
+                  <button type="button" className="block text-sm underline mt-1" onClick={(e) => { e.preventDefault(); locateStart(); }}>Update</button>
+                )}
+              </span>
+            </label>
+          </div>
+        </fieldset>}
+      </fieldset>
+      {has ? <Card title="Duration">
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
+          <Stat label="Moving speed" value={`${timing.packSpeed.toFixed(1)} km/h`}
+            note={`${movingSpeed.toFixed(1)} km/h on flat ground; slopes add ${Math.round((timing.gradeFactor - 1) * 100)} %${packWeight > 0 ? ` and a ${packWeight} kg pack ${Math.round((timing.packFactor - 1) * 100)} %` : ''} to the moving time`} />
+          <Stat label="Moving time" value={formatDuration(timing.movingMinutes)} />
+          <Stat label="Break time" value={formatDuration(timing.breakMinutes)}
+            note={`Distance ${formatDuration(timing.distanceBreakMinutes)}, climbing ${formatDuration(timing.climbBreakMinutes)}${timing.packBreakMinutes > 0 ? `, pack ${formatDuration(timing.packBreakMinutes)}` : ''}`} />
+          <Stat label="Total time" value={formatDuration(timing.minutes)} />
+        </dl>
+      </Card> : noRoute}
+      {settingsBox('Speed, breaks and pack', `${movingSpeed.toFixed(1)} km/h, ${packWeight} kg`, <>{speedGroup}{weightGroup}</>)}
+      <SettingsFold title="Parameter set" now={`${activeSet}${paramsChanged ? ', changed' : ''}`}>
+          <div className="flex items-center gap-2">
+            <select aria-label="Parameter set" className={INPUT + ' flex-1'} disabled={readOnly} value={activeSet} onChange={(e) => applyParamSet(e.target.value)}>
+              {setNames(paramSets).map((n) => <option key={n} value={n}>{n}</option>)}
+            </select>
+            {/* Opens Hike Plan Parameters (#70) */}
+            <button type="button" className="shrink-0 p-2.5 rounded-xl border border-slate-300 text-slate-600 hover:bg-emerald-50 hover:text-emerald-700 hover:border-emerald-400"
+              onClick={() => setShowParams(true)} aria-label={readOnly ? 'Show the parameters' : 'Edit the parameters'} title={readOnly ? 'Show the parameters (Hike Plan Parameters)' : 'Edit the parameters (Hike Plan Parameters)'}>
+              <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+              </svg>
+            </button>
+          </div>
+          <p className={HINT}>
+            The Hike Plan Parameters (speed, breaks, pack, water…) used for the plan.{paramsChanged && ' Changed since the set was chosen.'}
+          </p>
+      </SettingsFold>
+      {has && recorded && (
+        <Card title="Planned vs Actual">
+          <ActualVsPlanned
+            analysis={analysis}
+            s={s}
+            timing={timing}
+            recorded={recorded}
+            onUseSpeed={(kmh) => setMovingSpeed(Math.min(MOVING_SPEED_MAX, Math.max(MOVING_SPEED_MIN, Math.round(kmh * 10) / 10)))}
+          />
+        </Card>
+      )}
+    </div>
+  );
+  const daysPanel = (
+    <div className="grid gap-3">
+      <SettingsFold title="How long is a day?" now={{ km: `Max ${maxDayKm} km`, hours: `Max ${maxDayHours} hours`, daylight: 'All daylight' }[planMode]}>
+        <fieldset disabled={readOnly} className="min-w-0 disabled:opacity-80">
+          <legend className="sr-only">How long is a day?</legend>
+          <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1 text-center text-sm">
+            {planModes.map(([id, label]) => (
+              <label key={id} title={label} className={`flex cursor-pointer items-center justify-center rounded-lg px-1 py-2 leading-tight focus-within:ring-2 focus-within:ring-emerald-500 ${planMode === id ? 'bg-emerald-600 font-semibold text-white' : 'text-slate-700 hover:bg-white'}`}>
+                <input type="radio" name="planMode" className="sr-only" aria-label={label} checked={planMode === id} onChange={() => setPlanMode(id)} />
+                {{ km: 'Max km', hours: 'Max hours', daylight: 'All daylight' }[id]}
+              </label>
+            ))}
+          </div>
+          {planModes.filter(([id]) => id === planMode).map(([id, , hint]) => (
+            <div key={id}>
+              <p className="mt-2 text-xs text-slate-500">{hint}</p>
+                {id === 'hours' && <div className="mt-2">{maxHoursInput({ id: 'maxHoursPlan' })}</div>}
+                {id === 'km' && <div className="mt-2">{maxKmInput({ id: 'maxKmPlan' })}</div>}
+                {id === 'daylight' && (
+                  <div className="mt-2 grid grid-cols-2 gap-3">
+                    <div>
+                      <label className={LABEL} htmlFor="morningStartPlan">Next days start at</label>
+                      <select id="morningStartPlan" className={INPUT} value={morningStart} onChange={(e) => setMorningStart(e.target.value)}>
+                        <option value="sunrise">Sunrise</option>
+                        {!QUARTER_TIMES.includes(morningStart) && morningStart !== 'sunrise' && <option value={morningStart}>{morningStart}</option>}
+                        {QUARTER_TIMES.map((t) => <option key={t} value={t}>{t}</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <label className={LABEL} htmlFor="stopBeforeSunsetPlan">Stop hiking before sunset</label>
+                      <select id="stopBeforeSunsetPlan" className={INPUT} value={stopBeforeSunset} onChange={(e) => setStopBeforeSunset(Number(e.target.value))}>
+                        {![...Array(13).keys()].map((i) => i * 15).includes(stopBeforeSunset) && <option value={stopBeforeSunset}>{stopBeforeSunset} min</option>}
+                        {[...Array(13).keys()].map((i) => i * 15).map((m) => <option key={m} value={m}>{m === 0 ? 'At sunset' : `${hm(m)} before`}</option>)}
+                      </select>
+                    </div>
+                    {dayWindow && (
+                      <p className={HINT + ' col-span-2'}>
+                        Next days: {morningStart === 'sunrise' ? 'sunrise ' : ''}{clockText(dayWindow.from)} to {clockText(dayWindow.until)} (sunset {clockText(dayWindow.sunset)} − {stopBeforeSunset} min), about {hm(Math.round(dayWindow.hours * 60))} a day.
+                      </p>
+                    )}
+                  </div>
+                )}
+            </div>
+          ))}
+        </fieldset>
+      </SettingsFold>
+      {has ? daysTab : noRoute}
+    </div>
+  );
+  const climbsPanel = has ? (
+    <div className="grid gap-3">
+      <Card title="Trail Difficulty">
+        <p className="text-lg">
+          <strong className={DIFFICULTY_TEXT[rating.level]}>{rating.level}</strong>
+          {rating.split && <span className="text-slate-600"> · {rating.split}</span>}
+        </p>
+        <p className="text-slate-600">{effortNote}</p>
+        <Note>{rating.split && 'The hardest day decides. '}{RATING_RULE}</Note>
+      </Card>
       <Card title="Key Climbs and Descents">
         <KeySections sections={keySections} selected={selectedSectionId} onSelect={openSectionOnMap} />
       </Card>
-      {/* Water points table, moved from the Water tab (#46) */}
+      <Card title="Climb Data">
+        <dl className="grid grid-cols-2 @2xl:grid-cols-4 gap-x-4 gap-y-3">
+          <Stat label="Total descent" value={`${Math.round(s.totalDescent)} m`} />
+          <Stat label="Max ascent slope" value={`${s.maxAscentSlope.toFixed(1)} %`} />
+          <Stat label="Max descent slope" value={`${s.maxDescentSlope.toFixed(1)} %`} />
+          <Stat label="Average slope" value={`${s.averageSlope.toFixed(1)} %`} />
+          <Stat label="Starting elevation" value={`${Math.round(data[0].elevation)} m`} />
+          <Stat label="Max elevation" value={`${Math.round(s.maxElevation)} m`} />
+          <Stat label="Min elevation" value={`${Math.round(s.minElevation)} m`} />
+          <Stat label="Elevation range" value={`${Math.round(s.elevationRange)} m`} />
+        </dl>
+        <p className={HINT + ' mt-3'}>Max slopes are measured over at least {SLOPE_WINDOW_M} m.</p>
+      </Card>
+      <Card title="Trail">
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
+          <div className="col-span-2">
+            <Stat
+              label={countries.list.length > 1 ? 'Countries' : 'Country'}
+              value={countries.status === 'ok' ? countries.list.map((c) => c.name).join(' → ') || 'Unknown'
+                : countries.status === 'loading' ? 'Looking up…' : online ? 'Could not be looked up' : 'Unknown while offline'}
+              note={countries.status === 'ok' && countries.list.length > 1 ? 'In the order you walk through them' : null}
+            />
+          </div>
+          <Stat label="Total distance" value={`${s.totalDistance.toFixed(2)} km`} />
+          <Stat label="Total ascent" value={`${Math.round(s.totalAscent)} m`} />
+          <div className="col-span-2">
+            <Stat label="Number of days" value={String(effectiveDays)} note={`${effectiveDays - 1} ${effectiveDays - 1 === 1 ? 'night' : 'nights'} on the trail`} />
+          </div>
+          <Stat label="Start" value={timing.start ? formatDateTime(timing.start) : 'Not set'} />
+          <Stat label="Estimated finish" value={finishAt ? formatDateTime(finishAt) : 'Not set'} note={effectiveDays > 1 && finishAt ? `End of day ${effectiveDays}` : null} />
+        </dl>
+        {dayPlan.startMoved && <p className="mt-2 text-sm text-amber-800">The start is too close to sunset, so hiking begins the next morning.</p>}
+        {dayPlan.tooLong && <p className="mt-2 text-sm text-red-700">The trail needs more than 30 days at this pace; the last day is shown as the rest.</p>}
+      </Card>
+    </div>
+  ) : noRoute;
+  const weatherPanel = has ? (
+    <div className="grid gap-3">
+      {heatCard}
+      <Card title="Weather Forecast"><WeatherSection state={dayWeather} onAgain={() => setWeatherSince(Date.now())} /></Card>
+    </div>
+  ) : noRoute;
+  const confidenceOfResupply = (
+    <fieldset className="flex flex-wrap items-center gap-x-3 gap-y-2">
+      <legend className="float-left mr-3">Confidence:</legend>
+      {CONFIDENCE.map(([key, label]) => (
+        <label key={key} className="flex items-center gap-1">
+          <input
+            type="checkbox"
+            disabled={readOnly}
+            checked={!rsHiddenConfidence.includes(key)}
+            onChange={(e) => changeFilter('rsHiddenConfidence', e.target.checked ? rsHiddenConfidence.filter((c) => c !== key) : [...rsHiddenConfidence, key])}
+          />
+          {label} ({resupply.points.filter((r) => r.confidence === key).length})
+        </label>
+      ))}
+    </fieldset>
+  );
+  const waterPanel = (
+    <div className="grid gap-3">
+      {has ? waterTab : noRoute}
+      {settingsBox('Water settings', `${litresPerHour.toFixed(2)} L/h`, waterGroup)}
+      {has && (
+        <>
       <Section title="Water Points Along the Trail" className={`${CARD} mt-4`}>
               {waterPoints.status === 'loading' && <p>Loading water points…</p>}
               {waterPoints.status === 'error' && (
                 <p>
-                  {online ? 'Water points could not be loaded: all OpenStreetMap servers are busy.' : `${offlineText()} Water points are loaded when you are connected again.`}{' '}
+                  {online ? 'Water points could not be loaded: all OpenStreetMap servers are busy. The app tries again by itself.' : `${offlineText()} Water points are loaded when you are connected again.`}{' '}
                   {online && <button type="button" className="text-sky-700 underline" onClick={() => { setWaterCache(null); setWaterPointsTry((n) => n + 1); }}>Try again</button>}
-                </p>
-              )}
-              {israelTrail && !fixedWater && waterPoints.status !== 'loading' && (
-                <p className="mb-2 text-sm">
-                  <button type="button" className="text-sky-700 underline" onClick={() => setWaterOffline(true)}>Use the offline Israel list instead</button>
-                </p>
-              )}
-              {fixedWater && (
-                <p className="mb-3 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 px-3 py-2 text-sm">
-                  {waterPoints.chosen ? 'These points come from the offline Israel list' : online ? 'The online water search did not answer, so these points come from the offline Israel list' : `${offlineText()} These points come from the offline Israel list`} of {new Date(`${fixedWater}T12:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}. Springs are not in it.{' '}
-                  {waterPoints.chosen
-                    ? <button type="button" className="underline font-medium disabled:opacity-40" disabled={!online} onClick={() => setWaterOffline(false)}>Use the online search{!online && ' (needs internet)'}</button>
-                    : online && <button type="button" className="underline font-medium" onClick={() => { setWaterCache(null); setWaterPointsTry((n) => n + 1); }}>Try online again</button>}
                 </p>
               )}
               {waterPoints.status === 'ok' && waterPoints.points.length > 0 && (
@@ -3398,23 +3877,16 @@ export default function TrailAnalyzer() {
                       {label} ({countOfType(label)})
                     </label>
                   ))}
-                  {fixedWater && (
-                    <fieldset className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                      <legend className="float-left mr-3">Confidence:</legend>
-                      {CONFIDENCE.map(([key, label]) => (
-                        <label key={key} className="flex items-center gap-1">
-                          <input
-                            type="checkbox"
-                            disabled={readOnly}
-                            checked={!wpHiddenConfidence.includes(key)}
-                            onChange={(e) => changeFilter('wpHiddenConfidence', e.target.checked ? wpHiddenConfidence.filter((c) => c !== key) : [...wpHiddenConfidence, key])}
-                          />
-                          <span className="inline-block w-2.5 h-2.5 rounded-full" style={{ background: CONFIDENCE_COLOR[key] }} />
-                          {label} ({waterPoints.points.filter((wp) => wp.confidence === key).length})
-                        </label>
-                      ))}
-                    </fieldset>
-                  )}
+                  <fieldset className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                    <legend className="float-left mr-3">{gradedWater ? 'Confidence:' : 'Drinkable:'}</legend>
+                    {waterKinds.map(({ key, label, short = label, color, shown, show }) => (
+                      <label key={key} className="flex items-center gap-1">
+                        <input type="checkbox" disabled={readOnly} checked={shown} onChange={(e) => show(e.target.checked)} />
+                        <span className="inline-block w-2.5 h-2.5 rounded-full" style={{ background: color }} />
+                        {short} ({waterPoints.points.filter((wp) => waterKind(wp) === key).length})
+                      </label>
+                    ))}
+                  </fieldset>
                   <label className="flex items-center gap-1">
                     Max. off trail:
                     <select className="border rounded px-1" disabled={readOnly} value={wpMaxM} onChange={(e) => changeFilter('wpMaxM', Number(e.target.value))}>
@@ -3445,7 +3917,7 @@ export default function TrailAnalyzer() {
                       <th className="font-semibold">At km</th>
                       <th className="font-semibold">Type</th>
                       <th className="font-semibold">Name</th>
-                      {fixedWater ? <><th className="font-semibold">Confidence</th><th className="font-semibold">Open</th></> : <th className="font-semibold">Drinkable</th>}
+                      {gradedWater ? <><th className="font-semibold">Confidence</th><th className="font-semibold">Open</th></> : <th className="font-semibold">Drinkable</th>}
                       <th className="font-semibold text-right">Off trail</th>
                     </tr>
                   </thead>
@@ -3460,9 +3932,9 @@ export default function TrailAnalyzer() {
                         <td>{wp.atKm.toFixed(1)}</td>
                         <td>{wp.type}</td>
                         <td>{wp.name || '–'}</td>
-                        {fixedWater ? (
+                        {gradedWater ? (
                           <>
-                            <td title={wp.note}><span className="inline-block w-2.5 h-2.5 rounded-full mr-1" style={{ background: waterColor(wp) }} />{CONFIDENCE_LABEL[wp.confidence]}</td>
+                            <td title={wp.note}><span className="inline-block w-2.5 h-2.5 rounded-full mr-1" style={{ background: waterColor(wp) }} />{wp.drinkable === false ? 'Not drinking water' : CONFIDENCE_LABEL[wp.confidence]}</td>
                             <td className="max-w-[14rem] truncate" title={wp.hours}>{wp.hours || '–'}</td>
                           </>
                         ) : <td>{wp.drinkable === true ? 'Yes' : wp.drinkable === false ? 'No' : 'Unknown'}</td>}
@@ -3473,67 +3945,22 @@ export default function TrailAnalyzer() {
                 </table>
                 </div>
               )}
-              <p className="text-xs text-gray-500 mt-2">
-                {fixedWater
-                  ? `Places with water up to ${WATER_POINT_MAX_M / 1000} km off the trail, derived from OpenStreetMap (© OpenStreetMap contributors, ODbL). Confirmed: a mapped drinking water point or tap. Likely: a place that usually has a tap. Possible: a tap is not certain.`
+              <Note>
+                {gradedWater
+                  ? `Places with water up to ${WATER_POINT_MAX_M / 1000} km off the trail, from OpenStreetMap, searched online for this route. Confirmed: a mapped drinking water point or tap. Likely: a place that usually has a tap. Possible: a tap is not certain, or a spring that may be dry. Hover a confidence for details.`
                   : `Springs, taps and drinking water up to ${WATER_POINT_MAX_M / 1000} km off the trail, from OpenStreetMap.`}{' '}
                 The filters also apply to the map and the graph. Click a row to show the point on the map and the elevation graph; click again to clear. Check locally that they flow.
-              </p>
+              </Note>
       </Section>
-      {/* Resupply points (#57) */}
       <Section title="Resupply Along the Trail" className={`${CARD} mt-4`}>
         {resupply.status === 'loading' && <p>Loading shops, cafés and villages…</p>}
         {resupply.status === 'error' && (
           <p>
-            {online ? 'Resupply points could not be loaded: all OpenStreetMap servers are busy.' : `${offlineText()} Resupply points are loaded when you are connected again.`}{' '}
+            {online ? 'Resupply points could not be loaded: all OpenStreetMap servers are busy. The app tries again by itself.' : `${offlineText()} Resupply points are loaded when you are connected again.`}{' '}
             {online && <button type="button" className="text-sky-700 underline" onClick={() => { setResupplyCache(null); setResupplyTry((n) => n + 1); }}>Try again</button>}
           </p>
         )}
-        {israelTrail && !fixedResupply && resupply.status !== 'loading' && (
-          <p className="mb-2 text-sm">
-            <button type="button" className="text-sky-700 underline" onClick={() => setResupplyOffline(true)}>Use the offline Israel list instead</button>
-          </p>
-        )}
-        {fixedResupply && (
-          <p className="mb-3 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 px-3 py-2 text-sm">
-            {resupply.chosen ? 'These points come from the offline Israel list' : online ? 'The online resupply search did not answer, so these points come from the offline Israel list' : `${offlineText()} These points come from the offline Israel list`} of {new Date(`${fixedResupply}T12:00`).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}. Cafés, restaurants and villages are not in it.{' '}
-            {resupply.chosen
-              ? <button type="button" className="underline font-medium disabled:opacity-40" disabled={!online} onClick={() => setResupplyOffline(false)}>Use the online search{!online && ' (needs internet)'}</button>
-              : online && <button type="button" className="underline font-medium" onClick={() => { setResupplyCache(null); setResupplyTry((n) => n + 1); }}>Try online again</button>}
-          </p>
-        )}
-        {fixedResupply && resupply.points.length > 0 && (
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 mb-3 text-sm">
-            {resupplyTypeLabels.map((label) => (
-              <label key={label} className="flex items-center gap-1">
-                <input
-                  type="checkbox"
-                  disabled={readOnly}
-                  checked={!rsHiddenTypes.includes(label)}
-                  onChange={(e) => changeFilter('rsHiddenTypes', e.target.checked ? rsHiddenTypes.filter((x) => x !== label) : [...rsHiddenTypes, label])}
-                />
-                {label} ({countOfKind(label)})
-              </label>
-            ))}
-            <fieldset className="flex flex-wrap items-center gap-x-3 gap-y-2">
-              <legend className="float-left mr-3">Confidence:</legend>
-              {CONFIDENCE.map(([key, label]) => (
-                <label key={key} className="flex items-center gap-1">
-                  <input
-                    type="checkbox"
-                    disabled={readOnly}
-                    checked={!rsHiddenConfidence.includes(key)}
-                    onChange={(e) => changeFilter('rsHiddenConfidence', e.target.checked ? rsHiddenConfidence.filter((c) => c !== key) : [...rsHiddenConfidence, key])}
-                  />
-                  <span className="inline-block w-2.5 h-2.5 rotate-45" style={{ background: RESUPPLY_CONFIDENCE_COLOR[key] }} />
-                  {label} ({resupply.points.filter((r) => r.confidence === key).length})
-                </label>
-              ))}
-            </fieldset>
-            <span className="text-gray-600">{shownResupply.length} shown</span>
-          </div>
-        )}
-        {resupply.status === 'ok' && !fixedResupply && resupply.points.length > 0 && (
+        {resupply.status === 'ok' && resupply.points.length > 0 && (
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2 mb-3 text-sm">
             {RESUPPLY_GROUPS.map(([g, c]) => (
               <label key={g} className="flex items-center gap-1">
@@ -3547,6 +3974,7 @@ export default function TrailAnalyzer() {
                 {g} ({resupply.points.filter((r) => r.group === g).length})
               </label>
             ))}
+            {gradedResupply && confidenceOfResupply}
             <span className="text-gray-600">{shownResupply.length} shown</span>
           </div>
         )}
@@ -3568,7 +3996,7 @@ export default function TrailAnalyzer() {
                   {multiDay && <th className="font-semibold">Day</th>}
                   <th className="font-semibold">Type</th>
                   <th className="font-semibold">Name</th>
-                  {fixedResupply && <th className="font-semibold">Confidence</th>}
+                  {gradedResupply && <th className="font-semibold">Confidence</th>}
                   <th className="font-semibold">Opening hours</th>
                   <th className="font-semibold text-right">Off trail</th>
                 </tr>
@@ -3585,7 +4013,7 @@ export default function TrailAnalyzer() {
                     {multiDay && <td>{weatherDays.find((d, i) => r.atKm >= d.fromKm && (i === weatherDays.length - 1 || r.atKm < d.toKm))?.day ?? '–'}</td>}
                     <td><span className="inline-block w-2 h-2 mr-1.5 rotate-45" style={{ background: r.color }} />{r.type}</td>
                     <td>{r.name || '–'}</td>
-                    {fixedResupply && <td title={r.note}>{CONFIDENCE_LABEL[r.confidence]}</td>}
+                    {gradedResupply && <td title={r.note}>{CONFIDENCE_LABEL[r.confidence]}</td>}
                     <td className="whitespace-normal min-w-[10rem] text-slate-600">{resupplyHours(r) || '–'}</td>
                     <td className="text-right">{Math.round(r.offTrailM)} m</td>
                   </tr>
@@ -3594,486 +4022,20 @@ export default function TrailAnalyzer() {
             </table>
           </div>
         )}
-        <p className="text-xs text-gray-500 mt-2">
-          {fixedResupply
-            ? `Shops and fuel stations up to ${RESUPPLY_MAX_M / 1000} km off the trail, derived from OpenStreetMap (© OpenStreetMap contributors, ODbL). Confirmed: a mapped food shop. Likely: usually sells food or drinks (bakeries, kiosks, fuel stations). Possible: food not certain. Hover a confidence for details.`
-            : `Shops, cafés, restaurants and fuel stations up to ${RESUPPLY_MAX_M / 1000} km off the trail, and villages and towns up to ${PLACE_MAX_M / 1000} km, from OpenStreetMap.`}{' '}
+        <Note>
+          {`Shops, cafés, restaurants and fuel stations up to ${RESUPPLY_MAX_M / 1000} km off the trail, and villages and towns up to ${PLACE_MAX_M / 1000} km, from OpenStreetMap, searched online for this route.${gradedResupply ? ' Confirmed: a mapped food shop. Likely: usually sells food or drinks. Possible: food not certain. Hover a confidence for details.' : ''}`}{' '}
           Opening hours are as mapped; check them before relying on a shop. Click a row to show it on the map and the elevation graph.
-        </p>
+        </Note>
       </Section>
-    </div>
-  );
-
-  // One person: one amount everywhere, no per-person and group columns
-  const solo = groupSize === 1;
-  // Water points on a day: their number, with the km of the first four
-  const dayWaterPoints = (d, i) => {
-    if (waterPoints.status !== 'ok') return waterPoints.status === 'loading' ? '…' : '–';
-    const pts = waterPointsOnDay(d, i);
-    if (pts.length === 0) return <span className="text-red-700">0</span>;
-    return (
-      <span title={pts.map((wp) => `km ${wp.atKm.toFixed(1)} ${wp.type}`).join(', ')}>{pts.length}<span className="text-xs text-slate-500"> (km {pts.slice(0, 4).map((wp) => wp.atKm.toFixed(1)).join(', ')}{pts.length > 4 ? ', …' : ''})</span></span>
-    );
-  };
-  const dayTemp = (w) => (w.temp === null ? '–' : `${w.temp.toFixed(1)} °C`);
-  const daysWater = dayWater.reduce((t, w) => t + w.perPerson, 0);
-  // grid-cols-1 keeps the cards as wide as the screen; without it they grow with their widest table
-  const waterTab = s && water && (
-    <div className="grid grid-cols-1 gap-4">
-      <Card title="Water Needed">
-        <dl className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <Stat label="Number of people" value={String(groupSize)} note="Set in Hike Plan Parameters" />
-          <Stat label={solo ? 'Water needed' : 'Per person'} value={`${waterL(water.perPerson)}`} note={`${effectiveDays} ${effectiveDays === 1 ? 'day' : 'days'}, ${water.nights} ${water.nights === 1 ? 'night' : 'nights'}`} />
-          {!solo && <Stat label="Whole group" value={`${waterL(water.group)}`} />}
-          <Stat label="Water per hour" value={`${litresPerHour.toFixed(2)} L/h`} note={lphOverride !== null ? 'Set in Hike Plan Parameters' : tempText ? `${ratesDiffer ? 'Average, at' : 'At'} ${tempText} while hiking` : 'Default until a temperature is loaded'} />
-        </dl>
-        <div className="overflow-x-auto mt-4">
-          <table className="w-full text-sm sm:whitespace-nowrap [&_td]:px-2 [&_th]:px-2 [&_td]:py-1">
-            <thead>
-              <tr className="text-left text-slate-500">
-                <th className="font-medium">What</th>
-                {solo ? <th className="font-medium text-right">Water</th> : (
-                  <>
-                    <th className="font-medium text-right">Per person</th>
-                    <th className="font-medium text-right">All {groupSize} people</th>
-                  </>
-                )}
-              </tr>
-            </thead>
-            <tbody>
-              {[
-                ['Hiking', `${formatDuration(timing.minutes)} at ${litresPerHour.toFixed(2)} L/h${ratesDiffer ? ' on average' : ''}`, water.hiking],
-                ['Ascent', `${Math.round(s.totalAscent)} m at ${ascentMl} ml per 100 m`, water.ascent],
-                ['Overnight', `${water.nights} ${water.nights === 1 ? 'night' : 'nights'} at ${overnightLitres} L`, water.overnight],
-              ].map(([what, how, v]) => (
-                <tr key={what} className="border-t">
-                  <td>{what} <span className="text-xs text-slate-500">{how}</span></td>
-                  <td className="text-right whitespace-nowrap">{waterL(v)}</td>
-                  {!solo && <td className="text-right whitespace-nowrap">{waterL(v * groupSize)}</td>}
-                </tr>
-              ))}
-              <tr className="border-t font-semibold">
-                <td>Total</td>
-                <td className="text-right">{waterL(water.perPerson)}</td>
-                {!solo && <td className="text-right">{waterL(water.group)}</td>}
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <button type="button" className="mt-3 text-sm text-emerald-700 underline" onClick={() => setShowParams(true)}>{readOnly ? 'Show water settings' : 'Change water settings'}</button>
-      </Card>
-
-      {/* Water per day (#32) */}
-      {dayWater.length > 0 && (
-        <Card title="Water per Day">
-          {/* Wide screens: one table */}
-          <div className="hidden lg:block overflow-x-auto">
-            <table className="w-full text-sm whitespace-nowrap [&_td]:px-2 [&_th]:px-2 [&_td]:py-1">
-              <thead>
-                <tr className="text-left text-slate-500">
-                  <th className="font-medium">Day</th>
-                  <th className="font-medium">Date</th>
-                  <th className="font-medium text-right">Water pts</th>
-                  <th className="font-medium text-right">Temperature</th>
-                  <th className="font-medium text-right">Water per hour</th>
-                  <th className="font-medium text-right">{solo ? 'Water' : 'Water per person'}</th>
-                  {!solo && <th className="font-medium text-right">Total water ({groupSize} people)</th>}
-                </tr>
-              </thead>
-              <tbody>
-                {weatherDays.map((d, i) => dayWater[i] && (
-                  <tr key={d.day} className="border-t">
-                    <td>{d.start.toLocaleDateString(undefined, { weekday: 'long' })} <span className="text-slate-500">(day {d.day})</span></td>
-                    <td>{d.start.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}</td>
-                    <td className="text-right">{dayWaterPoints(d, i)}</td>
-                    <td className="text-right">{dayTemp(dayWater[i])}</td>
-                    <td className="text-right">{dayWater[i].lph.toFixed(2)} L/h</td>
-                    <td className="text-right">{waterL(dayWater[i].perPerson)}</td>
-                    {!solo && <td className="text-right">{waterL(dayWater[i].perPerson * groupSize)}</td>}
-                  </tr>
-                ))}
-                <tr className="border-t font-semibold">
-                  <td colSpan={2}>Total</td>
-                  <td className="text-right">{waterPoints.status === 'ok' ? shownWaterPoints.length : '–'}</td>
-                  <td colSpan={2} />
-                  <td className="text-right">{waterL(daysWater)}</td>
-                  {!solo && <td className="text-right">{waterL(daysWater * groupSize)}</td>}
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          {/* Phones: a block per day, so nothing is wider than the screen */}
-          <div className="lg:hidden text-sm">
-            {weatherDays.map((d, i) => dayWater[i] && (
-              <div key={d.day} className="border-t py-3 first:border-t-0 first:pt-0">
-                <p className="font-medium">Day {d.day} <span className="font-normal text-slate-500">{d.start.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'short', year: 'numeric' })}</span></p>
-                <dl className="mt-2 grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  <Stat label={solo ? 'Water' : 'Water per person'} value={waterL(dayWater[i].perPerson)} note={solo ? null : `${waterL(dayWater[i].perPerson * groupSize)} for ${groupSize} people`} />
-                  <Stat label="Water points" value={dayWaterPoints(d, i)} />
-                  <Stat label="Water per hour" value={`${dayWater[i].lph.toFixed(2)} L/h`} />
-                  <Stat label="Temperature" value={dayTemp(dayWater[i])} />
-                </dl>
-              </div>
-            ))}
-            <p className="border-t pt-3 font-semibold">
-              Total: {waterL(daysWater)}{!solo && ` per person, ${waterL(daysWater * groupSize)} for ${groupSize} people`}{waterPoints.status === 'ok' && ` · ${shownWaterPoints.length} water ${shownWaterPoints.length === 1 ? 'point' : 'points'}`}
-            </p>
-          </div>
-          <p className="text-xs text-slate-500 mt-2">Each day: hiking + ascent that day + the night after it (not after the last day). Temperature: the average of that day&apos;s hiking hours, which sets its water per hour. Water points: those shown in the Water Points table on Elevation &amp; Map (same filters), by the km where they meet the trail.</p>
-        </Card>
+        </>
       )}
     </div>
-  );
-
-  const heatCard = dayWeather.status === 'ok' && heatDays.length > 0 && (
-    <Card title="Heat & Sun" className="mb-4">
-      {heatDays.every((h) => !h.heat.level) ? (
-        <p className="text-sm text-slate-600">No heat risk: in the sun it feels under 24 °C on every hiking day.</p>
-      ) : (
-        <ul className="divide-y">
-          {heatDays.map((h) => {
-            const hotClimbs = h.heat.climbs.filter((c) => c.level);
-            return (
-              <li key={h.day} className="py-2 text-sm">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-medium">{heatDays.length > 1 ? `Day ${h.day}, ` : ''}{h.start.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}</span>
-                  {h.heat.level ? <HeatBadge level={h.heat.level} /> : <span className="text-xs text-emerald-700">No heat risk</span>}
-                  {h.heat.peak !== null && <span className="text-slate-600">up to {Math.round(h.heat.peak)} °C in the sun at {clock(h.heat.peakAt)}</span>}
-                </div>
-                {hotClimbs.length > 0 && (
-                  <p className="mt-1 text-slate-700">
-                    Hot climbs: {hotClimbs.map((c) => `${c.id} at ${clock(c.at)} (${Math.round(c.feel)} °C)`).join(', ')}
-                  </p>
-                )}
-                {h.suggestion && (
-                  <div className="mt-1 flex flex-wrap items-center gap-2 text-amber-900">
-                    <span>
-                      Start at <strong>{clock(h.suggestion.start)}</strong> instead of {clock(h.start)}: about {h.suggestion.less} % less heat
-                      {h.suggestion.start < daylight[weatherDays.findIndex((w) => w.day === h.day)]?.sunrise ? ' (in the twilight before sunrise)' : ''}.
-                    </span>
-                    {!readOnly && (
-                      <button type="button" className="text-emerald-700 underline" onClick={() => applyHeatStart(h)}>
-                        {h.day === 1 ? 'Use this start' : 'Use for the next days'}
-                      </button>
-                    )}
-                  </div>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      )}
-      <p className={HINT + ' mt-2'}>
-        An estimate: the feels-like temperature plus up to 5 °C in full sun, as most trails give little shade. Climbs count as 2 °C hotter.
-        Warm from 24 °C, hot from 28 °C, very hot from 32 °C. A suggested start stays between 30 minutes before sunrise and the latest start that still ends the day before sunset.
-        {weatherDays.length > 1 && ' For day 2 on, "Use for the next days" sets "Next days start at" for all following days.'}
-      </p>
-    </Card>
-  );
-
-  // GPX of the plan with waypoints (#44), for Garmin, Komoot, OsmAnd and other map apps
-  const exportGpx = (fileName) => {
-    const gpx = buildPlanGpx({
-      name: `${trailName}${reversed ? ' (reversed)' : ''}`,
-      points: data,
-      days: weatherDays.map((d, i) => ({ ...d, finish: daylight[i]?.finish ?? null })),
-      sections: [...keySections.climbs, ...keySections.descents].sort((a, b) => a.fromKm - b.fromKm),
-      water: waterPoints.status === 'ok' ? shownWaterPoints : [],
-      fmt: { dateTime: formatDateTime },
-    });
-    const base = safeFileName(fileName).replace(/\.gpx$/i, '');
-    downloadText(gpx, `${base}.gpx`);
-  };
-  // File name dialog for the exports (#63): null or { kind: 'gpx', name }
-  const defaultExportName = `${safeFileName(trailName)} - plan${reversed ? ' (reversed)' : ''}`;
-  const exportDialog = exportName && (
-    <div className="fixed inset-0 z-[3000] bg-black/40 flex items-end sm:items-center justify-center" onClick={() => setExportName(null)}>
-      <form role="dialog" aria-modal="true" aria-labelledby="exportTitle" className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl shadow-xl p-4 sm:p-6"
-        onClick={(e) => e.stopPropagation()}
-        onSubmit={(e) => { e.preventDefault(); exportGpx(exportName.name || defaultExportName); setExportName(null); }}>
-        <h2 id="exportTitle" className="text-lg font-semibold mb-3">Export GPX</h2>
-        <label className={LABEL} htmlFor="exportFileName">File name</label>
-        <div className="flex items-center gap-1">
-          <input id="exportFileName" autoFocus className={INPUT} value={exportName.name} onChange={(e) => setExportName({ ...exportName, name: e.target.value })} onFocus={(e) => e.target.select()} />
-          <span className="text-slate-500">.gpx</span>
-        </div>
-        <p className={HINT}>The trail with one segment per day, and waypoints for day starts and ends, key climbs and descents, and water points.</p>
-        <div className="mt-4 flex justify-end gap-2">
-          <button type="button" className={BTN_SECONDARY} onClick={() => setExportName(null)}>Cancel</button>
-          <button type="submit" className={BTN_PRIMARY}>Download</button>
-        </div>
-      </form>
-    </div>
-  );
-  // Share the plan (#58): a GPX file with the settings inside, or a link
-  // The shared settings say which browser shared them and from which saved plan (#77)
-  // The body weight stays here: the plan carries the slowdown that results from it
-  const sharePlan = () => ({
-    settings: { ...planSettings, bodyWeightText: '', packSlowdown: sharedSlowdown(movingSpeed, packWeight, bodyWeight, packSlowdown), sharedBy: browserId(), sharedFrom: loadedFile ? planId(loadedFile.name, loadedFile.size) : null },
-    dayEnds,
-  });
-  const shareFileText = () => buildPlanFile({ name: trailName, points: fileAnalysis.points, plan: { ...sharePlan(), water: waterCache, resupply: resupplyCache } });
-  const openShare = () => setShare({ status: 'asking' });
-  const makeShareLink = async () => {
-    setShare({ status: 'building' });
-    const base = window.location.origin + window.location.pathname;
-    let link = null;
-    try {
-      link = { url: await makeShortLink({ address: SYNC_ADDRESS, send: sendShare, base, name: trailName, gpxText: shareFileText(), browserKey: browserKey() }), short: true };
-    } catch {
-      // The online storage cannot take it now: a long link, with the plan inside
-      link = await buildPlanLink({ base, name: trailName, points: fileAnalysis.points, plan: sharePlan() }).catch(() => null);
-    }
-    // Not when the dialog was closed meanwhile
-    setShare((v) => (v?.status === 'building' ? { status: 'ready', url: null, ...link, copied: false } : v));
-  };
-  const sendShareLink = () => navigator.share({ title: trailName, url: share.url }).catch(() => {});
-  const copyShareLink = async () => {
-    try {
-      await navigator.clipboard.writeText(share.url);
-      setShare((v) => ({ ...v, copied: true }));
-    } catch {
-      setShare((v) => ({ ...v, copied: 'failed' }));
-    }
-  };
-  const shareFileName = () => `${safeFileName(trailName)} - plan.gpx`;
-  const sendShareFile = async () => {
-    const file = new File([shareFileText()], shareFileName(), { type: 'application/gpx+xml' });
-    if (navigator.canShare?.({ files: [file] })) {
-      try { await navigator.share({ files: [file], title: trailName }); return; } catch (e) { if (e.name === 'AbortError') return; }
-    }
-    downloadText(shareFileText(), shareFileName());
-  };
-  // ---------- Share dialog (#58) ----------
-  const shareDialog = share && (
-    <div className="fixed inset-0 z-[3000] bg-black/40 flex items-end sm:items-center justify-center" onClick={() => setShare(null)}>
-      <div role="dialog" aria-modal="true" aria-labelledby="shareTitle"
-        className="bg-white w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl shadow-xl" onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-center justify-between px-4 sm:px-6 py-3 border-b">
-          <h2 id="shareTitle" className="text-lg font-semibold">Share this plan</h2>
-          <button type="button" className="text-2xl leading-none px-2 text-slate-500" aria-label="Close" onClick={() => setShare(null)}>×</button>
-        </div>
-        <div className="px-4 sm:px-6 py-4 space-y-5 text-sm">
-          <p className="text-slate-600">The trail and every setting (start, days, pace, pack, water) open the same way on another device, except your body weight: only the slowdown by the pack is shared. Others can look at the plan, or make their own copy of it to change. Your plan stays as it is.</p>
-          <div>
-            <h3 className="font-semibold mb-1">Link</h3>
-            {share.status === 'asking' && (
-              <>
-                <button type="button" className={BTN_PRIMARY + ' !py-2'} onClick={makeShareLink}>Make a link</button>
-                <p className={HINT + ' mt-1'}>The plan as it is now is encrypted and stored online. Only people with the link can open it. It is deleted when nobody has opened it for a year.</p>
-              </>
-            )}
-            {share.status === 'building' && <p className="text-slate-500">Making the link…</p>}
-            {share.status === 'ready' && !share.url && <p className="text-red-700">This browser cannot make links. Send the plan file instead.</p>}
-            {share.status === 'ready' && share.url && (
-              <>
-                <div className="flex gap-2">
-                  <input readOnly value={share.url} onFocus={(e) => e.target.select()} aria-label="Plan link"
-                    className="flex-1 min-w-0 border rounded px-2 py-1.5 text-xs text-slate-600 bg-slate-50" />
-                  <button type="button" className={BTN_PRIMARY + ' !py-1.5 !px-3'} onClick={copyShareLink}>
-                    {share.copied === true ? 'Copied' : 'Copy link'}
-                  </button>
-                  {typeof navigator !== 'undefined' && navigator.share && <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3'} onClick={sendShareLink}>Send</button>}
-                </div>
-                {share.copied === 'failed' && <p className="text-red-700 mt-1">Could not copy. Select the link and copy it.</p>}
-                <p className={HINT + ' mt-1'}>
-                  {share.short ? 'Later changes to your plan are not in this link. Make a new one to share them.'
-                    : `The online storage could not be used, so the plan is inside the link itself: ${(share.url.length / 1000).toFixed(1)} thousand characters. Some messengers cut such links.`}
-                  {share.thinnedM > 0 && ` To keep the link short, the track keeps points about ${share.thinnedM} m apart; the plan file keeps every point.`}
-                </p>
-              </>
-            )}
-          </div>
-          <div>
-            <h3 className="font-semibold mb-1">Plan file</h3>
-            <button type="button" className={BTN_SECONDARY + ' !py-2'} onClick={sendShareFile}>
-              {typeof navigator !== 'undefined' && navigator.canShare ? 'Send plan file' : 'Download plan file'}
-            </button>
-            <p className={HINT + ' mt-1'}>
-              A GPX file with the plan inside{waterCache ? ' (and the water points)' : ''}. Open it in this app to see the whole plan; map apps show the trail.
-              {fileAnalysis?.stats?.recorded && ' Recording times are not included.'}
-            </p>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-
-  // On-trail panel (#55): position against the plan, and getting the app and the map ready for offline
-  const fmtMin = (min) => (min >= 60 ? `${Math.floor(min / 60)} h ${min % 60} min` : `${min} min`);
-  const fmtKm = (km) => (km < 1 ? `${Math.round(km * 1000)} m` : `${km.toFixed(1)} km`);
-  const shownPlan = loadedFile && savedPlans.find((p) => p.id === planId(loadedFile.name, loadedFile.size));
-  const onTrailPanel = gps && (
-    <Card title="On trail" className="mb-4 !border-blue-200">
-      {gps.status === 'waiting' && <p className="text-sm text-slate-600">Finding your position…</p>}
-      {gps.status === 'error' && <p className="text-sm text-red-700">{gps.error}</p>}
-      {gps.status === 'ok' && (
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-sm">
-          <div>
-            <div className="text-xs uppercase tracking-wide text-slate-500">Position</div>
-            {gps.offM > 100 ? (
-              <>
-                <div className="font-semibold text-base text-amber-700">You are {fmtKm(gps.offM / 1000)} away from the trail</div>
-                <div className="text-slate-600">Nearest trail point: {gps.km.toFixed(1)} of {s.totalDistance.toFixed(1)} km along the trail</div>
-              </>
-            ) : (
-              <>
-                <div className="font-semibold text-base">You are on the trail</div>
-                <div className="text-slate-600">{gps.km.toFixed(1)} of {s.totalDistance.toFixed(1)} km along the trail</div>
-              </>
-            )}
-            <div className="text-slate-500">Location accuracy ±{fmtKm(gps.acc / 1000)}</div>
-          </div>
-          {gps.acc > ROUGH_ACC_M ? (
-            <p className="sm:col-span-1 lg:col-span-3 text-amber-700">
-              Your position is too rough (±{fmtKm(gps.acc / 1000)}) to compare with the plan. This device probably has no GPS and guesses from its internet connection. Use a phone outdoors.
-            </p>
-          ) : gps.offM > FAR_OFF_M && (
-            <p className="sm:col-span-1 lg:col-span-3 text-amber-700">
-              You are more than {FAR_OFF_M / 1000} km from the trail, so there is no comparison with the plan. It starts when you are near the trail.
-            </p>
-          )}
-          {onTrailInfo && (
-            <div>
-              <div className="text-xs uppercase tracking-wide text-slate-500">Against the plan</div>
-              {onTrailInfo.notStarted ? (
-                <div className="font-semibold text-base">Hike starts {formatDateTime(onTrailInfo.hikeStart)}</div>
-              ) : onTrailInfo.beforeDayStart ? (
-                <div className="font-semibold text-base">Day {onTrailInfo.leg.day} starts {formatDateTime(onTrailInfo.leg.start)}</div>
-              ) : (
-                <div className={`font-semibold text-base ${onTrailInfo.aheadMin >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>
-                  {Math.abs(onTrailInfo.aheadMin) < 5 ? 'On time' : `${fmtMin(Math.abs(onTrailInfo.aheadMin))} ${onTrailInfo.aheadMin > 0 ? 'ahead' : 'behind'}`}
-                </div>
-              )}
-              <div className="text-slate-600">Planned here at {formatDateTime(new Date(onTrailInfo.planned))}</div>
-            </div>
-          )}
-          {onTrailInfo && (
-            <div>
-              <div className="text-xs uppercase tracking-wide text-slate-500">Day {onTrailInfo.leg.day} end</div>
-              <div className="font-semibold text-base">{fmtKm(onTrailInfo.dayKmLeft)} · {fmtMin(Math.round(onTrailInfo.dayHoursLeft * 60))}</div>
-              <div className="text-slate-600">At the planned pace about {formatDateTime(new Date(onTrailInfo.dayEta))}</div>
-            </div>
-          )}
-          {onTrailInfo && (
-            <div>
-              <div className="text-xs uppercase tracking-wide text-slate-500">Next water</div>
-              {onTrailInfo.next ? (
-                <>
-                  <div className="font-semibold text-base">{fmtKm(onTrailInfo.next.kmAway)} · {fmtMin(Math.round(onTrailInfo.next.hoursAway * 60))}</div>
-                  <div className="text-slate-600">{onTrailInfo.next.name ? `${onTrailInfo.next.type} ${onTrailInfo.next.name}` : onTrailInfo.next.type} at km {onTrailInfo.next.atKm.toFixed(1)}</div>
-                </>
-              ) : <div className="text-slate-600">{waterPoints.status === 'ok' ? 'No more water points on the plan' : 'Water points not loaded'}</div>}
-            </div>
-          )}
-        </div>
-      )}
-      <div className="mt-3 flex flex-wrap gap-2">
-        {gps.status === 'ok' && <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3 text-sm'} onClick={showMeOnMap}>Show me on the map</button>}
-        {gps.status === 'error' && <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3 text-sm'} onClick={() => { stopOnTrail(); startOnTrail(); }}>Try again</button>}
-      </div>
-      <details className="mt-3 text-sm">
-        <summary className="cursor-pointer font-medium text-slate-700">Get ready for no signal</summary>
-        <ul className="mt-2 space-y-2 text-slate-700">
-          <li>
-            <span className="font-medium">App:</span>{' '}
-            {swReady ? 'saved on this device, it opens without internet.' : 'open the app once with internet (the online site, not a local copy) to save it on this device.'}
-            {installEvent && <button type="button" className="ml-2 underline" onClick={async () => { installEvent.prompt(); await installEvent.userChoice.catch(() => {}); setInstallEvent(null); }}>Install the app</button>}
-            {!installEvent && <span className="block text-slate-500">To add it to the home screen: Android Chrome menu ⋮ → Install app; iPhone Safari Share → Add to Home Screen.</span>}
-          </li>
-          <li><span className="font-medium">Plan:</span> saved on this device with its weather and water points (Saved or Recent in Start).</li>
-          {shownPlan && (
-            <li>
-              <span className="font-medium">Route changes:</span> to change the route without signal, the paths must be saved too. A saved map is only a picture of them.
-              <OfflineButton plan={shownPlan} offline={offline} online={online} onDrop={dropOffline} onUpdate={refreshData} className="mt-1" />
-            </li>
-          )}
-          <li>
-            <span className="font-medium">Map:</span> map areas you look at are kept.{' '}
-            {tileDl?.status === 'busy' ? (
-              <>Saving {tileDl.layer} map along the trail… {tileDl.done} / {tileDl.total}{' '}
-                <button type="button" className="underline" onClick={stopTiles}>Stop</button></>
-            ) : (
-              <>
-                <button type="button" className="underline disabled:opacity-40 disabled:cursor-not-allowed" onClick={saveMapTiles} disabled={!online || !swReady}>Save the {baseLayer} map along the trail</button>
-                {!online && ' (needs internet)'}
-                {tileDl?.status === 'done' && ` · Saved ${tileDl.total - tileDl.failed} map tiles${tileDl.failed ? `, ${tileDl.failed} failed` : ''}.`}
-                {tileDl?.status === 'stopped' && ` · Stopped at ${tileDl.done} / ${tileDl.total}${tileDl.offline ? ': the connection was lost. Save again to go on from there' : ''}.`}
-              </>
-            )}
-            <span className="block text-slate-500">Zoom levels 12 to {(TILE_LAYERS[baseLayer] ?? TILE_LAYERS.OpenStreetMap).maxZoom} around the trail, at most 1500 tiles. Choose the map type on the map first.</span>
-          </li>
-        </ul>
-      </details>
-    </Card>
-  );
-
-  const stepResults = s && timing && (
-    <section>
-      <div className="flex flex-wrap items-end justify-between gap-2 mb-3">
-        <div className="min-w-0">
-          <p className="text-sm text-slate-500">Hike plan results</p>
-          <h2 className="text-xl sm:text-2xl font-semibold break-words">{trailName}</h2>
-          <p className="text-sm text-slate-600">
-            {s.totalDistance.toFixed(1)} km · {effectiveDays} {effectiveDays === 1 ? 'day' : 'days'} · {formatDuration(timing.minutes)}
-            {finishAt && ` · finish ${formatDateTime(finishAt)}`}
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2 items-center">
-          {/* Saved plans open with their saved weather and points; Refresh in the menu loads them again (#63) */}
-          {shownPlan && (
-            <button type="button" className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-slate-300 bg-white text-sm font-medium text-slate-700 hover:bg-slate-100"
-              aria-pressed={shownPlan.saved} onClick={() => keepPlan(shownPlan.id, !shownPlan.saved)}
-              title={shownPlan.saved ? 'In your Saved list. Press to move it back to Recent' : 'Recent plans are replaced by newer ones. Press to keep this plan in Saved'}>
-              <Bookmark filled={shownPlan.saved} />{shownPlan.saved ? 'Saved' : 'Save'}
-            </button>
-          )}
-          {readOnly && <span className="text-xs rounded-full bg-sky-100 text-sky-900 px-3 py-1" title="Opened from a shared link: you can look at everything, but not change the settings">Shared plan · read only</span>}
-          {ownCopyButton}
-          {!online && <span className="text-xs rounded-full bg-amber-100 text-amber-900 px-3 py-1" title="Weather, water points and other online data are the ones saved with the plan">Offline: saved data</span>}
-        </div>
-      </div>
-      {shownPlan && <OfflineButton plan={shownPlan} offline={offline} online={online} onDrop={dropOffline} onUpdate={refreshData} className="mb-3" />}
-      {onTrailPanel}
-      <nav className="sticky top-[57px] z-[1400] -mx-3 sm:mx-0 px-3 sm:px-0 bg-slate-50/95 backdrop-blur border-b border-slate-200 mb-4" aria-label="Result tabs">
-        <div className="flex gap-1 overflow-x-auto py-2" role="tablist">
-          {tabs.map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={activeTab === id}
-              onClick={() => { setTab(id); window.scrollTo({ top: 0 }); }}
-              className={`shrink-0 px-3 py-1.5 rounded-full text-sm font-medium whitespace-nowrap ${activeTab === id ? 'bg-emerald-600 text-white' : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'}`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      </nav>
-      {activeTab === 'overview' && overviewTab}
-      {activeTab === 'elevation' && elevationTab}
-      {activeTab === 'weather' && heatCard}
-      {activeTab === 'weather' && <Card title="Weather Forecast"><WeatherSection state={dayWeather} /></Card>}
-      {activeTab === 'water' && waterTab}
-      {activeTab === 'days' && daysTab}
-      {activeTab === 'actual' && recorded && (
-        <Card title="Planned vs Actual">
-          <ActualVsPlanned
-            analysis={analysis}
-            s={s}
-            timing={timing}
-            recorded={recorded}
-            onUseSpeed={(kmh) => setMovingSpeed(Math.min(MOVING_SPEED_MAX, Math.max(MOVING_SPEED_MIN, Math.round(kmh * 10) / 10)))}
-          />
-        </Card>
-      )}
-    </section>
   );
 
   // ---------- Plan report for print / PDF (#34) ----------
   const reportSections = [...keySections.climbs, ...keySections.descents].sort((a, b) => a.fromKm - b.fromKm);
   const reportWeather = dayWeather.status === 'ok' ? dayWeather.days : [];
+  const listDate = (cache) => `OpenStreetMap${cache ? `, ${new Date(cache.fetchedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}` : ''}`;
   const planModeText = planMode === 'km' ? `By max ${dayKm} km per day`
     : planMode === 'hours' ? `By max ${dayHours} hiking hours per day`
       : `From morning to evening (next days start at ${morningStart === 'sunrise' ? 'sunrise' : morningStart}, stop ${stopBeforeSunset} min before sunset)`;
@@ -4123,8 +4085,7 @@ export default function TrailAnalyzer() {
               ['Total hiking time', formatDuration(timing.minutes)],
               ['Difficulty', rating.level],
               ['Average moving speed', `${timing.packSpeed.toFixed(1)} km/h`],
-              ...(solo ? [['Water needed', `${waterL(water.perPerson)}`]]
-                : [['Water per person', `${waterL(water.perPerson)}`], [`Water for ${groupSize} people`, `${waterL(water.group)}`]]),
+              ['Water per person', waterL(water.perPerson)],
               ...(countries.status === 'ok' && countries.list.length ? [[countries.list.length > 1 ? 'Countries' : 'Country', countries.list.map((c) => c.name).join(' → ')]] : []),
             ].map(([k, v]) => (
               <div key={k} className="rounded-lg bg-slate-50 border border-slate-200 px-2 py-1.5">
@@ -4220,7 +4181,7 @@ export default function TrailAnalyzer() {
           <h2 className="report-h2">Day by day</h2>
           <table className="report-table report-grid report-days">
             <thead>
-              <tr><th>Day</th><th>km</th><th>Dist.</th><th>↑ / ↓ m</th><th>Time</th><th>Start–finish</th><th>Sun up / down</th><th>High / low</th><th>Rain</th><th>Climbs</th><th>{solo ? 'Water' : 'Water pp'}</th><th>Water pts</th><th>Resupply pts</th></tr>
+              <tr><th>Day</th><th>km</th><th>Dist.</th><th>↑ / ↓ m</th><th>Time</th><th>Start–finish</th><th>Sun up / down</th><th>High / low</th><th>Rain</th><th>Climbs</th><th>Water</th><th>Water pts</th><th>Resupply pts</th></tr>
             </thead>
             <tbody>
               {weatherDays.map((d, i) => {
@@ -4276,23 +4237,22 @@ export default function TrailAnalyzer() {
               </tbody>
             </table>
           )}
-          <p className="text-[10px] text-slate-500 mt-1">For the hiking hours, from Open-Meteo. Warnings are worked out from the forecast, not official alerts.</p>
+          <p className="text-[10px] text-slate-500 mt-1">For the hiking hours, from Open-Meteo{oldestWeather(reportWeather) > 0 && oldestWeather(reportWeather) < Infinity && `, loaded ${loadedText(oldestWeather(reportWeather))}`}. Warnings are worked out from the forecast, not official alerts.</p>
         </section>
 
         <section className="report-section mt-4">
           <h2 className="report-h2">Water</h2>
           <div className="grid grid-cols-2 gap-4">
             <table className="report-table report-grid">
-              <thead><tr><th>Day</th><th>{solo ? 'Water' : 'Per person'}</th>{!solo && <th>All {groupSize}</th>}</tr></thead>
+              <thead><tr><th>Day</th><th>Per person</th></tr></thead>
               <tbody>
                 {weatherDays.map((d, i) => dayWater[i] && (
                   <tr key={d.day}>
                     <td>{d.start.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'short' })}</td>
                     <td>{waterL(dayWater[i].perPerson)}</td>
-                    {!solo && <td>{waterL(dayWater[i].perPerson * groupSize)}</td>}
                   </tr>
                 ))}
-                <tr className="font-semibold"><td>Total</td><td>{waterL(water.perPerson)}</td>{!solo && <td>{waterL(water.group)}</td>}</tr>
+                <tr className="font-semibold"><td>Total</td><td>{waterL(water.perPerson)}</td></tr>
               </tbody>
             </table>
             <div>
@@ -4329,7 +4289,6 @@ export default function TrailAnalyzer() {
             </table>
           )}
           {shownResupply.length > 30 && <p className="text-slate-500">… and {shownResupply.length - 30} more</p>}
-          {(fixedWater || fixedResupply) && <p className="text-[10px] text-slate-500 mt-1">{[fixedWater && 'Water points', fixedResupply && 'Resupply points'].filter(Boolean).join(' and ')} from the offline Israel list, derived from OpenStreetMap (© OpenStreetMap contributors, ODbL).</p>}
         </section>
 
         {reportSections.length > 0 && (
@@ -4377,12 +4336,11 @@ export default function TrailAnalyzer() {
               <tr><td>Moving speed</td><td>{movingSpeed.toFixed(1)} km/h</td><td>Next days start at</td><td>{morningStart === 'sunrise' ? 'Sunrise' : morningStart}</td></tr>
               <tr><td>Break minutes per km</td><td>{breakPerKm}</td><td>Stop before sunset</td><td>{stopBeforeSunset} min</td></tr>
               <tr><td>Break minutes per 100 m ascent</td><td>{breakPer100m}</td><td>Max hours / km per day</td><td>{dayHours} h / {dayKm} km</td></tr>
-              <tr><td>Pack break min per moving hour per kg</td><td>{packBreakRate}</td><td>Number of people</td><td>{groupSize}</td></tr>
+              <tr><td>Pack break min per moving hour per kg</td><td>{packBreakRate}</td><td>Extra water per 100 m ascent</td><td>{ascentMl} ml</td></tr>
               <tr><td>Pack weight</td><td>{packWeight} kg</td><td>Water per hour per person</td><td>{litresPerHour.toFixed(2)} L/h{ratesDiffer && ' on average, by the temperature of each day'}</td></tr>
-              <tr><td>Hide springs</td><td>{hideSprings ? 'Yes' : 'No'}</td><td>Extra water per 100 m ascent</td><td>{ascentMl} ml</td></tr>
-              <tr><td>Direction</td><td>{reversed ? 'Reversed (end to start)' : 'As in the file'}</td><td>Overnight water per person</td><td>{overnightLitres} L per night</td></tr>
-              <tr><td>Plan starts at</td><td>{Number(startKm) > 0 ? `${Number(startKm).toFixed(1)} km along the trail` : 'The beginning of the trail'}</td><td>Water points from</td><td>{fixedWater ? 'Offline Israel list' : 'OpenStreetMap (online)'}</td></tr>
-              <tr><td>Resupply from</td><td>{fixedResupply ? 'Offline Israel list' : 'OpenStreetMap (online)'}</td><td></td><td></td></tr>
+              <tr><td>Hide springs</td><td>{hideSprings ? 'Yes' : 'No'}</td><td>Overnight water per person</td><td>{overnightLitres} L per night</td></tr>
+              <tr><td>Direction</td><td>{reversed ? 'Reversed (end to start)' : 'As in the file'}</td><td>Water points from</td><td>{listDate(waterCache)}</td></tr>
+              <tr><td>Plan starts at</td><td>{Number(startKm) > 0 ? `${Number(startKm).toFixed(1)} km along the trail` : 'The beginning of the trail'}</td><td>Resupply from</td><td>{listDate(resupplyCache)}</td></tr>
             </tbody>
           </table>
         </section>
@@ -4394,79 +4352,88 @@ export default function TrailAnalyzer() {
     </div>
   );
 
-  // Plans ticked in Start: Compare in the top bar compares those, from two on
-  const tickCount = step === STEP.start ? ticked.length : 0;
-  const compareReady = tickCount ? tickCount > 1 && !loading : canOpen(STEP.compare);
-  const resultsShown = Boolean(step === STEP.results && stepResults);
-  if (showReport && step === STEP.results && reportView) return reportView;
+  // ---------- One screen: the results, which are also the way to everything ----------
+  const minutesText = (m) => (m < 60 ? `${Math.round(m)} min` : `${Math.floor(Math.round(m) / 60)} h ${pad2(Math.round(m) % 60)}`);
+  const unitChange = (unit, digits, least) => (by) => (by >= least ? `${by.toFixed(digits)} ${unit}` : '');
+  const okDays = dayWeather.status === 'ok' ? dayWeather.days.filter((d) => !d.error) : [];
+  const temps = okDays.flatMap((d) => [d.summary.minTemp, d.summary.maxTemp]).filter(Number.isFinite);
+  const rainChance = Math.max(-1, ...okDays.map((d) => d.summary.rainChance).filter(Number.isFinite));
+  const daysWithout = (keep) => (waterPoints.status === 'ok' ? weatherDays.filter((d, i) => !waterPointsOnDay(d, i).some(keep)).map((d) => d.day) : []);
+  const dryDays = daysWithout((wp) => wp.drinkable !== false);
+  const unsureDays = daysWithout(SURE_WATER); // only a possible tap, such as a cemetery, or a spring
+  const where = (list) => (multiDay ? `on day ${list.join(', ')}` : 'along the trail');
+  const darkDays = daylight.flatMap((dl) => darkness(dl).map((x) => x.text));
+  const hotDays = heatDays.filter((h) => ['hot', 'very-hot'].includes(h.heat.level?.key));
+  const weatherWarnings = [...okDays.flatMap((d) => d.summary.warnings), ...(hotDays.length ? ['Heat risk'] : [])];
+  const climbCount = keySections.climbs.length;
+  const tiles = [
+    { id: 'route', label: 'Route', value: has ? `${s.totalDistance.toFixed(s.totalDistance < 100 ? 1 : 0)} km` : 'Plan', sub: has ? `↑ ${Math.round(s.totalAscent)} m` : 'a route',
+      n: ready ? s.totalDistance : null, change: unitChange('km', 1, 0.05) },
+    { id: 'time', label: 'Time', value: has ? minutesText(timing.minutes) : '–', sub: has && finishAt ? (effectiveDays > 1 ? `${wide ? '→ ' : ''}${finishAt.toLocaleDateString(undefined, { weekday: 'short' })} ${clock(finishAt)}` : `→ ${clock(finishAt)}`) : '',
+      n: ready ? timing.minutes : null, change: (by) => (by >= 1 ? minutesText(by) : ''), warn: has ? (dayPlan.startMoved ? 'The start is too close to sunset, so hiking begins the next morning' : darkDays[0] ?? '') : '' },
+    { id: 'days', label: 'Days', value: has ? `${effectiveDays} ${effectiveDays === 1 ? 'day' : 'days'}` : '–',
+      sub: !has || !finishAt ? '' : effectiveDays > 1 ? `to ${finishAt.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}` : daylight[0]?.sunset ? `${wide ? 'sunset' : '🌇'} ${clock(daylight[0].sunset)}` : '',
+      n: ready ? effectiveDays : null, change: (by) => `${by} ${by === 1 ? 'day' : 'days'}`, warn: has && dayPlan.tooLong ? 'The trail needs more than 30 days at this pace' : '' },
+    { id: 'climbs', label: 'Climbs', value: has ? rating.level : '–', sub: has ? `${climbCount} steep` : '' },
+    { id: 'weather', label: 'Weather', value: !has ? '–' : temps.length ? `${Math.round(Math.min(...temps))}–${Math.round(Math.max(...temps))}°` : dayWeather.status === 'loading' ? '…' : '–',
+      sub: has && okDays[0] ? `${describeCode(okDays[0].summary.code).symbol}${rainChance >= 0 ? ` ${Math.round(rainChance)} %` : ''}` : '', warn: has ? weatherWarnings[0] ?? dayOldWeather(dayWeather) : '' },
+    { id: 'water', label: 'Water', value: has ? waterL(water.perPerson) : '–', sub: !has ? '' : waterPoints.status === 'ok' ? `${shownWaterPoints.length} ${shownWaterPoints.length === 1 ? 'point' : 'points'}` : waterPoints.status === 'loading' ? '…' : '',
+      n: ready ? water.perPerson : null, change: unitChange('L', 1, 0.05), warn: !has ? '' : dryDays.length ? `No water points ${where(dryDays)}` : unsureDays.length ? `Only possible water points ${where(unsureDays)}` : '' },
+  ];
+  const tileBar = (
+    <nav aria-label="Results and settings" className={`flex min-w-0 flex-1 gap-0.5 ${wide ? 'justify-center' : ''}`}>
+      {tiles.map(({ id, ...x }) => <Tile key={id} {...x} wide={wide} dim={has && !ready} open={tile === id && !comparing} onPress={() => pressTile(id)} />)}
+    </nav>
+  );
+  const panels = {
+    plans: ['Plans', plansPanel], route: ['Route', <div key="route" ref={setRouteSlot} />], time: ['Time and start', timePanel], days: ['Days', daysPanel],
+    climbs: ['Climbs and difficulty', climbsPanel], weather: ['Weather', weatherPanel], water: ['Water and resupply', waterPanel], ontrail: ['On trail', onTrailPanel],
+  };
+  const [panelTitle, panelBody] = panels[tile] ?? [];
+  const panel = tile && panelBody && (
+    <Panel title={panelTitle} panelKey={tile} wide={wide} big={bigPanel} onBig={setBigPanel} onClose={() => openTile(null)}>
+      {['time', 'days'].includes(tile) && dayPlan.startMoved && <p className="mb-2 text-sm text-amber-800">The start is too close to sunset, so hiking begins the next morning.</p>}
+      {!online && has && ['weather', 'water'].includes(tile) && <p className="mb-2 text-sm text-amber-800">Offline: this is the data saved with the plan.</p>}
+      {panelBody}
+    </Panel>
+  );
+  const compareReady = ticked.length ? ticked.length > 1 && !loading : canCompare;
+  const headButton = 'relative flex h-10 shrink-0 items-center justify-center gap-1 rounded-lg px-2 text-sm font-medium';
+  if (showReport && has && reportView) return reportView;
   return (
-    <div className={`min-h-screen bg-slate-50 text-slate-800 ${landscape === 'rotated' ? 'force-landscape' : ''}`}>
-      <header className="sticky top-0 z-[1500] bg-white border-b border-slate-200">
-        <div className="max-w-6xl mx-auto px-3 sm:px-4 h-14 flex items-center justify-between gap-1 sm:gap-2">
-          <h1 className="font-bold text-lg flex items-center gap-2 shrink-0">
-            <svg viewBox="0 0 24 24" className="hidden min-[480px]:block w-6 h-6 text-emerald-600" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M3 20l6-11 4 6 3-4 5 9z" />
-            </svg>
-            <span className="hidden md:inline">Hike Planner</span>
-          </h1>
-          <ol className="flex items-center min-[380px]:gap-0.5 sm:gap-1 text-sm">
-            {STEP_NAMES.map(([n, label]) => {
-              const reachable = canOpen(n);
-              // Route and Details have no button to go on: the next step stands out instead
-              const next = (step === STEP.route || step === STEP.details) && n === step + 1 && reachable;
-              return (
-                <li key={n} className="flex items-center min-[380px]:gap-0.5 sm:gap-1">
-                  {n > 1 && <svg viewBox="0 0 8 12" className="w-1 min-[380px]:w-1.5 h-2.5 sm:w-2 sm:h-3 shrink-0 text-slate-400" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2 2l4 4-4 4" /></svg>}
-                  <button
-                    type="button"
-                    disabled={!reachable}
-                    onClick={() => {
-                      // From Route, Details takes over the chosen route. Results asks as well
-                      // when there are changes that are not calculated yet
-                      if (step === STEP.route && (n === STEP.details || (n === STEP.results && plannerRef.current?.outdated))) plannerRef.current?.goOn('details');
-                      else { if (step === STEP.details && n === STEP.results) setTab('overview'); setStep(n); }
-                    }}
-                    title={label}
-                    aria-label={`Step ${n}: ${label}`}
-                    aria-current={step === n ? 'step' : undefined}
-                    className={`flex items-center gap-1 px-1 min-[360px]:px-1.5 sm:px-2 py-1 rounded-full ${step === n ? 'bg-emerald-600 text-white' : next ? 'bg-emerald-50 text-emerald-800 font-semibold ring-2 ring-emerald-600' : reachable ? 'text-slate-700 hover:bg-slate-100' : 'text-slate-400'}`}
-                  >
-                    <span className={`w-5 h-5 rounded-full text-xs flex items-center justify-center ${step === n ? 'bg-white text-emerald-700' : 'border border-current'}`}>{n}</span>
-                    <span className={step === n ? '' : next ? 'hidden min-[380px]:inline' : 'hidden md:inline'}>{label}</span>
-                  </button>
-                </li>
-              );
-            })}
-            {/* Not a step: routes side by side, whenever there is one */}
-            <li className="ml-0.5 sm:ml-1 border-l border-slate-300 pl-1 sm:pl-2">
-              <button
-                type="button"
-                disabled={!compareReady}
-                onClick={() => {
-                  if (tickCount) comparePlans();
-                  else if (step === STEP.route) plannerRef.current?.goOn('compare');
-                  else if (step !== STEP.compare) compareFound(null);
-                }}
-                title={tickCount ? `Compare the ${tickCount} plans you ticked` : 'Compare routes (optional)'}
-                aria-label={tickCount ? `Compare (${tickCount})` : 'Compare'}
-                aria-current={step === STEP.compare ? 'step' : undefined}
-                className={`flex items-center gap-1 px-1 min-[360px]:px-1.5 sm:px-2 py-1 rounded-full ${step === STEP.compare ? 'bg-emerald-600 text-white' : tickCount && compareReady ? 'bg-emerald-50 text-emerald-800 font-semibold ring-2 ring-emerald-600' : compareReady ? 'text-slate-700 hover:bg-slate-100' : 'text-slate-400'}`}
-              >
-                <CompareIcon />
-                <span className={step === STEP.compare ? '' : 'hidden md:inline'}>Compare</span>
-                {tickCount > 0 && <span>({tickCount})</span>}
-              </button>
-            </li>
-          </ol>
-          {/* On a small phone the buttons make room for the Offline sign */}
-          <div className={`flex items-center shrink-0 ${online ? 'gap-1' : 'min-[410px]:gap-1'}`}>
-            <OfflineSign />
-            {/* On trail (#55): a map pin, filled while your position is followed */}
-            {resultsShown && (
-              <button
+    <div ref={rootRef} className={`one-screen fixed inset-0 flex flex-col overflow-hidden bg-slate-50 text-slate-800 ${wide ? '' : 'narrow'} ${landscape === 'rotated' ? 'force-landscape' : ''}`}
+      onDragOver={handleDragOver} onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDragOver(false); }} onDrop={handleDrop}>
+      <header className={`relative z-[1500] shrink-0 items-center gap-1 border-b border-slate-200 bg-white px-1.5 ${full ? 'hidden' : 'flex'} ${wide ? 'h-16' : 'h-12'}`}>
+        <h1 className="sr-only">Hike Planner</h1>
+        <button type="button" aria-pressed={tile === 'plans' && !comparing} onClick={() => pressTile('plans')} title="Your plans, open a file, or plan a new hike"
+          className={`${headButton} ${tile === 'plans' && !comparing ? 'bg-emerald-600 text-white' : 'text-slate-700 hover:bg-slate-100'}`}>
+          <svg viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 20l6-11 4 6 3-4 5 9z" /></svg>
+          Plans
+        </button>
+        <div className={`flex min-w-0 items-center ${wide ? 'w-44 shrink' : 'flex-1'}`}>
+          {has && <button type="button" className="min-w-0 truncate px-1 text-left text-sm font-semibold text-slate-900 hover:text-emerald-700" title={`${trailName}: show the route`} onClick={() => openTile('route')}>{trailName}</button>}
+          {has && shownPlan && ready && (
+            <button type="button" className={`flex h-9 w-8 shrink-0 items-center justify-center rounded-lg hover:bg-slate-100 ${shownPlan.saved ? 'text-emerald-600' : 'text-slate-500'}`}
+              aria-pressed={shownPlan.saved} aria-label={shownPlan.saved ? 'Saved. Move back to Recent' : 'Save this plan'} onClick={() => keepPlan(shownPlan.id, !shownPlan.saved)}
+              title={shownPlan.saved ? 'In your Saved list. Press to move it back to Recent' : 'Recent plans are replaced by newer ones. Press to keep this plan in Saved'}>
+              <Bookmark filled={shownPlan.saved} />
+            </button>
+          )}
+        </div>
+        {wide && tileBar}
+        <div className={`flex shrink-0 items-center ${wide ? 'gap-1' : ''}`}>
+          <OfflineSign />
+          <button type="button" disabled={!compareReady && !comparing} aria-pressed={comparing}
+            onClick={() => { if (comparing) setComparing(false); else if (ticked.length) comparePlans(); else plannerRef.current?.goOn('compare'); }}
+            title={ticked.length ? `Compare the ${ticked.length} plans you ticked` : 'Compare routes'} aria-label={ticked.length ? `Compare (${ticked.length})` : 'Compare'}
+            className={`${headButton} ${comparing ? 'bg-emerald-600 text-white' : ticked.length && compareReady ? 'bg-emerald-50 text-emerald-800 ring-2 ring-emerald-600' : compareReady ? 'text-slate-700 hover:bg-slate-100' : 'text-slate-400'}`}>
+            <CompareIcon />{ticked.length > 0 && <span>({ticked.length})</span>}
+          </button>
+          {has && (
+            <button
                 type="button"
                 aria-pressed={gps !== null}
-                onClick={gps ? stopOnTrail : startOnTrail}
+                onClick={() => { if (gps) { stopOnTrail(); if (tile === 'ontrail') openTile(null); } else { startOnTrail(); openTile('ontrail'); } }}
                 className={`relative ${online ? 'w-10' : 'w-8 min-[410px]:w-10'} h-10 flex items-center justify-center rounded-lg ${gps ? 'bg-red-50' : 'hover:bg-slate-100'}`}
                 title={gps ? 'Stop following the plan on the trail' : 'On trail: your position, ahead of or behind the plan, the day\'s end and the next water'}
                 aria-label={gps ? 'Stop on trail' : 'On trail'}
@@ -4478,8 +4445,8 @@ export default function TrailAnalyzer() {
                   <circle cx="12" cy="9" r="2.8" fill={gps ? 'var(--color-white)' : 'currentColor'} />
                 </svg>
               </button>
-            )}
-            {/* Menu: the actions that are rarely used, landscape view and dark mode */}
+          )}
+          {/* Menu: the actions that are rarely used, landscape view and dark mode */}
             <div className="relative" ref={menuRef}>
               <button
                 type="button"
@@ -4498,15 +4465,11 @@ export default function TrailAnalyzer() {
               {menuOpen && (
                 <div role="menu" className="absolute right-0 top-full mt-1 w-64 max-h-[80vh] overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg py-1 text-sm z-[1600]">
                   <MenuItem icon="params" disabled={!analysis} onClick={() => { setMenuOpen(false); setShowParams(true); }}>Hike Plan Parameters</MenuItem>
-                  {resultsShown && planRestored && (
-                    <MenuItem icon="refresh" disabled={!online} onClick={() => { setMenuOpen(false); refreshData(); }} title="Load the weather, water points, resupply points and countries again">Refresh online data{!online && ' (needs internet)'}</MenuItem>
-                  )}
-                  {resultsShown && (
+                  {has && (
                     <>
-                      <MenuItem icon="share" onClick={() => { setMenuOpen(false); openShare(); }} title="Send this plan to another device or a hiking partner">Share</MenuItem>
-                      <MenuItem icon="gpx" onClick={() => { setMenuOpen(false); setExportName({ kind: 'gpx', name: defaultExportName }); }}
-                        title="Trail with one segment per day, and waypoints for day starts and ends, key climbs and descents, and water points">Export GPX</MenuItem>
-                      <MenuItem icon="pdf" onClick={() => { setMenuOpen(false); setShowReport(new Date()); window.scrollTo({ top: 0 }); }}>Export PDF</MenuItem>
+                      <ShareEntries choose={(go) => { setMenuOpen(false); go(); }} onPlan={openShare}
+                        onGpx={() => setExportName({ kind: 'gpx', name: defaultExportName })} onPdf={() => setShowReport(new Date())} />
+                      {ready && shownPlan && <OfflineButton plan={shownPlan} offline={offline} online={online} onDrop={dropOffline} onUpdate={refreshData} menuRow={MENU_ROW} icon={<MenuIcon name="offline" />} className="px-3 py-2" />}
                     </>
                   )}
                   <div className="my-1 border-t border-slate-200" role="separator" />
@@ -4521,20 +4484,26 @@ export default function TrailAnalyzer() {
                 </div>
               )}
             </div>
-          </div>
         </div>
       </header>
-      <main className="max-w-6xl mx-auto px-3 sm:px-4 py-4 sm:py-6">
-        {sync.waiting.includes(loadedId) && (
-          <div role="status" className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-sm text-sky-900">
-            <span className="flex-1 min-w-48 break-words">“{trailName}” was changed on another device.</span>
-            <button type="button" className="px-3 py-1.5 rounded-lg border border-sky-300 bg-white font-medium text-sky-900 hover:bg-sky-100 disabled:opacity-40" disabled={sync.busy || loading} onClick={openNewer}>Open the newer version</button>
-          </div>
-        )}
-        {step === STEP.start && stepStart}
-        {step === STEP.route && (
-          <PlanHike
-            key={session.id}
+      {readOnly && has && (
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-sky-200 bg-sky-50 px-3 py-1.5 text-sm text-sky-900" title="You can look at everything, but not change the settings">
+          <span className="flex-1"><strong>Shared plan</strong>, read only</span>
+          {ownCopyButton}
+        </div>
+      )}
+      {sync.waiting.includes(loadedId) && (
+        <div role="status" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-sky-200 bg-sky-50 px-3 py-2 text-sm text-sky-900">
+          <span className="min-w-48 flex-1 break-words">“{trailName}” was changed on another device.</span>
+          <button type="button" className="rounded-lg border border-sky-300 bg-white px-3 py-1.5 font-medium" disabled={sync.busy || loading} onClick={openNewer}>Open the newer version</button>
+        </div>
+      )}
+      <main className={`relative flex min-h-0 flex-1 ${wide ? '' : 'flex-col'}`}>
+        {wide && panel}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <div className="relative flex-1" style={{ minHeight: LEAST_MAP }}>
+            <PlanHike
+            key={session.key ?? session.id}
             session={session}
             prepared={Boolean(session.loaded && shownPlan && offline.areas[shownPlan.id]?.paths)}
             current={current?.id === session.id ? current.route : null}
@@ -4557,15 +4526,53 @@ export default function TrailAnalyzer() {
             online={online}
             ref={plannerRef}
             onShown={onShown}
-            onOpen={planRouteFound}
+            onOpen={takeRoute}
+            onRename={(name) => { if (!readOnly) setTrailName(name); }}
+            slot={tile === 'route' ? routeSlot : null}
+            editing={editRoute}
+            onEditing={(on) => {
+              // On a phone the map gets the whole screen while the route is changed
+              if (full) { if (!on && openedTile === 'route') setTile(null); } else if (on) openTile(wide ? 'route' : null); else if (tile === 'route') openTile(null);
+              setEditRoute(on);
+            }}
+            ready={ready}
+            full={full}
+            onFull={setFull}
+            onWhole={has ? showWhole : null}
+            offlineButton={ready && shownPlan && <OfflineButton plan={shownPlan} offline={offline} online={online} onDrop={dropOffline} onUpdate={refreshData} />}
+            overlays={mapOverlays}
+            layers={mapLayers}
+            legend={ready && map ? mapLegend : null}
             onSave={saveRoute}
             onCompare={compareFound}
           />
+          </div>
+          {profileStrip}
+        </div>
+        {!wide && panel}
+        {/* Reading a file, or why that did not work: over the map, whatever is open */}
+        {(loading || error) && (
+          <div role={error ? 'alert' : 'status'} className="absolute inset-x-3 top-14 z-[1300] mx-auto flex max-w-md items-center gap-3 rounded-2xl border border-slate-300 bg-white px-4 py-3 text-sm shadow-lg">
+            {loading ? <><span className="inline-block h-5 w-5 shrink-0 animate-spin rounded-full border-2 border-emerald-600 border-r-transparent" />Reading the trail…</>
+              : <><span className="flex-1 text-red-700">{error}</span><button type="button" className="shrink-0 underline" onClick={() => setError('')}>Close</button></>}
+          </div>
         )}
-        {step === STEP.details && stepPlan}
-        {step === STEP.results && stepResults}
-        {step === STEP.compare && stepCompare}
+        {dragOver && <div className="pointer-events-none absolute inset-2 z-[1400] flex items-center justify-center rounded-2xl border-4 border-dashed border-emerald-600 bg-white/80 text-lg font-semibold text-emerald-800">Drop the GPX or FIT file here</div>}
+        {comparing && stepCompare && <div className="absolute inset-0 z-[1200] overflow-y-auto overscroll-contain bg-slate-50 px-3 py-4"><div className="mx-auto max-w-6xl">{stepCompare}</div></div>}
       </main>
+      {/* On the trail with the panel closed: the one line that matters while walking */}
+      {gps && tile !== 'ontrail' && (
+        <button type="button" onClick={() => openTile('ontrail')} className="relative z-[1100] flex shrink-0 items-center justify-center gap-x-3 truncate border-t border-red-200 bg-red-50 px-3 py-1.5 text-sm text-red-900">
+          {gps.status === 'waiting' ? 'Finding your position…' : gps.status === 'error' ? 'Your position was not found' : !onTrailInfo ? `${fmtKm(gps.offM / 1000)} from the trail` : (
+            <>
+              <strong>{onTrailInfo.notStarted || onTrailInfo.beforeDayStart ? 'Not started' : Math.abs(onTrailInfo.aheadMin) < 5 ? 'On time' : `${fmtMin(Math.abs(onTrailInfo.aheadMin))} ${onTrailInfo.aheadMin > 0 ? 'ahead' : 'behind'}`}</strong>
+              <span>{fmtKm(onTrailInfo.dayKmLeft)} left today</span>
+              {onTrailInfo.next && <span>water in {fmtKm(onTrailInfo.next.kmAway)}</span>}
+            </>
+          )}
+        </button>
+      )}
+      {!wide && !full && <div className="relative z-[1150] flex h-[60px] shrink-0 items-stretch border-t border-slate-200 bg-white px-1 py-0.5">{tileBar}</div>}
       {showParams && paramsSheet}
       {calDialog}
       {shareDialog}
@@ -4579,17 +4586,53 @@ export default function TrailAnalyzer() {
   );
 }
 
-// ---------- Layout building blocks (#28) ----------
+
 const MENU_ICONS = {
   params: <><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12" /><circle cx="16" cy="6" r="2" /><circle cx="10" cy="12" r="2" /><circle cx="18" cy="18" r="2" /></>,
-  refresh: <path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5" />,
   share: <><circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4" /></>,
   gpx: <><path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z" /><circle cx="12" cy="9.5" r="2.5" /></>,
   pdf: <><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" /><path d="M14 3v6h6M12 12v6M9 15l3 3 3-3" /></>,
+  user: <><circle cx="9" cy="8" r="3.5" /><path d="M2.5 20a6.5 6.5 0 0 1 13 0M19 8v6M16 11h6" /></>,
+  offline: <path d="M12 3v11M7.5 10l4.5 4.5 4.5-4.5M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />,
   data: <><ellipse cx="12" cy="5.5" rx="8" ry="3" /><path d="M4 5.5v13c0 1.7 3.6 3 8 3s8-1.3 8-3v-13M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" /></>,
   landscape: <><rect x="2" y="6" width="20" height="12" rx="2" /><path d="M18 10v4" /></>,
   dark: <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />,
 };
+
+const MENU_ROW = 'w-full flex items-center gap-3 px-3 py-2.5 text-left text-slate-800 hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-transparent';
+function MenuIcon({ name }) {
+  return (
+    <svg viewBox="0 0 24 24" className="w-5 h-5 shrink-0 text-slate-500" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {MENU_ICONS[name]}
+    </svg>
+  );
+}
+
+// "Share" in the menu: opens its three ways below it, folded again each time the menu opens
+function ShareEntries({ choose, onPlan, onGpx, onPdf }) {
+  const [open, setOpen] = useState(false);
+  const ways = [
+    ['user', 'With another hiker', 'Link or file that opens the whole plan in this app', onPlan],
+    ['gpx', 'As GPX', 'The trail for a watch or another map app', onGpx],
+    ['pdf', 'As PDF', 'The plan to read or print', onPdf],
+  ];
+  return (
+    <>
+      <button type="button" role="menuitem" aria-haspopup="true" aria-expanded={open} className={MENU_ROW} onClick={() => setOpen(!open)}>
+        <MenuIcon name="share" />
+        <span className="flex-1">Share</span>
+        <svg viewBox="0 0 16 16" className={`h-4 w-4 text-slate-500 transition-transform ${open ? '' : '-rotate-90'}`} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
+      </button>
+      {open && (
+        <div role="group" aria-label="Share" className="mb-1 ml-5 border-l-2 border-slate-200">
+          {ways.map(([icon, label, hint, go]) => (
+            <MenuItem key={icon} icon={icon} onClick={() => choose(go)}>{label}<span className="block text-xs text-slate-500">{hint}</span></MenuItem>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
 
 // One line of the menu at the top right; `checked` (true or false) shows a switch for a setting
 function MenuItem({ icon, checked, disabled = false, title, onClick, children }) {
@@ -4597,10 +4640,8 @@ function MenuItem({ icon, checked, disabled = false, title, onClick, children })
   return (
     <button type="button" role={isSwitch ? 'menuitemcheckbox' : 'menuitem'} aria-checked={isSwitch ? checked : undefined}
       disabled={disabled} onClick={onClick} title={title}
-      className="w-full flex items-center gap-3 px-3 py-2.5 text-left text-slate-800 hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-transparent">
-      <svg viewBox="0 0 24 24" className="w-5 h-5 shrink-0 text-slate-500" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        {MENU_ICONS[icon]}
-      </svg>
+      className={MENU_ROW}>
+      <MenuIcon name={icon} />
       <span className="flex-1">{children}</span>
       {isSwitch && (
         <span className={`w-9 h-5 rounded-full p-0.5 transition-colors ${checked ? 'bg-emerald-600' : 'bg-slate-300'}`} aria-hidden="true">
@@ -4612,14 +4653,12 @@ function MenuItem({ icon, checked, disabled = false, title, onClick, children })
 }
 
 
-const PROFILE_SECTION = 'Elevation Profile';
-const MAP_SECTION = 'Trail Map with Slope Difficulty';
 
 function ParamGroup({ title, children }) {
   return (
     <fieldset>
       <legend className="font-semibold text-emerald-800 mb-2">{title}</legend>
-      <div className="grid gap-4 sm:grid-cols-2">{children}</div>
+      <div className="grid gap-4 @lg:grid-cols-2">{children}</div>
     </fieldset>
   );
 }

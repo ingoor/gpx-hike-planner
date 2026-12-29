@@ -55,3 +55,43 @@ export function zoomTicks(from, to) {
   for (let k = Math.ceil(from / step - 1e-9) * step; k <= to + 1e-9; k += step) ticks.push(Math.round(k * 1000) / 1000);
   return ticks;
 }
+
+// The parts of the trail inside a box on the map, as [fromKm, toKm] in order along the trail
+export function partsInBox(points, { south, west, north, east }) {
+  const parts = [];
+  for (let i = 1; i < points.length; i++) {
+    const p = points[i - 1];
+    const q = points[i];
+    if (p.segment !== q.segment) continue;
+    // From which to which fraction of this step lies inside (Liang-Barsky)
+    let t0 = 0;
+    let t1 = 1;
+    for (const [d, room] of [[p.lon - q.lon, p.lon - west], [q.lon - p.lon, east - p.lon], [p.lat - q.lat, p.lat - south], [q.lat - p.lat, north - p.lat]]) {
+      if (d === 0) { if (room < 0) t1 = -1; } else if (d < 0) t0 = Math.max(t0, room / d); else t1 = Math.min(t1, room / d);
+    }
+    if (t0 > t1) continue;
+    const km = q.distance - p.distance;
+    const from = p.distance + t0 * km;
+    const to = p.distance + t1 * km;
+    const prev = parts[parts.length - 1];
+    if (prev && from - prev[1] < 1e-6) prev[1] = to; else parts.push([from, to]);
+  }
+  return parts;
+}
+
+// The section of the profile that belongs to what the map shows. A trail can pass the same place more than once
+// (a loop, there and back): then one part counts, first of all the chosen day (day), then what the profile
+// showed before (range), then the longest. Short stretches outside the map are bridged.
+// null: the whole trail. undefined: no trail in view, so nothing to change.
+export function rangeInBox(points, box, total, { day = null, range = null } = {}) {
+  const parts = [];
+  for (const [from, to] of partsInBox(points, box)) {
+    const prev = parts[parts.length - 1];
+    if (prev && from - prev[1] < 0.2 * (prev[1] - prev[0] + to - from)) prev[1] = to; else parts.push([from, to]);
+  }
+  if (parts.length === 0) return undefined;
+  const shared = ([a, b], other) => (other ? Math.max(0, Math.min(b, other[1]) - Math.max(a, other[0])) : 0);
+  const score = (part) => part[1] - part[0] + 10 * shared(part, day) + 2 * shared(part, range);
+  const [from, to] = parts.reduce((best, part) => (score(part) > score(best) ? part : best));
+  return clampRange(from, to, total);
+}

@@ -1,6 +1,8 @@
 // Water and weather helpers for the Hike Planner (no React, so they can be tested on their own)
 
-import { netFetch } from './connection.js';
+import { inIsrael } from './israel.js';
+import { askOverpass } from './overpass.js';
+import { aroundTrail, isPrivate, metresApart, nameIn, placeOf, samplePoints, withoutDoubles } from './places.js';
 
 export const LPH_COOL_TEMP = 10; // °C at or below which the lowest rate applies
 export const LPH_HOT_TEMP = 35; // °C at or above which the highest rate applies
@@ -63,77 +65,101 @@ export function weatherSource(start, today = new Date()) {
 }
 
 // ---------- Water points (OpenStreetMap via the Overpass API) ----------
+// Taps, springs, and other places that usually or possibly have a tap, asked for along each route.
 
-// Public Overpass servers, tried in order. The main server often answers 502/504 "at capacity";
-// some mirrors answer 200 with an HTML error page, so only a JSON answer counts as success.
-export const OVERPASS_URLS = [
-  'https://overpass-api.de/api/interpreter',
-  'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
-  'https://overpass.private.coffee/api/interpreter',
-  'https://overpass.kumi.systems/api/interpreter',
-];
-const OVERPASS_TIMEOUT_MS = 30000;
-export const WATER_TYPES = [
-  ['amenity', 'drinking_water', 'Drinking water'],
-  ['amenity', 'water_point', 'Water point'],
-  ['man_made', 'water_tap', 'Water tap'],
-  ['natural', 'spring', 'Spring'],
-];
+export const WATER_SEARCH_M = 3000; // searched this far from the trail; shown up to 2 km, so a small change needs no new search
+const LINE_M = 1000; // so far off, a rough line of the trail will do
+export const WATER_LIST_VERSION = 2; // lists saved with a plan without it only have springs, taps and drinking water
 
-// Overpass query for all water points in a box [[south, west], [north, east]], padded by `padDeg`
-// so that points up to 2 km off the trail are found
-export function waterPointsQuery(bounds, padDeg = 0.025) { // 0.025° ≈ 2.8 km north-south, ≥ 2 km east-west below 45° latitude
-  const [[s, w], [n, e]] = bounds;
-  const box = [s - padDeg, w - padDeg, n + padDeg, e + padDeg].map((v) => v.toFixed(5)).join(',');
-  const parts = WATER_TYPES.map(([k, v]) => `nwr["${k}"="${v}"](${box});`).join('');
-  return `[out:json][timeout:25];(${parts});out center tags;`;
+const TAP_NOTE = 'Mapped tap; not stated whether it is drinking water';
+// Kind -> [label, confidence, note]; some differ outside Israel
+const KINDS = {
+  drinking_water: ['Drinking water', 'confirmed', 'Mapped drinking water'],
+  water_point: ['Water point', 'confirmed', 'Mapped place to fill water; not stated whether it is drinking water'],
+  water_tap: ['Water tap', 'confirmed', TAP_NOTE],
+  spring: ['Spring', 'possible', 'May be dry; treat the water before drinking'],
+  spring_drinkable: ['Spring', 'likely', 'Mapped as drinkable; may be dry'],
+  toilets_inside: ['Public toilets', 'likely', 'Toilets of a café, shop or other place; for customers'],
+  toilets: ['Public toilets', 'likely', 'Toilets usually have a tap'],
+  synagogue: ['Synagogue', 'likely', 'Outdoor hand-washing sink'],
+  mosque: ['Mosque', 'likely', 'Outdoor ablution tap'],
+  fuel: ['Fuel station', 'likely', 'Shop and toilets'],
+  shower: ['Beach or park shower', 'likely', 'Beach or park shower'],
+  rest_area: ['Rest area', 'likely', 'Motorway services'],
+  rail_station: ['Railway station', 'likely', 'Station fountains'],
+  fire_station: ['Fire station', 'likely', 'Staffed around the clock'],
+  hospital: ['Hospital', 'likely', 'Fountains in public areas'],
+  cemetery: ['Cemetery', 'possible', 'Washing tap near the gate; the point is the middle of the cemetery'],
+  place_of_worship: ['Other place of worship', 'possible', 'Tap not certain'],
+  clinic: ['Clinic', 'possible', 'Public tap not guaranteed'],
+};
+const ABROAD = {
+  synagogue: ['Synagogue', 'possible', 'Tap not certain'],
+  rail_station: ['Railway station', 'possible', 'Toilets or a fountain at larger stations'],
+  rest_area: ['Rest area', 'likely', 'Motorway services'],
+  fire_station: ['Fire station', 'possible', 'Often staffed by volunteers, so not always open'],
+};
+export const WATER_TYPES = [...new Set(Object.values(KINDS).map(([label]) => label))];
+
+// The kind of water place of OpenStreetMap tags, the surest one first; null for anything else
+export function waterKindOf(t) {
+  if (t.amenity === 'drinking_water' || t.man_made === 'drinking_fountain') return 'drinking_water';
+  if (t.amenity === 'water_point' || t.waterway === 'water_point') return 'water_point';
+  if (t.man_made === 'water_tap') return 'water_tap';
+  if (t.natural === 'spring') return t.drinking_water === 'yes' || t.drinking_water === 'treated' ? 'spring_drinkable' : 'spring';
+  if (t.drinking_water === 'yes' || t['drinking_water:refill'] === 'yes') return 'drinking_water';
+  if (t.amenity === 'toilets') return 'toilets';
+  if (t.amenity === 'place_of_worship') return { jewish: 'synagogue', muslim: 'mosque' }[t.religion] ?? 'place_of_worship';
+  if (t.landuse === 'cemetery' || t.amenity === 'grave_yard') return 'cemetery';
+  if (['fuel', 'shower', 'hospital', 'clinic', 'fire_station'].includes(t.amenity)) return t.amenity;
+  if (t.highway === 'services' || t.highway === 'rest_area') return 'rest_area';
+  if (t.railway === 'station') return 'rail_station';
+  return t.toilets === 'yes' ? 'toilets_inside' : null;
 }
 
-// Overpass elements -> [{ id, lat, lon, type, name, drinkable: true | false | null }]
+// Overpass query for all places with water near the trail
+export function waterPointsQuery(points) {
+  const parts = [
+    '"amenity"~"^(drinking_water|water_point|toilets|shower|place_of_worship|grave_yard|fuel|hospital|clinic|fire_station)$"',
+    '"man_made"~"^(water_tap|drinking_fountain)$"', '"waterway"="water_point"', '"natural"="spring"', '"drinking_water"="yes"', '"drinking_water:refill"="yes"',
+    '"landuse"="cemetery"', '"highway"~"^(services|rest_area)$"', '"railway"="station"', '"toilets"="yes"',
+  ].map((filter) => `nwr[${filter}](around.t);`).join('');
+  return `[out:json][timeout:25];(${parts});out center tags;`.replaceAll('(around.t)', aroundTrail(points, WATER_SEARCH_M, LINE_M));
+}
+
+const RANK = { confirmed: 0, likely: 1, possible: 2 };
+const TAPS = ['drinking_water', 'water_point', 'water_tap'];
+// Overpass elements -> [{ id, lat, lon, type, name, drinkable: true | false | null, confidence, note, hours }].
+// A place with a mapped tap beside it is left out: the tap says it better.
 export function parseWaterPoints(elements) {
-  return (elements || []).map((el) => {
-    const tags = el.tags || {};
-    const lat = el.lat ?? el.center?.lat;
-    const lon = el.lon ?? el.center?.lon;
-    const match = WATER_TYPES.find(([k, v]) => tags[k] === v);
-    if (!match || !Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  const list = (elements || []).map((el) => {
+    const place = placeOf(el);
+    const kind = place && !isPrivate(place.tags) ? waterKindOf(place.tags) : null;
+    if (!kind) return null;
+    const { id, lat, lon, tags } = place;
     const dw = tags.drinking_water;
-    const drinkable = dw === 'yes' || dw === 'treated' ? true
-      : dw === 'no' || dw === 'conditional' ? false
-        : match[1] === 'drinking_water' ? true : null;
-    return { id: `${el.type}/${el.id}`, lat, lon, type: match[2], name: tags.name || '', drinkable };
+    const drinkable = dw === 'yes' || dw === 'treated' ? true : dw === 'no' || dw === 'conditional' ? false : kind === 'drinking_water' ? true : null;
+    const [type, confidence, note] = (!inIsrael(lat, lon) && ABROAD[kind]) || KINDS[kind];
+    return {
+      id, lat, lon, type, name: nameIn(tags), drinkable, hours: tags.opening_hours || '',
+      confidence: drinkable === false ? 'possible' : confidence,
+      note: drinkable === false ? 'Marked as NOT drinking water' : drinkable && TAPS.includes(kind) ? KINDS.drinking_water[2] : note,
+      group: TAPS.includes(kind) ? 'tap' : kind.startsWith('spring') ? 'spring' : 'place',
+    };
   }).filter(Boolean);
+  // Nodes before buildings and areas, whose point is only their middle
+  const best = (p) => (p.group === 'tap' && p.drinkable !== false ? 0 : 10) + RANK[p.confidence] + (p.id.startsWith('node') ? 0 : 0.5) + (p.name ? 0 : 0.2);
+  const isSame = (kept, p) => (p.group === 'place' && kept.group === 'tap' && kept.drinkable !== false) || (kept.type === p.type && kept.drinkable === p.drinkable) || (p.group === 'tap' && kept.group === 'tap' && kept.drinkable === p.drinkable);
+  return withoutDoubles(list.sort((a, b) => best(a) - best(b)), isSame).map(({ group: _group, ...p }) => p);
 }
 
-export async function queryOverpass(url, query, signal) {
-  const timeout = AbortSignal.timeout(OVERPASS_TIMEOUT_MS);
-  const res = await netFetch(url, {
-    method: 'POST',
-    body: new URLSearchParams({ data: query }),
-    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-  });
-  if (!res.ok) throw new Error(`${url}: status ${res.status}`);
-  const text = await res.text();
-  let json;
-  try { json = JSON.parse(text); } catch { throw new Error(`${url}: not JSON`); }
-  if (!Array.isArray(json.elements)) throw new Error(`${url}: no elements`);
-  if (json.remark && /error/i.test(json.remark) && json.elements.length === 0) throw new Error(`${url}: ${json.remark}`);
-  return json.elements;
-}
+// Water points near the trail; tries each Overpass server in turn until one answers
+export const fetchWaterPoints = (points, signal, urls) => askOverpass(waterPointsQuery(points), parseWaterPoints, 'Water points', signal, urls);
 
-// Water points in a box; tries each Overpass server in turn until one answers
-export async function fetchWaterPoints(bounds, signal, urls = OVERPASS_URLS) {
-  const query = waterPointsQuery(bounds);
-  const errors = [];
-  for (const url of urls) {
-    if (signal?.aborted) break;
-    try {
-      return parseWaterPoints(await queryOverpass(url, query, signal));
-    } catch (e) {
-      if (signal?.aborted) throw e;
-      errors.push(e.message);
-    }
-  }
-  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-  throw new Error(`Water points service error: ${errors.join('; ')}`);
+// The line a water search follows, kept to tell what it covers
+export const waterLine = (points) => samplePoints(points, LINE_M);
+// Whether water points loaded along one such line hold for another trail: no part of it is more than 1 km away
+export function waterCovers(line, points) {
+  if (!line?.length) return false;
+  return samplePoints(points).every((p) => line.some((q) => metresApart(p, q) <= WATER_SEARCH_M - 2000));
 }

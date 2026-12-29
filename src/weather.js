@@ -205,6 +205,18 @@ export function wholeDayKeys(first, last) {
   return keys;
 }
 
+const HOUR_MS = 3600000;
+const FORECAST_AGE_MS = 3 * HOUR_MS; // the weather models are worked out anew a few times a day
+const TYPICAL_AGE_MS = 30 * 24 * HOUR_MS;
+// Whether saved weather of a hiking day is worth loading again. w: { source, at (when it was loaded, ms) }
+export function weatherIsOld(w, start, hours, now = Date.now()) {
+  if (w.source === 'archive') return false; // measured
+  if (!w.at) return true;
+  if (w.at > start.getTime() + (hours + 24) * HOUR_MS) return false; // loaded after the day, so it will not change
+  if (weatherSource(start, new Date(now)) !== w.source) return true; // such as a forecast where there was none yet
+  return now - w.at > (w.source === 'forecast' ? FORECAST_AGE_MS : TYPICAL_AGE_MS);
+}
+
 // Hourly weather for one hiking day. Returns { source, years?, gridElevation, hours, allHours }:
 // hours = the hiking hours (used for the summary), allHours = the whole calendar day(s), so the
 // weather before the start and after the finish can be shown too (#31).

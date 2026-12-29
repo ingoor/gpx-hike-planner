@@ -1,5 +1,6 @@
 // "Make available offline" for one plan, with its progress and outcome. offline: from useOfflinePlans; onUpdate: the
-// open plan has to load its own online data again too, or it would be saved over the new data
+// open plan has to load its own online data again too, or it would be saved over the new data. menuRow: the look of a line
+// in a menu, with an icon, instead of a button
 import React, { useState } from 'react';
 import { AREA_KM } from './offlineArea.js';
 
@@ -8,7 +9,7 @@ const PILL = 'px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-sm fo
 const size = (bytes) => (bytes < 1e6 ? 'under 1 MB' : `${Math.round(bytes / 1e6)} MB`);
 const day = (at) => new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 
-export default function OfflineButton({ plan, offline, online, onDrop, onUpdate, className = '' }) {
+export default function OfflineButton({ plan, offline, online, onDrop, onUpdate, menuRow, icon, className = '' }) {
   const [asking, setAsking] = useState(false);
   const { areas, job, start, stop } = offline;
   const area = areas[plan.id];
@@ -30,6 +31,17 @@ export default function OfflineButton({ plan, offline, online, onDrop, onUpdate,
         <button type="button" className={LINK} onClick={() => { setAsking(false); onDrop(plan); }}>Remove</button>{' · '}
         <button type="button" className={LINK} onClick={() => setAsking(false)}>Cancel</button>
       </p>
+    );
+  }
+  if (menuRow && !area?.done) {
+    return (
+      <>
+        <button type="button" role="menuitem" className={menuRow} disabled={!online || busy} onClick={() => start(plan)}
+          title={`Saves paths and heights up to ${AREA_KM} km from the trail, water points, weather and the map, so the route can be changed without a connection`}>
+          {icon}<span className="flex-1">{area ? 'Go on making it available offline' : 'Make available offline'}{!online && ' (needs internet)'}</span>
+        </button>
+        {job?.id === plan.id && job.error && <p className="px-3 pb-2 text-xs text-red-600" role="status">{job.error}</p>}
+      </>
     );
   }
   return (

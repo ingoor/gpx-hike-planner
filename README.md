@@ -21,6 +21,10 @@ If you are developing a production application, we recommend using TypeScript wi
 
 ## Data
 
-`src/israelWaterData.json`: places with water in Israel, derived from OpenStreetMap on 17 December 2026. © OpenStreetMap contributors, available under the [Open Database License](https://opendatacommons.org/licenses/odbl/). Used when the online water search fails.
+Water and resupply points, paths and place names come from OpenStreetMap, asked for along each route. © OpenStreetMap contributors, available under the [Open Database License](https://opendatacommons.org/licenses/odbl/).
 
-`src/israelResupplyData.json`: shops and fuel stations in Israel, derived from OpenStreetMap on 21 December 2026. © OpenStreetMap contributors, available under the [Open Database License](https://opendatacommons.org/licenses/odbl/). Used when the online resupply search fails.
+## The earlier app with four steps
+
+Until 29 December 2026 the app had four steps (Start, Route, Details, Results). The branch [`backup/live-app-2026-12-29`](https://github.com/ingoor/hike-planner/tree/backup/live-app-2026-12-29) is that version, complete: the app, the online storage for the sync, the tests and the publishing workflow. To bring it back, revert the merge of pull request #130 and merge the revert; the site is then rebuilt by itself. Both versions read the same plans in the browser.
+
+The plans themselves are not in this repository. They are in the browsers of the devices: Menu → Your data → Download backup.

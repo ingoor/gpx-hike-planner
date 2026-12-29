@@ -1,17 +1,18 @@
 // Resupply points along the trail (#57): shops, cafés and restaurants, fuel stations (they usually sell
 // food and drinks) and villages, from OpenStreetMap through Overpass.
-import { OVERPASS_URLS, queryOverpass } from './water.js';
+import { inIsrael } from './israel.js';
+import { askOverpass } from './overpass.js';
+import { aroundTrail, isPrivate, nameIn, placeOf, saturdayOf, withoutDoubles } from './places.js';
 
 export const RESUPPLY_MAX_M = 1000; // shops, cafés and fuel stations at most this far from the trail
 export const PLACE_MAX_M = 1500; // villages and towns at most this far (their centre point)
-const SAMPLE_M = 250; // the trail is sampled about this often for the query
-const MAX_SAMPLES = 400;
 
 // [group, colour, [[key, value, kind label], ...]]
 export const RESUPPLY_GROUPS = [
   ['Shop', '#ea580c', [
     ['shop', 'supermarket', 'Supermarket'], ['shop', 'convenience', 'Convenience store'], ['shop', 'general', 'General store'],
     ['shop', 'greengrocer', 'Greengrocer'], ['shop', 'bakery', 'Bakery'], ['shop', 'deli', 'Deli'], ['shop', 'kiosk', 'Kiosk'],
+    ['shop', 'grocery', 'Village grocery'], ['shop', 'farm', 'Farm shop'],
   ]],
   ['Café / restaurant', '#db2777', [
     ['amenity', 'cafe', 'Café'], ['amenity', 'restaurant', 'Restaurant'], ['amenity', 'fast_food', 'Fast food'],
@@ -21,22 +22,11 @@ export const RESUPPLY_GROUPS = [
 ];
 export const RESUPPLY_COLOR = Object.fromEntries(RESUPPLY_GROUPS.map(([g, c]) => [g, c]));
 
-// Trail points about every SAMPLE_M metres (at most MAX_SAMPLES), for the "around" filter
-export function samplePoints(points) {
-  if (points.length === 0) return [];
-  const total = points[points.length - 1].distance * 1000;
-  const step = Math.max(SAMPLE_M, total / MAX_SAMPLES);
-  const out = [points[0]];
-  let next = step;
-  points.forEach((p) => {
-    if (p.distance * 1000 >= next) { out.push(p); next += step; }
-  });
-  if (out[out.length - 1] !== points[points.length - 1]) out.push(points[points.length - 1]);
-  return out;
-}
+const LINE_M = 500; // how roughly the search follows the trail
+const MARGIN_M = 1000; // searched this much further than shown, so a small change of the route needs no new search
+export const RESUPPLY_LIST_VERSION = 3; // older lists saved with a plan have no confidence or cover less around the trail
 
 export function resupplyQuery(points) {
-  const line = samplePoints(points).map((p) => `${p.lat.toFixed(5)},${p.lon.toFixed(5)}`).join(',');
   // One filter per OSM key (the trail line is long, so it is repeated as few times as possible)
   const byKey = new Map();
   RESUPPLY_GROUPS.forEach(([group, , kinds]) => kinds.forEach(([k, v]) => {
@@ -44,40 +34,55 @@ export function resupplyQuery(points) {
     if (!byKey.has(key)) byKey.set(key, { k, values: [], place: group === 'Village / town' });
     byKey.get(key).values.push(v);
   }));
-  const parts = [...byKey.values()].map(({ k, values, place }) => (place
-    ? `node["${k}"~"^(${values.join('|')})$"](around:${PLACE_MAX_M},${line});`
-    : `nwr["${k}"~"^(${values.join('|')})$"](around:${RESUPPLY_MAX_M},${line});`)).join('');
+  const parts = [...byKey.values()].map(({ k, values, place }) => `${place ? 'node' : 'nwr'}["${k}"~"^(${values.join('|')})$"]${aroundTrail(points, (place ? PLACE_MAX_M : RESUPPLY_MAX_M) + MARGIN_M, LINE_M)};`).join('');
   return `[out:json][timeout:25];(${parts});out center tags;`;
 }
 
-// Overpass elements -> [{ id, lat, lon, group, kind, name, hours }]
+// Kind -> [confidence, note]. In Israel some notes say more (Saturday, chains)
+const SURE = {
+  Supermarket: ['confirmed', 'Full food resupply'], 'Convenience store': ['confirmed', 'Basic food and drinks'], 'General store': ['confirmed', 'Some food and drinks'],
+  Greengrocer: ['confirmed', 'Fruit and vegetables'], Deli: ['confirmed', 'Ready food'], 'Village grocery': ['confirmed', 'Small village store; limited range'],
+  Bakery: ['likely', 'Bread and pastries; often closed in the afternoon'], Kiosk: ['likely', 'Drinks and snacks only; not a full resupply'], 'Farm shop': ['possible', 'Seasonal produce; hours irregular'],
+  Café: ['likely', 'Drinks and small meals; no full resupply'], Restaurant: ['likely', 'Meals; no full resupply'], 'Fast food': ['likely', 'Meals; no full resupply'],
+  'Fuel station': ['likely', 'Most stations have a shop'], 'Fuel station, no shop': ['possible', 'Mapped as having no shop: fuel only'],
+  Village: ['possible', 'The middle of the village; a shop is not certain'], Town: ['likely', 'The middle of the town; shops nearby'], City: ['likely', 'The middle of the city; shops nearby'],
+};
+const IN_ISRAEL = {
+  Supermarket: 'Full food resupply; most close Friday afternoon to Saturday night',
+  'Convenience store': 'Basic food and drinks; some open late or 24/7',
+  'Village grocery': 'Small village store; limited range, daytime hours',
+  Bakery: 'Bread and pastries; early morning opening, closed Saturday',
+  'Fuel station': 'Most Israeli stations have a shop (Yellow, Alonit, Menta); highway ones often 24/7',
+};
+function sureness(kind, tags, israel) {
+  const [confidence, note] = SURE[kind];
+  if (!israel) return [confidence, note];
+  const always = /^(Supermarket|Convenience store)$/.test(kind) && /am\s*[:.]?\s*pm/i.test(`${tags.brand ?? ''} ${tags['name:en'] ?? ''} ${tags.name ?? ''}`);
+  return [confidence, always ? 'AM:PM chain, usually 24/7 including Saturday' : IN_ISRAEL[kind] ?? note];
+}
+
+const RANK = { confirmed: 0, likely: 1, possible: 2 };
+// Overpass elements -> [{ id, lat, lon, group, kind, name, hours, confidence, note, saturday (only in Israel) }]
 export function parseResupply(elements) {
-  return (elements || []).map((el) => {
-    const tags = el.tags || {};
-    const lat = el.lat ?? el.center?.lat;
-    const lon = el.lon ?? el.center?.lon;
-    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  const list = (elements || []).map((el) => {
+    const place = placeOf(el);
+    if (!place || isPrivate(place.tags)) return null;
+    const { id, lat, lon, tags } = place;
     for (const [group, , kinds] of RESUPPLY_GROUPS) {
       const hit = kinds.find(([k, v]) => tags[k] === v);
-      if (hit) return { id: `${el.type}/${el.id}`, lat, lon, group, kind: hit[2], name: tags['name:en'] || tags.name || '', hours: tags.opening_hours || '' };
+      if (!hit) continue;
+      const kind = hit[2] === 'Fuel station' && tags.shop === 'no' ? 'Fuel station, no shop' : hit[2];
+      const israel = inIsrael(lat, lon);
+      const [confidence, note] = sureness(kind, tags, israel);
+      const hours = tags.opening_hours || '';
+      return { id, lat, lon, group, kind, name: nameIn(tags), hours, confidence, note, saturday: israel ? saturdayOf(hours) : '' };
     }
     return null;
   }).filter(Boolean);
+  // One shop is sometimes mapped twice, as a point and as a building. Neighbours with different names both stay
+  const best = (p) => RANK[p.confidence] + (p.name ? 0 : 0.5) + (p.id.startsWith('node') ? 0 : 0.2);
+  return withoutDoubles(list.sort((a, b) => best(a) - best(b)), (kept, p) => kept.group === p.group && (kept.name === p.name || (!p.name && kept.kind === p.kind)));
 }
 
 // Resupply points near the trail; tries each Overpass server in turn until one answers
-export async function fetchResupply(points, signal, urls = OVERPASS_URLS) {
-  const query = resupplyQuery(points);
-  const errors = [];
-  for (const url of urls) {
-    if (signal?.aborted) break;
-    try {
-      return parseResupply(await queryOverpass(url, query, signal));
-    } catch (e) {
-      if (signal?.aborted) throw e;
-      errors.push(e.message);
-    }
-  }
-  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-  throw new Error(`Resupply service error: ${errors.join('; ')}`);
-}
+export const fetchResupply = (points, signal, urls) => askOverpass(resupplyQuery(points), parseResupply, 'Resupply', signal, urls);

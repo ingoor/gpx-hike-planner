@@ -4,28 +4,23 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { reverseAnalysis, waterPointsAlongTrail } from './trail.js';
 import { loadPlanWeather, planRoute } from './routePlan.js';
 import { fetchWaterPoints } from './water.js';
-import { fetchResupply, PLACE_MAX_M, RESUPPLY_MAX_M } from './resupply.js';
-import { loadIsraelWater, trailInIsrael } from './israelWater.js';
-import { loadIsraelResupply, trailBounds } from './israelResupply.js';
+import { fetchResupply, PLACE_MAX_M } from './resupply.js';
 import { fetchCountries } from './countries.js';
 import { useRetryKey } from './useConnection.js';
 
 const IDLE = { status: 'idle', points: [] };
 const NO_WEATHER = { status: 'idle', days: [] };
 
-// Points near a trail: the offline Israel list when chosen, else the points saved with its plan, else the
-// online search; in Israel the offline list stands in when that fails. Same rules as for the open trail.
-async function loadPoints({ points, offline, saved, online, israel, limitMs, maxM, signal }) {
-  const inIsrael = trailInIsrael(points);
-  const fixed = async () => ({ status: 'ok', points: waterPointsAlongTrail((await israel()).points, points, maxM.israel), fixedDate: true });
-  if (offline && inIsrael) return fixed();
-  if (saved) return { status: 'ok', points: waterPointsAlongTrail(saved.points, points, maxM.online) };
+// Points near a trail: those saved with its plan, else from the online search. A list of an older kind (gen -1) is
+// used only when the search fails.
+async function loadPoints({ points, saved, online, maxM, signal }) {
+  const near = (list) => ({ status: 'ok', points: waterPointsAlongTrail(list, points, maxM) });
+  if (saved && !(saved.gen < 0)) return near(saved.points);
   try {
-    const found = await online(inIsrael ? AbortSignal.any([signal, AbortSignal.timeout(limitMs)]) : signal);
-    return { status: 'ok', points: waterPointsAlongTrail(found, points, maxM.online) };
+    return near(await online(signal));
   } catch (e) {
-    if (signal.aborted || !inIsrael) throw e;
-    return fixed();
+    if (signal.aborted || !saved) throw e;
+    return near(saved.points);
   }
 }
 
@@ -33,8 +28,8 @@ async function loadPoints({ points, offline, saved, online, israel, limitMs, max
 // A plan with its own settings (planItems.js) also has rules, used instead of those of the open trail, dayEnds (typed
 // day ends) and netRef (its saved weather).
 export function useSecondRoute(second, shared) {
-  const { refreshKey, limitMs } = shared;
-  const { pace, dayRules, waterOffline, resupplyOffline } = second?.rules ?? shared;
+  const { refreshKey, weatherSince } = shared;
+  const { pace, dayRules } = second?.rules ?? shared;
   const file = second?.analysis ?? null;
   const reversed = Boolean(second?.reversed);
   const analysis = useMemo(() => (file && reversed ? reverseAnalysis(file) : file), [file, reversed]);
@@ -51,18 +46,18 @@ export function useSecondRoute(second, shared) {
     const timer = setTimeout(() => {
       if (!dayPlan?.legs.length) { setDayWeather(NO_WEATHER); return; }
       setDayWeather((w) => ({ ...w, status: 'loading' }));
-      loadPlanWeather(dayPlan.legs, netRef, refreshKey, controller.signal)
+      loadPlanWeather(dayPlan.legs, netRef, weatherSince, controller.signal)
         .then((days) => setDayWeather({ status: 'ok', days }))
         .catch((e) => { if (e.name !== 'AbortError') setDayWeather({ status: 'error', days: [] }); });
     }, 800);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [dayPlan, refreshKey, netRef, weatherRetry]);
+  }, [dayPlan, weatherSince, netRef, weatherRetry]);
 
   const [waterPoints, setWaterPoints] = useState(IDLE);
   const [resupply, setResupply] = useState(IDLE);
   const [countries, setCountries] = useState({ status: 'idle', list: [] });
-  // Loaded again when the connection is back, if anything failed or came from the offline list without being chosen
-  const listsRetry = useRetryKey([waterPoints, resupply, countries].some((x) => x.status === 'error') || Boolean((waterPoints.fixedDate && !waterOffline) || (resupply.fixedDate && !resupplyOffline)));
+  // Loaded again when the connection is back or after a while, if anything failed
+  const listsRetry = useRetryKey([waterPoints, resupply, countries].some((x) => x.status === 'error'), file);
   const savedWater = second?.water ?? null;
   const savedResupply = second?.resupply ?? null;
   useEffect(() => {
@@ -71,28 +66,21 @@ export function useSecondRoute(second, shared) {
     const { signal } = controller;
     const load = (set, args) => {
       set({ for: file, status: 'loading', points: [] });
-      loadPoints({ points: file.points, limitMs, signal, ...args })
+      loadPoints({ points: file.points, signal, ...args })
         .then((r) => { if (!signal.aborted) set({ for: file, ...r }); })
         .catch(() => { if (!signal.aborted) set({ for: file, status: 'error', points: [] }); });
     };
     const timer = setTimeout(() => {
-      const bounds = trailBounds(file.points);
       const fresh = (saved) => (refreshKey === 0 ? saved : null);
-      load(setWaterPoints, {
-        offline: waterOffline, saved: fresh(savedWater), maxM: {},
-        online: (s) => fetchWaterPoints(bounds, s), israel: () => loadIsraelWater(bounds),
-      });
-      load(setResupply, {
-        offline: resupplyOffline, saved: fresh(savedResupply), maxM: { online: PLACE_MAX_M, israel: RESUPPLY_MAX_M },
-        online: (s) => fetchResupply(file.points, s), israel: () => loadIsraelResupply(file.points),
-      });
+      load(setWaterPoints, { saved: fresh(savedWater), online: (s) => fetchWaterPoints(file.points, s) });
+      load(setResupply, { saved: fresh(savedResupply), maxM: PLACE_MAX_M, online: (s) => fetchResupply(file.points, s) });
       setCountries({ for: file, status: 'loading', list: [] });
       fetchCountries(file.points, signal)
         .then((list) => { if (!signal.aborted) setCountries({ for: file, status: 'ok', list }); })
         .catch(() => { if (!signal.aborted) setCountries({ for: file, status: 'error', list: [] }); });
     }, 0);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [file, savedWater, savedResupply, refreshKey, waterOffline, resupplyOffline, limitMs, listsRetry]);
+  }, [file, savedWater, savedResupply, refreshKey, listsRetry]);
 
   if (!analysis) return null;
   // Points and countries are loaded along the file's own direction; a reversed trail reads them backwards
