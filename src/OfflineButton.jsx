@@ -50,7 +50,8 @@ export default function OfflineButton({ plan, offline, online, onDrop, onUpdate,
           {!online && <span className="text-slate-500"> (needs an internet connection)</span>}
         </p>
       )}
-      {area?.done && area.missing?.length > 0 && <p className="text-amber-700">Not saved: {area.missing.join(', ')}. Press Update to try again.</p>}
+      {area?.done && area.missing?.length > 0 && <p className="text-amber-700">Not saved: {area.missing.join(', ')}.{' '}
+          <button type="button" className={LINK} disabled={!online || busy} onClick={() => { onUpdate?.(); start(plan); }}>Load only what is missing</button></p>}
       {job?.id === plan.id && job.error && <p className="text-red-600" role="status">{job.error}</p>}
     </div>
   );

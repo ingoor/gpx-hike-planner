@@ -121,14 +121,48 @@ export function splitDays(points, totalHours, days, start, timeAt, endsKm = []) 
 const HOURLY = ['temperature_2m', 'precipitation', 'precipitation_probability', 'wind_speed_10m', 'wind_gusts_10m', 'weather_code',
   'apparent_temperature', 'shortwave_radiation'];
 
+// The free service refuses many requests at once, and a hike of 5 days beyond the forecast takes 25: a few at a time,
+// and a refused one is asked again after a moment
+const AT_ONCE = 4;
+const WAITS_MS = [2000, 6000];
+let open = 0;
+const queue = [];
+const pause = (ms, signal) => new Promise((resolve, reject) => {
+  const stop = () => { clearTimeout(timer); reject(signal.reason); };
+  const timer = setTimeout(() => { signal?.removeEventListener('abort', stop); resolve(); }, ms);
+  signal?.addEventListener('abort', stop, { once: true });
+});
+async function askWeather(url, signal) {
+  if (open >= AT_ONCE) await new Promise((resolve) => { queue.push(resolve); }); // takes over the place of the one that ends
+  else open += 1;
+  try {
+    for (let tries = 0; ; tries++) {
+      signal?.throwIfAborted();
+      let problem;
+      try {
+        const res = await netFetch(url, { signal });
+        if (res.ok) return await res.json();
+        problem = new Error(`Weather service error ${res.status}`);
+        if (res.status !== 429 && res.status < 500) throw Object.assign(problem, { final: true });
+      } catch (e) {
+        if (signal?.aborted || e.final || e.name === 'OfflineError') throw e;
+        problem = e;
+      }
+      if (tries === WAITS_MS.length) throw problem;
+      await pause(WAITS_MS[tries], signal);
+    }
+  } finally {
+    const next = queue.shift();
+    if (next) next(); else open -= 1;
+  }
+}
+
 async function fetchHourlyVars(base, lat, lon, startDate, endDate, signal) {
   // The archive has no precipitation probability
   const vars = base === ARCHIVE_URL ? HOURLY.filter((v) => v !== 'precipitation_probability') : HOURLY;
   const url = `${base}?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&hourly=${vars.join(',')}`
     + `&wind_speed_unit=kmh&start_date=${startDate}&end_date=${endDate}&timezone=auto`;
-  const res = await netFetch(url, { signal });
-  if (!res.ok) throw new Error(`Weather service error ${res.status}`);
-  const json = await res.json();
+  const json = await askWeather(url, signal);
   const h = json.hourly ?? {};
   const map = new Map();
   h.time?.forEach((time, i) => {
