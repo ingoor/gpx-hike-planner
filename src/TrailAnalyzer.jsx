@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef, useEffectEvent } from 'react';
-import { fitMap } from './mapFit.js';
+import { fitMap, forgetFit, graphIsSet } from './mapFit.js';
 import { CONFIDENCE, CONFIDENCE_LABEL, ISRAEL_WATER_TYPES, loadIsraelWater, trailInIsrael } from './israelWater.js';
 import { MapContainer, TileLayer, LayersControl, LayerGroup, Polyline, ScaleControl, CircleMarker, Circle, Marker, Pane, Tooltip as MapTooltip, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
@@ -65,14 +65,16 @@ import { findKeySections } from './climbs.js';
 import { describeCode, trailProfile } from './weather.js';
 import { loadDark, applyDark, enterLandscape, leaveLandscape } from './theme.js';
 import { PROFILE_TOUCH, oneFinger, useProfileRelease } from './profileTouch.js';
-import { clampRange, zoomAround, panRange, elevationDomain, zoomTicks } from './profileZoom.js';
+import { clampRange, zoomAround, panRange, elevationDomain, rangeInBox, zoomTicks } from './profileZoom.js';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceDot, ReferenceArea, ComposedChart, Bar, BarChart, Cell, Legend } from 'recharts';
 
 // Pans the map to a picked water point (#46)
 function PanTo({ point }) {
   const map = useMap();
   useEffect(() => {
-    if (point) map.setView([point.lat, point.lon], Math.max(map.getZoom(), 14), { animate: true });
+    if (!point) return;
+    forgetFit(map);
+    map.setView([point.lat, point.lon], Math.max(map.getZoom(), 14), { animate: true });
   }, [map, point]);
   return null;
 }
@@ -81,7 +83,9 @@ function PanTo({ point }) {
 function PanToPosition({ pos, tick }) {
   const map = useMap();
   useEffect(() => {
-    if (pos && tick) map.setView([pos.lat, pos.lon], Math.max(map.getZoom(), 15), { animate: true });
+    if (!pos || !tick) return;
+    forgetFit(map);
+    map.setView([pos.lat, pos.lon], Math.max(map.getZoom(), 15), { animate: true });
   }, [map, tick]); // eslint-disable-line react-hooks/exhaustive-deps
   return null;
 }
@@ -150,6 +154,7 @@ const FADED = 0.3; // opacity on the map of what lies outside the chosen day
 const CHOSEN_DAY = '#4338ca';
 const DAY_COLORS = ['#6366f1', '#64748b'];
 const dayColor = (day) => DAY_COLORS[(day - 1) % DAY_COLORS.length];
+const OVERLAY_OF = { water: 'Water pts', resupply: 'Resupply pts' }; // names in the map's layer menu
 const SECTION_COLOR = { climb: '#dc2626', descent: '#2563eb' };
 
 // Small round map label (day number, climb id) as a Leaflet div icon
@@ -192,9 +197,21 @@ function diamondIcon(color) {
   return diamondIcons.get(color);
 }
 
-// Zooms the map to what is selected on Elevation & Map (#51): a key climb or descent, else a hiking day.
-// Clearing the selection zooms back out to the whole trail. focus: { key, fromIndex, toIndex } | null
-function FitFocus({ focus, points, bounds }) {
+// The km shown on the profile for what is selected: a day as it is, a climb or descent with some trail around it
+const focusRange = (focus, points) => {
+  const a = points[focus.fromIndex]?.distance;
+  const b = points[focus.toIndex]?.distance;
+  if (a === undefined || b === undefined) return null;
+  const around = focus.around * (b - a);
+  return clampRange(a - around, b + around, points[points.length - 1].distance);
+};
+
+// Map and elevation profile always show the same part of the trail:
+// - a chosen day, climb or descent (focus) zooms both, letting go of it shows the whole trail on both
+// - the map follows the profile when that is zoomed (zoom.by 'graph'), after a short pause
+// - the profile follows the map when the person moves or zooms that
+// focus: { key, fromIndex, toIndex, around } | null; zoom: { range, by } | null; onRange(range, by) sets it
+function KeepTogether({ focus, zoom, points, bounds, onRange }) {
   const map = useMap();
   const lastKey = useRef(null);
   const key = focus?.key ?? null;
@@ -204,36 +221,41 @@ function FitFocus({ focus, points, bounds }) {
     lastKey.current = key;
     if (focus) {
       const pts = points.slice(focus.fromIndex, focus.toIndex + 1).map((p) => [p.lat, p.lon]);
-      if (pts.length > 1) fitMap(map, pts, { padding: [40, 40], maxZoom: 16, animate: false });
+      if (pts.length < 2) return;
+      fitMap(map, pts, { padding: [40, 40], maxZoom: 16, animate: false }, true);
+      onRange(focusRange(focus, points), 'focus');
     } else if (hadFocus) {
-      fitMap(map, bounds, { padding: [20, 20], animate: false });
+      fitMap(map, bounds, { padding: [20, 20], animate: false }, true);
+      onRange(null, 'focus');
     }
-  }, [map, key, focus, points, bounds]);
-  return null;
-}
+  }, [map, key, focus, points, bounds, onRange]);
 
-// Zooms the map to the section shown on a zoomed elevation profile (#103). Zooming the profile back out
-// returns the map to the selected day or climb, else the whole trail. The map never zooms the profile.
-function FitRange({ range, points, bounds, focus }) {
-  const map = useMap();
-  const shown = useRef(null);
-  const key = range ? `${range[0]}-${range[1]}` : null;
   useEffect(() => {
-    if (key === shown.current) return undefined;
+    if (zoom?.by !== 'graph') return undefined;
+    const { range } = zoom;
     const timer = setTimeout(() => {
-      const had = shown.current !== null;
-      shown.current = key;
-      if (range) {
-        const pts = points.filter((p) => p.distance >= range[0] && p.distance <= range[1]).map((p) => [p.lat, p.lon]);
-        if (pts.length > 1) fitMap(map, pts, { padding: [30, 30], maxZoom: 16 });
-      } else if (had) {
-        const pts = focus ? points.slice(focus.fromIndex, focus.toIndex + 1).map((p) => [p.lat, p.lon]) : [];
-        if (pts.length > 1) fitMap(map, pts, { padding: [40, 40], maxZoom: 16 });
-        else fitMap(map, bounds, { padding: [20, 20] });
-      }
+      const pts = range ? points.filter((p) => p.distance >= range[0] && p.distance <= range[1]).map((p) => [p.lat, p.lon]) : bounds;
+      if (pts.length > 1) fitMap(map, pts, range ? { padding: [30, 30], maxZoom: 16 } : { padding: [20, 20] }, true);
     }, 200);
     return () => clearTimeout(timer);
-  }, [map, key, range, points, bounds, focus]);
+  }, [map, zoom, points, bounds]);
+
+  const range = zoom?.range ?? null;
+  const follow = useEffectEvent(() => {
+    const b = map.getBounds();
+    const day = focus ? [points[focus.fromIndex]?.distance ?? 0, points[focus.toIndex]?.distance ?? 0] : null;
+    const next = rangeInBox(points, { south: b.getSouth(), west: b.getWest(), north: b.getNorth(), east: b.getEast() }, points[points.length - 1].distance, { day, range });
+    if (next === undefined || (next === null ? range === null : range && Math.abs(next[0] - range[0]) < 1e-3 && Math.abs(next[1] - range[1]) < 1e-3)) return;
+    onRange(next, 'map');
+  });
+  useEffect(() => {
+    const moved = () => { if (!graphIsSet(map)) follow(); };
+    map.on('moveend', moved);
+    return () => { map.off('moveend', moved); };
+  }, [map]);
+  // Another route, or the same with changes: the profile starts anew, the map may still show a part
+  const again = useEffectEvent(() => { if (focus && graphIsSet(map)) onRange(focusRange(focus, points), 'focus'); else follow(); });
+  useEffect(() => { again(); }, [points]);
   return null;
 }
 
@@ -1610,12 +1632,14 @@ export default function TrailAnalyzer() {
 
   // Zoom of the elevation profile (#103): [fromKm, toKm], or null for the whole trail; reset by a new trail.
   // Mouse: drag across the graph to zoom to that part, Ctrl + scroll (or a touchpad pinch) zooms, Shift + scroll
-  // moves along. Phone: pinch with two fingers, and move them to go along. The map follows the profile.
+  // moves along. Phone: pinch with two fingers, and move them to go along.
+  // The map and the profile show the same part, see KeepTogether. by: 'graph', 'map' or 'focus', what asked for it.
   const [profZoomState, setProfZoomState] = useState({ for: null, range: null });
-  const profZoom = profZoomState.for === analysis ? profZoomState.range : null;
+  const zoomNow = profZoomState.for === analysis ? profZoomState : null;
+  const profZoom = zoomNow?.range ?? null;
   const zoomRef = useRef(null);
   useEffect(() => { zoomRef.current = { range: profZoom, total: s?.totalDistance ?? 0, analysis }; });
-  const setProfZoom = useCallback((range) => setProfZoomState({ for: zoomRef.current.analysis, range }), []);
+  const setProfZoom = useCallback((range, by = 'graph') => setProfZoomState({ for: zoomRef.current.analysis, range, by }), []);
   const [profileEl, setProfileEl] = useState(null);
   useProfileRelease(profileEl, analysis);
   const [dragSel, setDragSel] = useState(null);
@@ -1803,8 +1827,8 @@ export default function TrailAnalyzer() {
   const isLoop = isLoopTrail(data);
   // A click on the elevation profile (#51): a water point within 250 m of it, else the key climb or
   // descent under it, else the hiking day under it. Selected everywhere on the screen.
-  // What the elevation profile shows (#70): climbs, descents, water and resupply points can be hidden from the
-  // legend below it; remembered on this device
+  // What the elevation profile and the map show (#70): climbs, descents, water and resupply points can be hidden
+  // in the map's legend; remembered on this device. The two kinds of points are also layers in the map's layer menu.
   const [profileHidden, setProfileHidden] = useState(() => {
     try { return JSON.parse(localStorage.getItem('profileHidden') || '[]'); } catch { return []; }
   });
@@ -1813,12 +1837,20 @@ export default function TrailAnalyzer() {
     try { localStorage.setItem('profileHidden', JSON.stringify(next)); } catch { /* no storage */ }
     return next;
   });
-  // Hiding climbs or descents also lets go of a selected one, so its highlight goes too (#83)
+  const isHidden = (key) => (OVERLAY_OF[key] ? hiddenOverlays.includes(OVERLAY_OF[key]) : profileHidden.includes(key));
+  const showOverlay = (name, show) => changeFilter('hiddenOverlays', show ? hiddenOverlays.filter((x) => x !== name) : [...new Set([...hiddenOverlays, name])]);
+  // Hiding also lets go of a selected climb, descent or point, so its highlight goes too (#83)
   const showOnProfile = (key, show) => {
+    if (OVERLAY_OF[key]) {
+      showOverlay(OVERLAY_OF[key], show);
+      if (!show) setSelectedWaterState({ for: analysis, id: null });
+      return;
+    }
     toggleProfile(key, show);
     if (!show && selectedSection?.kind === key) setSelectedSectionState({ for: analysis, id: null });
   };
-  const handleChartClick = (state) => {
+  const handleChartClick = (state, event) => {
+    if (event?.detail > 1) return; // the second click of a double-click, which shows the whole trail
     if (suppressClickRef.current) { suppressClickRef.current = false; return; }
     const index = Number(state?.activeTooltipIndex);
     const km = Number.isInteger(index) && data[index] ? data[index].distance : null;
@@ -1833,18 +1865,23 @@ export default function TrailAnalyzer() {
     const day = weatherDays.length > 1 ? weatherDays.find((d) => km >= d.fromKm && km <= d.toKm) : null;
     if (day) pickDay(day.day);
   };
-  // Picking a day selects it on the profile, the map and the day chips, and zooms the map to it (#51)
-  // The day chips toggle; clicking a day on the profile or the map only selects it. The screen stays where it is (#89)
-  const pickDay = (day, toggle = true) => {
-    const next = toggle && selectedDay === day ? null : day;
-    setSelectedDay(next);
+  // Picking a day selects it on the profile, the map and the day chips, and zooms the map and the profile to it (#51).
+  // Picking it again, anywhere, shows the whole trail. The screen stays where it is (#89)
+  const pickDay = (day) => {
+    setSelectedDay(selectedDay === day && !selectedSection ? null : day); // from a climb, first its whole day
     setSelectedSectionState({ for: analysis, id: null });
     setSelectedWaterState({ for: analysis, id: null });
   };
+  const showWhole = () => {
+    setSelectedDay(null);
+    setSelectedSectionState({ for: analysis, id: null });
+    setSelectedWaterState({ for: analysis, id: null });
+    setProfZoom(null);
+  };
   // What the map zooms to: the selected climb or descent, else the selected day (#51)
   const mapFocus = selectedSection
-    ? { key: `s-${selectedSection.id}`, fromIndex: selectedSection.fromIndex, toIndex: selectedSection.toIndex }
-    : selectedLeg ? { key: `d-${selectedLeg.day}-${selectedLeg.fromIndex}-${selectedLeg.toIndex}`, fromIndex: selectedLeg.fromIndex, toIndex: selectedLeg.toIndex } : null;
+    ? { key: `s-${selectedSection.id}`, fromIndex: selectedSection.fromIndex, toIndex: selectedSection.toIndex, around: 0.3 }
+    : selectedLeg ? { key: `d-${selectedLeg.day}-${selectedLeg.fromIndex}-${selectedLeg.toIndex}`, fromIndex: selectedLeg.fromIndex, toIndex: selectedLeg.toIndex, around: 0 } : null;
   const daylight = useMemo(() => planDaylight(weatherDays, stopBeforeSunset), [weatherDays, stopBeforeSunset]);
   const finishAt = planFinish(daylight, timing);
   const [dayWeather, setDayWeather] = useState({ status: 'idle', days: [] });
@@ -1900,9 +1937,9 @@ export default function TrailAnalyzer() {
   const countOfKind = (label) => resupply.points.filter((r) => r.kind === label).length;
   // Only the types of the fixed dataset found near this trail are listed
   const resupplyTypeLabels = ISRAEL_RESUPPLY_TYPES.filter((t) => countOfKind(t) > 0);
-  const profWater = profileHidden.includes('water') ? [] : shownWaterPoints;
-  const profResupply = profileHidden.includes('resupply') ? [] : shownResupply;
-  const profSections = [...keySections.climbs, ...keySections.descents].filter((x) => !profileHidden.includes(x.kind));
+  const profWater = isHidden('water') ? [] : shownWaterPoints;
+  const profResupply = isHidden('resupply') ? [] : shownResupply;
+  const profSections = [...keySections.climbs, ...keySections.descents].filter((x) => !isHidden(x.kind));
   // The point picked in a table, on the map or the graph: a water point or a resupply point
   const selectedWater = selectedWaterState.for === analysis
     ? [...shownWaterPoints, ...shownResupply].find((wp) => wp.id === selectedWaterState.id) ?? null : null;
@@ -2662,7 +2699,7 @@ export default function TrailAnalyzer() {
       groupSize={groupSize}
       totalKm={s.totalDistance}
       selected={selectedDay}
-      onSelect={(d) => setSelectedDay(selectedDay === d ? null : d)}
+      onSelect={pickDay}
       onEndKm={readOnly ? null : (i, km) => {
         const next = Array.from({ length: Math.max(dayEnds.length, i + 1) }, (_, k) => dayEnds[k] ?? null);
         next[i] = km;
@@ -3141,7 +3178,7 @@ export default function TrailAnalyzer() {
   const follow = (id) => { if (tile && tile !== 'route') openTile(id); };
   const mapOverlays = (
     <>
-<LayersControl.Overlay checked={!hiddenOverlays.includes('Water pts')} name="Water pts">
+<LayersControl.Overlay checked={!isHidden('water')} name="Water pts">
                       <LayerGroup>
                         {has && shownWaterPoints.map((wp) => (
                           <CircleMarker
@@ -3164,7 +3201,7 @@ export default function TrailAnalyzer() {
                         ))}
                       </LayerGroup>
                     </LayersControl.Overlay>
-                    <LayersControl.Overlay checked={!hiddenOverlays.includes('Resupply pts')} name="Resupply pts">
+                    <LayersControl.Overlay checked={!isHidden('resupply')} name="Resupply pts">
                       <LayerGroup>
                         {has && shownResupply.map((r) => (
                           <Marker key={`${r.id}${tapThrough}`} interactive={!editRoute} position={[r.lat, r.lon]} icon={diamondIcon(r.color)} opacity={faded(r.atKm)} eventHandlers={{ click: () => { pickWater(r.id); follow('water'); } }}>
@@ -3184,7 +3221,7 @@ export default function TrailAnalyzer() {
     <>
       <LayerWatch
                     onBase={() => {}}
-                    onOverlay={(name, show) => changeFilter('hiddenOverlays', show ? hiddenOverlays.filter((x) => x !== name) : [...new Set([...hiddenOverlays, name])])}
+                    onOverlay={showOverlay}
                   />
       {ready && map && (
         <>
@@ -3197,7 +3234,7 @@ export default function TrailAnalyzer() {
                       bubblingMouseEvents={false}
                       positions={data.slice(d.fromIndex, d.toIndex + 1).map((p) => [p.lat, p.lon])}
                       pathOptions={{ color: dayColor(d.day), weight: 17, opacity: legLine ? 0.12 : 0.4 }}
-                      eventHandlers={{ click: () => { pickDay(d.day, false); follow('days'); } }}
+                      eventHandlers={{ click: () => { pickDay(d.day); follow('days'); } }}
                     />
                   ))}
                   {/* Its own pane, over the faded rest of the route: also right where a trail goes there and back */}
@@ -3230,7 +3267,7 @@ export default function TrailAnalyzer() {
                       icon={legLine && shownLeg.day === d.day ? badgeIcon(d.day, CHOSEN_DAY, 30) : badgeIcon(d.day, dayColor(d.day))}
                       zIndexOffset={legLine && shownLeg.day === d.day ? 1000 : 0}
                       opacity={legLine && d.day !== shownLeg.day && d.day !== shownLeg.day + 1 ? FADED : 1}
-                      eventHandlers={{ click: () => { pickDay(d.day, false); follow('days'); } }}
+                      eventHandlers={{ click: () => { pickDay(d.day); follow('days'); } }}
                     >
                       <MapTooltip direction="top" offset={[0, -10]}>
                         Day {d.day} starts at km {d.fromKm.toFixed(1)}, {d.distance.toFixed(1)} km that day{d.day === 1 && isLoop && ' (also the finish)'}
@@ -3245,7 +3282,7 @@ export default function TrailAnalyzer() {
                   )}
                   {/* Key climbs and descents, labelled where they start (#30). The legend's checkboxes hide them (#83),
                       except one opened from the Key Climbs and Descents list */}
-                  {[...keySections.climbs, ...keySections.descents].filter((x) => !profileHidden.includes(x.kind) || x.id === selectedSectionId).map((x) => data[x.fromIndex] && (
+                  {[...keySections.climbs, ...keySections.descents].filter((x) => !isHidden(x.kind) || x.id === selectedSectionId).map((x) => data[x.fromIndex] && (
                     <Marker
                       key={`section-${x.id}${tapThrough}`}
                       interactive={!editRoute}
@@ -3298,14 +3335,20 @@ export default function TrailAnalyzer() {
                   )}
                   <PanToPosition pos={gps?.status === 'ok' ? gps : null} tick={followTick} />
                   <MapHover points={data} onHover={handleMapHover} />
-<FitFocus focus={mapFocus} points={data} bounds={map.bounds} />
-                  <FitRange range={profZoom} points={data} bounds={map.bounds} focus={mapFocus} />
+                  <KeepTogether focus={mapFocus} zoom={zoomNow} points={data} bounds={map.bounds} onRange={setProfZoom} />
                   {!editRoute && arrows.map((a, k) => (
                     <Marker key={`arrow-${k}`} position={[a.lat, a.lon]} icon={arrowIcon(a.angle)} opacity={faded(a.km)} interactive={false} keyboard={false} zIndexOffset={-500} />
                   ))}
         </>
       )}
     </>
+  );
+  // A line of the legend that switches something on or off, on the map and on the elevation profile
+  const legendSwitch = (key, label, swatch) => (
+    <label className="flex cursor-pointer select-none items-center gap-1.5 py-0.5 pointer-coarse:py-1" title="Show on the map and the elevation profile">
+      <input type="checkbox" className="h-3.5 w-3.5 accent-emerald-600 pointer-coarse:h-4.5 pointer-coarse:w-4.5" checked={!isHidden(key)} onChange={(e) => showOnProfile(key, e.target.checked)} />
+      {swatch}{label}
+    </label>
   );
   const mapLegend = !(full ? fullLegend : legendOpen) ? (
                   <button
@@ -3318,7 +3361,7 @@ export default function TrailAnalyzer() {
                     Legend <span aria-hidden="true">▴</span>
                   </button>
                 ) : (
-                <div className="absolute bottom-6 right-2 z-[1000] bg-white/90 rounded-md shadow px-3 py-2 text-xs">
+                <div className="absolute bottom-6 right-2 z-[1000] max-h-[calc(100%-2rem)] overflow-y-auto overscroll-contain bg-white/90 rounded-md shadow px-3 py-2 text-xs">
                   <button
                     type="button"
                     onClick={() => toggleLegend(false)}
@@ -3345,12 +3388,12 @@ export default function TrailAnalyzer() {
                       </div>
                     </>
                   )}
-                  <div className="flex items-center gap-2 mt-2">
-                    <span className="inline-block w-3 h-3 rounded-full" style={{ background: SECTION_COLOR.climb }} />C climb
-                    <span className="inline-block w-3 h-3 rounded-full" style={{ background: SECTION_COLOR.descent }} />D descent
+                  <div className="mt-2 flex items-center gap-3">
+                    {legendSwitch('climb', 'C climb', <span className="inline-block w-3 h-3 rounded-full" style={{ background: SECTION_COLOR.climb }} />)}
+                    {legendSwitch('descent', 'D descent', <span className="inline-block w-3 h-3 rounded-full" style={{ background: SECTION_COLOR.descent }} />)}
                   </div>
-                  <div className="font-bold mt-2 mb-1">Water pts</div>
-                  {(fixedWater
+                  <div className="mt-1 font-bold">{legendSwitch('water', 'Water pts')}</div>
+                  {!isHidden('water') && (fixedWater
                     ? [...CONFIDENCE.map(([c, label]) => [c, label, CONFIDENCE_COLOR[c]]), ['no', 'Not drinking water', WATER_POINT_COLOR.false]]
                     : [['true', 'Drinking water', WATER_POINT_COLOR.true], ['null', 'Drinkable: unknown', WATER_POINT_COLOR.null], ['false', 'Not drinking water', WATER_POINT_COLOR.false]]
                   ).map(([k, label, color]) => (
@@ -3359,8 +3402,8 @@ export default function TrailAnalyzer() {
                       {label}
                     </div>
                   ))}
-                  <div className="font-bold mt-2 mb-1">Resupply pts</div>
-                  {(fixedResupply ? CONFIDENCE.map(([k, label]) => [k, label, RESUPPLY_CONFIDENCE_COLOR[k]]) : RESUPPLY_GROUPS.map(([g, c]) => [g, g, c])).map(([k, label, c]) => (
+                  <div className="mt-1 font-bold">{legendSwitch('resupply', 'Resupply pts')}</div>
+                  {!isHidden('resupply') && (fixedResupply ? CONFIDENCE.map(([k, label]) => [k, label, RESUPPLY_CONFIDENCE_COLOR[k]]) : RESUPPLY_GROUPS.map(([g, c]) => [g, g, c])).map(([k, label, c]) => (
                     <div key={k} className="flex items-center gap-2">
                       <span className="inline-block w-2.5 h-2.5 ml-0.5 mr-0.5 rotate-45 border border-white" style={{ background: c }} />
                       {label}
@@ -3420,31 +3463,11 @@ export default function TrailAnalyzer() {
           )}
           {!multiDay && <span className="block truncate text-slate-600">↑ {Math.round(s.totalAscent)} m · ↓ {Math.round(s.totalDescent)} m · highest {Math.round(s.maxElevation)} m</span>}
         </div>
-        {profileOpen && <>
-              {mapFocus && (() => {
-                const a = data[mapFocus.fromIndex]?.distance;
-                const b = data[mapFocus.toIndex]?.distance;
-                if (a === undefined || b === undefined) return null;
-                const label = selectedSection ? selectedSection.id : `Day ${selectedLeg?.day}`;
-                return (
-                  <button type="button" onClick={() => setProfZoom(clampRange(a, b, s.totalDistance))}
-                    className="shrink-0 px-2 py-0.5 rounded-full border border-slate-300 hover:bg-slate-100">
-                    Zoom to {label}
-                  </button>
-                );
-              })()}
-              {profZoom && wide && <span className="shrink-0 text-slate-500">{profZoom[0].toFixed(1)} to {profZoom[1].toFixed(1)} of {s.totalDistance.toFixed(1)} km</span>}
-              {profZoom && (
-                <button type="button" onClick={() => setProfZoom(null)}
-                  className="shrink-0 px-2 py-0.5 rounded-full border border-emerald-600 text-emerald-700 font-medium hover:bg-emerald-50">
-                  ⤢ Whole trail
-                </button>
-              )}
-        </>}
+        {profileOpen && profZoom && wide && <span className="shrink-0 text-slate-500">{profZoom[0].toFixed(1)} to {profZoom[1].toFixed(1)} of {s.totalDistance.toFixed(1)} km</span>}
       </div>
       {!heightsKnown && <p className="pb-1.5 text-sm text-slate-600">No heights are known for this route.{!online && ' Looking them up needs the internet.'}</p>}
       {profileOpen && heightsKnown && (
-            <div ref={setProfileEl} style={{ touchAction: 'pan-y' }} onDoubleClick={() => profZoom && setProfZoom(null)}
+            <div ref={setProfileEl} style={{ touchAction: 'pan-y' }} onDoubleClick={showWhole}
               className={`select-none min-h-0 flex-1 ${PROFILE_TOUCH}`}>
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart
@@ -3773,37 +3796,6 @@ export default function TrailAnalyzer() {
       <Card title="Key Climbs and Descents">
         <KeySections sections={keySections} selected={selectedSectionId} onSelect={openSectionOnMap} />
       </Card>
-      <div className={`${box1} text-xs`}>
-        <p className="mb-2 text-sm font-semibold text-slate-900">Show on the profile and the map</p>
-        <div className="flex flex-wrap gap-x-4 gap-y-2">
-              {[
-                ['climb', 'C climbs', <span key="s" className="inline-block w-3 h-3 rounded" style={{ background: SECTION_COLOR.climb, opacity: 0.3 }} />],
-                ['descent', 'D descents', <span key="s" className="inline-block w-3 h-3 rounded" style={{ background: SECTION_COLOR.descent, opacity: 0.3 }} />],
-                ['water', 'Water pts', <span key="s" className="inline-block w-3 h-3 rounded-full" style={{ background: WATER_POINT_COLOR.true }} />],
-                ['resupply', 'Resupply pts', <span key="s" className="inline-block w-2.5 h-2.5 rotate-45" style={{ background: RESUPPLY_COLOR.Shop }} />],
-              ].map(([key, label, swatch]) => (
-                <label key={key} className="flex items-center gap-1 cursor-pointer select-none">
-                  <input type="checkbox" className="accent-emerald-600" checked={!profileHidden.includes(key)} onChange={(e) => showOnProfile(key, e.target.checked)} />
-                  {swatch}{label}
-                </label>
-              ))}
-        </div>
-        <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1">
-              {SLOPE_LEGEND.map(([color, label]) => (
-                <span key={color} className="flex items-center gap-1">
-                  <span className="inline-block w-6 h-1 rounded" style={{ background: color }} />
-                  {label}
-                </span>
-              ))}
-              {multiDay && (
-                <span className="flex items-center gap-1">
-                  {DAY_COLORS.map((c) => <span key={c} className="inline-block w-3 h-3" style={{ background: c, opacity: 0.35 }} />)}
-                  Hiking days
-                </span>
-              )}
-        </div>
-        <p className="mt-2 text-slate-500">{coarsePointer ? 'Pinch the profile with two fingers to zoom.' : 'Drag across the profile to zoom. Ctrl + scroll zooms, Shift + scroll moves. Double-click shows the whole trail.'} The map follows.</p>
-      </div>
       <Card title="Climb Data">
         <dl className="grid grid-cols-2 @2xl:grid-cols-4 gap-x-4 gap-y-3">
           <Stat label="Total descent" value={`${Math.round(s.totalDescent)} m`} />
@@ -4607,6 +4599,7 @@ export default function TrailAnalyzer() {
             ready={ready}
             full={full}
             onFull={setFull}
+            onWhole={has ? showWhole : null}
             offlineButton={ready && shownPlan && <OfflineButton plan={shownPlan} offline={offline} online={online} onDrop={dropOffline} onUpdate={refreshData} />}
             overlays={mapOverlays}
             layers={mapLayers}

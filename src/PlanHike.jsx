@@ -360,11 +360,13 @@ function MoveMap({ target }) {
       if (box.clientHeight > 60) fitAgain(map);
     });
     observer.observe(box);
-    map.on('dragstart', moved);
-    const events = ['wheel', 'dblclick', 'touchmove'];
-    events.forEach((x) => box.addEventListener(x, moved, { passive: true }));
-    box.addEventListener('click', zoomed);
-    return () => { observer.disconnect(); map.off('dragstart', moved); box.removeEventListener('click', zoomed); events.forEach((x) => box.removeEventListener(x, moved)); };
+    map.on('dragstart boxzoomstart', moved);
+    // Before the map itself acts on them
+    const events = ['wheel', 'dblclick', 'touchmove', 'keydown'];
+    const early = { passive: true, capture: true };
+    events.forEach((x) => box.addEventListener(x, moved, early));
+    box.addEventListener('click', zoomed, early);
+    return () => { observer.disconnect(); map.off('dragstart boxzoomstart', moved); box.removeEventListener('click', zoomed, early); events.forEach((x) => box.removeEventListener(x, moved, early)); };
   }, [map]);
   return null;
 }
@@ -527,7 +529,7 @@ function RouteDetails({ route }) {
 // editing: whether taps change the route; onEditing turns that on and off. overlays, layers, legend: what the results show on
 // the map. ready: the results are those of the chosen route. onOpen is called at once for every route shown, onRename for its name.
 // recorded: the loaded file is a recorded hike. heightsFound: its heights were looked up. note: shown on top (a shared, read-only plan)
-export default function PlanHike({ session, prepared, current, currentName, recorded, heightsFound, note, pace, startDateTime, onStartDateTime, stopBeforeSunset, times, baseLayer, onBaseLayer, online, onShown, onOpen, onSave, onCompare, onRename, slot, editing: editable, onEditing, overlays, layers, legend: resultsLegend, ready: live, full, onFull, offlineButton, ref }) {
+export default function PlanHike({ session, prepared, current, currentName, recorded, heightsFound, note, pace, startDateTime, onStartDateTime, stopBeforeSunset, times, baseLayer, onBaseLayer, online, onShown, onOpen, onSave, onCompare, onRename, slot, editing: editable, onEditing, overlays, layers, legend: resultsLegend, ready: live, full, onFull, onWhole, offlineButton, ref }) {
   const { loaded } = session;
   const [first] = useState(() => firstDraft(session));
   const [form, setForm] = useState(first.form);
@@ -1010,6 +1012,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
               <MapButton label={full ? 'Back to normal view (Esc)' : 'Maximise the map'} onClick={() => onFull(!full)}>
                 <path d={full ? 'M6 1v5H1M10 1v5h5M6 15v-5H1M10 15v-5h5' : 'M1 6V1h5M15 6V1h-5M1 10v5h5M15 10v5h-5'} />
               </MapButton>
+              {onWhole && <MapButton label="Show the whole route" onClick={onWhole}><path d="M3.6 12.4C8 12.4 4.5 7.6 8 7.6S11 3.6 12.4 3.6" /><circle cx="2.6" cy="12.6" r="1.1" fill="currentColor" stroke="none" /><circle cx="13.4" cy="3.4" r="1.1" fill="currentColor" stroke="none" /><path d="M1 5V1h4M15 11v4h-4" strokeWidth="1.6" /></MapButton>}
               {editable && <>
               <MapButton label="Undo" disabled={!past.length || Boolean(editing || progress)} onClick={undo}><path d="M5 2L2 5l3 3M2 5h7.5a4 4 0 0 1 0 8H6" /></MapButton>
               <MapButton label="Redo" disabled={!future.length || Boolean(editing || progress)} onClick={redo}><path d="M11 2l3 3-3 3M14 5H6.5a4 4 0 0 0 0 8H10" /></MapButton>
