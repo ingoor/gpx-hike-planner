@@ -188,14 +188,6 @@ export function analyzeFit(buffer) {
   return result;
 }
 
-// Groups of { lat, lon, elevation } in file order -> analysis. A gap between groups adds nothing.
-// Trail difficulty from the elevation range and total ascent (m); also used per hiking day (#49)
-export function difficultyRating(elevationRange, totalAscent) {
-  if (elevationRange > 500 || totalAscent > 800) return 'Hard - Significant elevation gain and challenging terrain';
-  if (elevationRange > 300 || totalAscent > 500) return 'Moderate - Notable elevation changes with some challenging sections';
-  return 'Easy to Moderate - Manageable elevation changes suitable for most hikers';
-}
-
 // The same trail walked the other way (#49): points in reverse order, segments too.
 // Time stamps are dropped, so a reversed recording is treated as a planned route.
 export function reverseAnalysis(analysis) {
@@ -262,6 +254,7 @@ export function directionArrows(points, count = 14) {
   return out;
 }
 
+// Groups of { lat, lon, elevation } in file order -> analysis. A gap between groups adds nothing.
 export function analyzePointGroups(inputGroups) {
   const groups = inputGroups.filter((g) => g.length > 0);
   if (groups.length === 0) return null;
@@ -308,14 +301,12 @@ export function analyzePointGroups(inputGroups) {
   const elevationRange = maxElevation - minElevation;
   const averageSlope = totalDistance > 0 ? ((totalAscent + totalDescent) / (totalDistance * 1000)) * 100 : 0;
 
-  const difficulty = difficultyRating(elevationRange, totalAscent);
-
   return {
     points,
     slopes,
     stats: {
       totalDistance, totalAscent, totalDescent, maxElevation, minElevation, elevationRange,
-      maxAscentSlope, maxDescentSlope, averageSlope, difficulty, recorded,
+      maxAscentSlope, maxDescentSlope, averageSlope, recorded,
       gradeSpeeds: recorded ? recordedSpeedByGrade(points, slopes, recorded.kinds) : null,
     },
   };

@@ -2,6 +2,7 @@
 // they share, and where a hiker is at any moment (ghost race). No React, so it can be tested on its own.
 import { clock24, computeFinish, formatDateTime, hm, roundUpHalf, waterL } from './trail.js';
 import { isLoopTrail } from './routePlan.js';
+import { levelRank, rateTrip } from './difficulty.js';
 import { HEAT_FROM_C, heatLevel } from './heat.js';
 import { MOVING } from './timing.js';
 
@@ -39,6 +40,7 @@ export function routeSummary(r) {
   const s = r.analysis.stats;
   const { legs } = r.dayPlan;
   const slope = slopeKm(r.analysis);
+  const rating = rateTrip(r.analysis, legs);
   // Only weather of the current plan: after a change the old answer is there until the new one is loaded
   const current = (d) => { const leg = legs[d.day - 1]; return leg && leg.start.getTime() === d.start.getTime() && leg.hours === d.hours && leg.lat === d.lat && leg.lon === d.lon; };
   const wx = r.dayWeather.status === 'ok' ? r.dayWeather.days.filter((d) => !d.error && current(d)) : [];
@@ -50,7 +52,7 @@ export function routeSummary(r) {
   const peak = wxOk ? maxOf(r.heat.map((h) => h.heat.peak)) : null;
   return {
     km: s.totalDistance, ascent: s.totalAscent, descent: s.totalDescent, maxElevation: s.maxElevation, minElevation: s.minElevation,
-    difficulty: s.difficulty.split(' - ')[0],
+    difficulty: rating.level, hardestEffort: rating.hardest.effort,
     slope, steepKm: slope[2] + slope[3], maxUp: s.maxAscentSlope, maxDown: s.maxDescentSlope,
     climb: r.keySections.climbs[0] ?? null, descentPart: r.keySections.descents[0] ?? null,
     loop: isLoopTrail(r.analysis.points),
@@ -135,7 +137,6 @@ export function cautions(s) {
 // ---------- Side by side ----------
 const to1 = (v) => Math.round(v * 10) / 10;
 const signed = (v, text) => (v > 0 ? `+${text}` : v < 0 ? `−${text}` : 'Same');
-const RANK = { 'Easy to Moderate': 0, Moderate: 1, Hard: 2 };
 
 // Rows of the table, in groups: [{ title, rows: [{ label, a, b, diff, better: 'a' | 'b' | null, badge }] }].
 // diff: B compared with A. better: only where less is clearly easier.
@@ -166,7 +167,8 @@ export function compareRows(a, b, shared) {
       num('Distance', (s) => s.km, km1, { dir: -1, min: 0.5, round: to1 }),
       num('Ascent', (s) => s.ascent, m0, { dir: -1, min: 25 }),
       num('Descent', (s) => s.descent, m0, { dir: -1, min: 25 }),
-      { ...words('Difficulty', (s) => s.difficulty), badge: true, better: RANK[a.difficulty] === RANK[b.difficulty] ? null : RANK[a.difficulty] < RANK[b.difficulty] ? 'a' : 'b' },
+      { ...words('Difficulty', (s) => s.difficulty), badge: true, better: a.difficulty === b.difficulty ? null : levelRank(a.difficulty) < levelRank(b.difficulty) ? 'a' : 'b' },
+      num(a.days > 1 || b.days > 1 ? 'Effort of the hardest day' : 'Effort', (s) => s.hardestEffort, (v) => `${v.toFixed(1)} effort km`, { dir: -1, min: 1, round: to1 }),
       num(`Steeper than ${STEEP_PCT} %`, (s) => s.steepKm, km1, { dir: -1, min: 0.3, round: to1 }),
       num('Steepest uphill', (s) => s.maxUp, (v) => `${v.toFixed(0)} %`, { dir: -1, min: 3 }),
       num('Steepest downhill', (s) => s.maxDown, (v) => `${v.toFixed(0)} %`, { dir: -1, min: 3 }),

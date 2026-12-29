@@ -1,6 +1,6 @@
 // The plan of one trail: time, hiking days, daylight, water, weather and heat. Used for the open trail and for
 // the second trail on the Compare tab, so both are worked out in exactly the same way. No React.
-import { calculateDistance, computeFinish, difficultyRating, hoursToMinutes, parseDateTimeLocal } from './trail.js';
+import { calculateDistance, computeFinish, hoursToMinutes, parseDateTimeLocal } from './trail.js';
 import { estimateTiming } from './timing.js';
 import { movingProfile, packBreakHours } from './pack.js';
 import { daylightCheck, planDaylightDays } from './daylight.js';
@@ -153,14 +153,6 @@ export function planHeat({ dayWeather, t, keySections, legs, daylight, stopBefor
     const earliest = dl?.sunrise ? new Date(dl.sunrise.getTime() - 30 * 60000) : null;
     const latest = dl?.sunset ? new Date(dl.sunset.getTime() - (stopBeforeSunset / 60 + d.hours) * 3600000) : null;
     return { day: d.day, start: d.start, heat: dayHeat(args), suggestion: heatSuggestion({ ...args, earliest, latest }) };
-  });
-}
-
-// Difficulty of each hiking day (#49), with the same rule as the whole trail
-export function planDifficulty(analysis, legs) {
-  return legs.map((d) => {
-    const elev = analysis.points.slice(d.fromIndex, d.toIndex + 1).map((p) => p.elevation);
-    return difficultyRating(elev.length ? Math.max(...elev) - Math.min(...elev) : 0, d.ascent).split(' - ')[0];
   });
 }
 
