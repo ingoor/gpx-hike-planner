@@ -251,10 +251,10 @@ export function pointAt(g, e, p) {
 }
 
 // The nearest place on every connected part: Map part -> { e, p, m (metres away) }
-function nearestByPart(g, lat, lon) {
+function nearestByPart(g, lat, lon, only = null) {
   const best = new Map();
   for (let e = 0; e < g.nE; e++) {
-    if (g.eShut[e] && g.ways[g.eWay[e]].c === 'P') continue;
+    if ((g.eShut[e] && g.ways[g.eWay[e]].c === 'P') || (only && !only(e))) continue;
     const n = g.ways[g.eWay[e]].nodes;
     let hit = null;
     for (let k = g.eA[e]; k < g.eB[e]; k++) {
@@ -387,9 +387,30 @@ function createHeap() {
   return { push, pop };
 }
 
-// Cheapest way from place s to place t (A*). used: edges to avoid if possible (1 = costs usedFactor times more).
+// Ways a route has already, so that the next part of it can keep off them. Of an edge walked only in part
+// (at the start or a waypoint) just that part counts, so going on along the same way is not going back.
+export function createWalked(g) {
+  const edges = new Uint8Array(g.nE);
+  const parts = new Map(); // edge -> [[from, to]] when only parts of it are walked
+  return {
+    edges,
+    parts,
+    add(pieces) {
+      for (const x of pieces) {
+        const lo = Math.min(x.from, x.to); const hi = Math.max(x.from, x.to);
+        if (lo <= g.eA[x.e] && hi >= g.eB[x.e]) parts.delete(x.e);
+        else if (!edges[x.e]) parts.set(x.e, [[lo, hi]]);
+        else parts.get(x.e)?.push([lo, hi]);
+        edges[x.e] = 1;
+      }
+    },
+  };
+}
+
+// Cheapest way from place s to place t (A*). walked: ways to keep off if possible (they cost usedFactor times more).
 // Returns pieces [{ e, from, to }] in walking order, or null.
-export function route(g, s, t, { cost, min }, used = null, usedFactor = 5) {
+export function route(g, s, t, { cost, min }, walked = null, usedFactor = 5) {
+  const used = walked?.edges;
   const { dist, prev, seen, done, first, adj, v1, v2, eShut, lat, lon, vNode, cosLat } = g;
   const round = ++g.round;
   const END = g.nV;
@@ -398,7 +419,11 @@ export function route(g, s, t, { cost, min }, used = null, usedFactor = 5) {
   const h = (v) => (v === END ? 0 : Math.hypot((lon[vNode[v]] - tLon) * cosLat, lat[vNode[v]] - tLat) * scale);
   const part = (e, from, to) => {
     const whole = g.eLen[e];
-    return (whole > 0 ? (Math.abs(along(g, e, from) - along(g, e, to)) / whole) * cost[e] : 0) * (used?.[e] ? usedFactor : 1);
+    const c = whole > 0 ? (Math.abs(along(g, e, from) - along(g, e, to)) / whole) * cost[e] : 0;
+    if (!used?.[e]) return c;
+    const cut = walked.parts.get(e);
+    const lo = Math.min(from, to); const hi = Math.max(from, to);
+    return cut && !cut.some(([a, b]) => a < hi - 1e-9 && b > lo + 1e-9) ? c : c * usedFactor;
   };
 
   const heap = createHeap();
@@ -504,10 +529,11 @@ export function loopParts(g) {
 }
 
 // The way from place s to the nearest place on a loop part with at least minLen metres of ways:
-// { place, stem (pieces, empty when s is on a loop already), core } or null
-export function wayToLoops(g, s, minLen, costs) {
+// { place, stem (pieces, empty when s is on a loop already), core } or null. want: only this loop part will do.
+export function wayToLoops(g, s, minLen, costs, want = null) {
   const { core, length, link } = loopParts(g);
-  if (!g.eShut[s.e] && !link[s.e] && length[core[g.v1[s.e]]] >= minLen) return { place: s, stem: [], core: core[g.v1[s.e]] };
+  const good = (v) => (want === null ? length[core[v]] >= minLen : core[v] === want);
+  if (!g.eShut[s.e] && !link[s.e] && good(g.v1[s.e])) return { place: s, stem: [], core: core[g.v1[s.e]] };
   const dist = new Map();
   const done = new Set();
   const heap = createHeap();
@@ -517,7 +543,7 @@ export function wayToLoops(g, s, minLen, costs) {
   for (let u = heap.pop(); u !== undefined; u = heap.pop()) {
     if (done.has(u)) continue;
     done.add(u);
-    if (length[core[u]] >= minLen) {
+    if (good(u)) {
       const place = vertexPlace(g, u);
       const stem = route(g, s, place, costs);
       return stem && { place, stem, core: core[u] };
@@ -528,6 +554,67 @@ export function wayToLoops(g, s, minLen, costs) {
     }
   }
   return null;
+}
+
+// The place where a loop on loop part `core` can touch a point: on the loop part itself when that is hardly farther
+// away than the nearest way of all, otherwise at the end of a dead end, with the way there (stem). like: a place on
+// the same connected part of the network. Returns { place, stem, m (metres from the point) } or null.
+const TOUCH_M = 100;
+export function placeOnLoops(g, point, like, core, costs) {
+  const { core: cores, link } = loopParts(g);
+  const near = snapNear(g, point, like);
+  if (!near) return null;
+  const on = nearestByPart(g, ...point, (e) => !g.eShut[e] && !link[e] && cores[g.v1[e]] === core).values().next().value;
+  if (on && on.m <= near.m + TOUCH_M) return { place: on, stem: [], m: on.m };
+  const way = wayToLoops(g, near, 0, costs, core);
+  return way && { place: way.place, stem: reversePieces(way.stem), m: near.m };
+}
+
+// Joins the legs of a loop that must touch its stops, and takes out every branch and ring on which no stop lies.
+// legs: [{ pieces, stop (index of the stop at its end, or null) }], the last one ends at the start.
+// Returns [{ x (piece), stops (indexes of the stops touched at its end) }]
+export function tidyLoop(g, legs) {
+  const vertexAt = (e, p) => (p === g.eA[e] ? g.v1[e] : p === g.eB[e] ? g.v2[e] : -1);
+  const all = legs.flatMap(({ pieces, stop }, li) => pieces.map((x, i) => ({ x, li, stops: i === pieces.length - 1 && stop !== null ? [stop] : [] })));
+  if (!all.length) return [];
+  // A leg without pieces ends where the one before it ended
+  legs.forEach(({ pieces, stop }, li) => {
+    if (pieces.length || stop === null) return;
+    all.findLast((y) => y.li < li)?.stops.push(stop);
+  });
+  const start = vertexAt(all[0].x.e, all[0].x.from);
+  const at = new Map([[start, 0]]); // place -> number of pieces up to there
+  const walk = [];
+  all.forEach((y, i) => {
+    walk.push(y);
+    let v = i === all.length - 1 ? start : vertexAt(y.x.e, y.x.to);
+    if (v === -1) v = -2 - y.li; // a stop halfway along a way
+    const back = at.get(v);
+    if (back !== undefined && i < all.length - 1 && !walk.slice(back, -1).some((z) => z.stops.length)) {
+      walk.length = back;
+      for (const [u, n] of at) if (n > back) at.delete(u);
+      if (back) walk[back - 1].stops.push(...y.stops);
+    } else at.set(v, walk.length);
+  });
+  return walk;
+}
+
+// Metres climbed along each edge, the mean of both directions, to look for flatter routes
+export function edgeClimbs(g, heightAt) {
+  const out = new Float32Array(g.nE);
+  const h = Float32Array.from(g.lat, (la, i) => heightAt(la, g.lon[i]) ?? 0);
+  const STEP = 80; // nearer points would add up the height data's noise
+  for (let e = 0; e < g.nE; e++) {
+    const { nodes, cum } = g.ways[g.eWay[e]];
+    let last = g.eA[e]; let sum = 0;
+    for (let k = last + 1; k <= g.eB[e]; k++) {
+      if (k < g.eB[e] && cum[k] - cum[last] < STEP) continue;
+      sum += Math.abs(h[nodes[k]] - h[nodes[last]]);
+      last = k;
+    }
+    out[e] = sum / 2;
+  }
+  return out;
 }
 
 // Round trips from place s that use no way twice (Suurballe's algorithm). Returns a function: vertex -> pieces of the
@@ -732,13 +819,13 @@ export function editRoute(g, pieces, vias, { at, index = null, to }, costs) {
   const [kept, near] = prev > 0 ? splitAt(g, head, prev) : [[], head];
   const tailLen = lengthOf(g, tail);
   const [far, rest] = next < total ? splitAt(g, tail, tailLen - (total - next)) : [tail, []];
-  const avoid = new Uint8Array(g.nE);
-  [...head, ...tail].forEach((x) => { avoid[x.e] = 1; });
+  const avoid = createWalked(g);
+  avoid.add([...head, ...tail]);
   let one; let two;
   if (via) {
     one = route(g, from, via, costs, avoid, 3);
     if (!one) return null;
-    one.forEach((x) => { avoid[x.e] = 1; });
+    avoid.add(one);
     two = route(g, via, until, costs, avoid, 3);
   } else {
     one = route(g, from, until, costs, avoid, 3);
@@ -758,7 +845,7 @@ export function editRoute(g, pieces, vias, { at, index = null, to }, costs) {
   const out = [...kept, ...near, ...one, ...two, ...far, ...rest];
   if (!out.length) return null;
   const shift = lengthOf(g, out) - total;
-  const move = (v) => ({ m: v.m + shift, lo: Math.max(v.lo + shift, 0), hi: v.hi + shift });
+  const move = (v) => ({ ...v, m: v.m + shift, lo: Math.max(v.lo + shift, 0), hi: v.hi + shift });
   return { pieces: out, vias: [...before, ...(via ? [{ m, lo: a, hi: b }] : []), ...after.map(move)], via: via ? before.length : null };
 }
 

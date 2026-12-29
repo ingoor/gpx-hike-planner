@@ -24,23 +24,27 @@ function offLine(p, a, b) {
 }
 
 // Cells needed: Map "y/x" -> 'full' | 'rough'. widen: 1, or more after nothing was found.
-// req: { type: 'loop' | 'direct' | 'back', start, finish, maxKm, startWithin (km, 0 = exactly at the start) }
+// req: { type: 'loop' | 'direct' | 'back', start, finish, waypoints, maxKm (null = no limit), startWithin (km, 0 = exactly at the start) }
 export function cellsFor(req, widen = 1) {
-  const ends = req.type === 'loop' ? [req.start] : [req.start, req.finish];
-  const [a, b] = [ends[0], ends[ends.length - 1]];
-  const direct = metres(...a, ...b);
+  const { start } = req;
+  const line = [start, ...(req.waypoints ?? []), req.type === 'loop' ? start : req.finish];
   const within = (req.startWithin || 0) * 1000;
-  // Loop: the far corners are at about a quarter of its length. A to B: a band around the straight line.
-  const radius = (req.type === 'loop' ? req.maxKm * 1000 * 0.3 + 1000 + within : Math.min(10000, Math.max(2500, direct * 0.2))) * widen;
-  const dLat = Math.max(radius, within + 1000) / 111195;
-  const dLon = dLat / Math.cos((Math.max(Math.abs(a[0]), Math.abs(b[0])) * Math.PI) / 180);
+  let longest = 0;
+  for (let i = 1; i < line.length; i++) longest = Math.max(longest, metres(...line[i - 1], ...line[i]));
+  // A band around the straight lines between the points. A loop's far corners are at about a quarter of its length
+  const band = Math.min(10000, Math.max(2500, longest * 0.2)) * widen;
+  const around = Math.max(within + 1000, req.type === 'loop' && req.maxKm ? (req.maxKm * 300 + 1000 + within) * widen : 0);
+  const reach = Math.max(band, around);
+  const lats = line.map((p) => p[0]); const lons = line.map((p) => p[1]);
+  const dLat = reach / 111195;
+  const dLon = dLat / Math.cos((Math.max(...lats.map(Math.abs)) * Math.PI) / 180);
   const cells = [];
-  const half = metres(a[0], a[1], a[0] + CELL / 2, a[1] + CELL / 2); // half a cell's diagonal
-  for (let y = Math.floor((Math.min(a[0], b[0]) - dLat) / CELL); y <= Math.floor((Math.max(a[0], b[0]) + dLat) / CELL); y++) {
-    for (let x = Math.floor((Math.min(a[1], b[1]) - dLon) / CELL); x <= Math.floor((Math.max(a[1], b[1]) + dLon) / CELL); x++) {
+  const half = metres(start[0], start[1], start[0] + CELL / 2, start[1] + CELL / 2); // half a cell's diagonal
+  for (let y = Math.floor((Math.min(...lats) - dLat) / CELL); y <= Math.floor((Math.max(...lats) + dLat) / CELL); y++) {
+    for (let x = Math.floor((Math.min(...lons) - dLon) / CELL); x <= Math.floor((Math.max(...lons) + dLon) / CELL); x++) {
       const mid = [(y + 0.5) * CELL, (x + 0.5) * CELL];
-      if (offLine(mid, a, b) > radius + half && metres(...a, ...mid) > within + 1000 + half) continue;
-      const near = ends.some((p) => metres(...p, ...mid) < NEAR_M + half);
+      if (metres(...start, ...mid) > around + half && !line.some((p, i) => i > 0 && offLine(mid, line[i - 1], p) <= band + half)) continue;
+      const near = line.some((p) => metres(...p, ...mid) < NEAR_M + half);
       cells.push([`${y}/${x}`, near]);
     }
   }

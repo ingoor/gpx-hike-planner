@@ -18,21 +18,22 @@ function start() {
     if (!waiting || data.id !== waiting.id) return;
     if (data.type === 'progress') { waiting.onProgress(data); return; }
     if (data.type === 'result') { const w = waiting; waiting = null; w.resolve(data); return; }
-    stopWaiting({ code: data.code, detail: data.detail });
+    stopWaiting({ code: data.code, n: data.n, detail: data.detail });
   };
   // The worker itself broke down, most likely out of memory: the next search starts with a new one
   worker.onerror = (e) => { worker.terminate(); worker = null; stopWaiting({ code: 'crash', detail: e.message }); };
 }
 
 // Resolves with { routes, moved }, or with { route } for a change by hand (edit); rejects with { code, detail }. One search at a time: a new one ends the old one.
-export function planRoutes(req, onProgress, edit = null) {
+// seen: tracks of routes that are not wanted again.
+export function planRoutes(req, onProgress, { edit = null, seen = [] } = {}) {
   if (!worker) start();
   stopWaiting({ code: 'cancelled' });
   lastId += 1;
   const id = lastId;
   return new Promise((resolve, reject) => {
     waiting = { id, onProgress, resolve, reject };
-    worker.postMessage({ type: 'plan', id, req, edit });
+    worker.postMessage({ type: 'plan', id, req, edit, seen });
   });
 }
 

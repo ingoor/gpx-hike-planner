@@ -1,11 +1,12 @@
-// Plan a hike without a file (#107, #110): choose a start on the map, a loop, a route from A to B or out and back,
-// and limits; compare up to three routes, change one by dragging its line (#108), and open it in the analysis
-// or save it as GPX.
+// Plan a hike without a file (#107, #110): choose a start on the map, waypoints the route must touch, a loop, a route
+// from A to B or out and back, and limits; compare up to three routes, change one by dragging its line (#108), and
+// open it in the analysis or save it as GPX.
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Circle, LayersControl, MapContainer, Marker, Polyline, Popup, ScaleControl, useMap, useMapEvents } from 'react-leaflet';
+import { Circle, CircleMarker, LayersControl, MapContainer, Marker, Polyline, Popup, ScaleControl, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import { BaseLayers } from './BaseLayers.jsx';
 import { BTN_PRIMARY, BTN_SECONDARY, CARD, HINT, INPUT, LABEL } from './ui.jsx';
+import { RouteProfile } from './RouteProfile.jsx';
 import { sunTimes } from './daylight.js';
 import { buildRouteGpx, downloadText } from './gpxExport.js';
 import { safeFileName } from './planShare.js';
@@ -17,7 +18,6 @@ const FIRST_VIEW = { center: [31.8, 35.0], zoom: 8 };
 
 const TYPES = [['loop', 'Loop'], ['direct', 'A to B'], ['back', 'Out and back']];
 const START_WITHIN = [[0, 'Exactly at the pin'], ...[1, 2, 3, 5, 10].map((km) => [km, `Best start within ${km} km of the pin`])];
-const LIMITS = [['km', 'Length'], ['time', 'Time']];
 const ROADS = [
   [0, 'Only cross roads'], [250, 'Up to 250 m'], [500, 'Up to 500 m'], [1000, 'Up to 1 km'], [2000, 'Up to 2 km'], [5000, 'Up to 5 km'],
   [null, 'Roads do not matter'],
@@ -25,19 +25,26 @@ const ROADS = [
 const KINDS = [['track', 'Dirt tracks'], ['path', 'Single-track paths'], ['marked', 'Marked trails']];
 const DIFFICULTY_CHOICES = [['any', 'Any trail'], ['noDifficult', 'No difficult or exposed trails'], ['easy', 'Easy paths only']];
 
-const DEFAULTS = { type: 'loop', limitBy: 'km', km: '15', roads: 500, kinds: [], difficulty: 'any', backBy: 'sunset', startWithin: 0 };
+const WAYPOINT_COLOR = '#c2410c';
+
+// until: '' (no time limit), 'sunset' or 'HH:MM'. km, up, until: limits that can be left empty
+const DEFAULTS = { type: 'loop', km: '', up: '', until: '', roads: 500, kinds: [], difficulty: 'any', startWithin: 0, waypoints: [] };
 
 const ERRORS = {
   noPaths: 'No paths found near the start. Choose a start nearer to a trail or road.',
   noRoute: 'No walkable route found between these two points. A private area, a locked gate or a road without a crossing may be in the way.',
+  noOther: 'No other routes found with these settings. Add or move a waypoint, or change the limits.',
   noLoop: 'No loop found with these limits. Try a longer loop, more road, another start, or "Best start within 3 km of the pin".',
   deadEnd: 'The start is on a dead end, far from any loop. Choose another start, or "Best start within 3 km of the pin".',
   noLoopMilitary: 'No loop found. Much of this area is a mapped military area, and those are never used. Choose another start, or a shorter loop.',
   noEdit: 'No path leads through that point. The route was not changed.',
   military: 'A chosen point is inside a mapped military area, and those are never used. Choose a point outside it.',
   load: 'The map data could not be loaded. The free OpenStreetMap servers may be busy: try again in a minute, or plan a shorter route.',
+  waypoint: (n) => `Waypoint ${n} cannot be reached from the start. A private area, a locked gate or a military area may be in the way. Move or remove it.`,
   crash: 'The search stopped, probably because this device ran out of memory. Try a shorter route, or use a computer.',
 };
+
+const errorText = ({ code, n }) => { const text = ERRORS[code] ?? ERRORS.load; return typeof text === 'function' ? text(n) : text; };
 
 // What was planned last stays while the app is open, so "Choose another file" leads back to the same routes
 let kept = { result: null, chosen: 0, place: '' };
@@ -127,7 +134,7 @@ function EditableRoute({ route, positions, color, busy, edits, onEdit }) {
         <Marker position={shown.at} icon={handleIcon} draggable={!busy} title="Drag to change the route"
           eventHandlers={{ dragend: (e) => { const to = e.target.getLatLng(); setHeld(null); onEdit({ at: shown.m, to }); } }} />
       )}
-      {route.vias.map((v, i) => (
+      {route.vias.map((v, i) => !v.fixed && (
         <Marker key={`${edits}-${i}`} position={pointAlong(route.points, v.m)} icon={handleIcon} draggable={!busy} title="Drag to move, tap to remove"
           eventHandlers={{ dragend: (e) => onEdit({ index: i, to: e.target.getLatLng() }) }}>
           <Popup closeButton={false}>
@@ -189,7 +196,21 @@ function Select({ id, label, options, value, onChange }) {
 }
 
 // mixed: other routes shown do come close to the wanted length
+function MapButton({ label, onClick, disabled = false, children }) {
+  return (
+    <button type="button" title={label} aria-label={label} onClick={onClick} disabled={disabled}
+      className="w-[34px] h-[34px] flex items-center justify-center bg-white rounded border-2 border-black/20 bg-clip-padding hover:bg-gray-100 text-slate-700 disabled:text-slate-300">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{children}</svg>
+    </button>
+  );
+}
+
 function RouteCard({ route, index, chosen, onChoose, type, mixed, byTime, start, back }) {
+  const untouched = route.vias.every((v) => v.fixed); // not changed by hand
+  const over = [
+    route.overRoadM > 0 && `${metresText(route.overRoadM)} more on roads than your limit`, route.overUpM >= 1 && `${Math.round(route.overUpM)} m more ascent than your limit`,
+    route.overKm && 'longer than your limit', route.overTime && 'takes longer than your time',
+  ].filter(Boolean);
   const color = ROUTE_COLORS[index];
   return (
     <button type="button" aria-pressed={chosen} onClick={onChoose}
@@ -209,15 +230,11 @@ function RouteCard({ route, index, chosen, onChoose, type, mixed, byTime, start,
           Starts {metresText(route.from.m)} from your pin{route.from.parkingM !== null && `, car park ${route.from.parkingM < 50 ? 'right there' : `${metresText(route.from.parkingM)} away`}`}
         </span>
       )}
-      {type === 'loop' && route.vias.length === 0 && route.repeatM > 50 && (
-        <span className="mt-1 block text-sm text-slate-600">The first {metresText(route.repeatM)} from the start to the loop are also the way back</span>
+      {type === 'loop' && untouched && route.repeatM > 50 && (
+        <span className="mt-1 block text-sm text-slate-600">{metresText(route.repeatM)} are walked both ways{route.stemM > 50 && ', because the start or a waypoint is on a dead end'}</span>
       )}
-      {mixed && route.short && route.vias.length === 0 && <span className="mt-1 block text-sm text-slate-600">Shorter, but keeps your road limit</span>}
-      {(route.overRoadM > 0 || route.overLimit) && (
-        <span className="mt-1 block text-sm text-amber-800">
-          {[route.overRoadM > 0 && `${metresText(route.overRoadM)} more on roads than your limit`, route.overLimit && (byTime ? 'takes longer than your time' : 'longer than your limit')].filter(Boolean).join('; ')}
-        </span>
-      )}
+      {mixed && route.short && untouched && <span className="mt-1 block text-sm text-slate-600">Shorter, but keeps your limits</span>}
+      {over.length > 0 && <span className="mt-1 block text-sm text-amber-800">{over.join('; ')}</span>}
     </button>
   );
 }
@@ -249,15 +266,35 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
   const [form, setForm] = useState(() => ({ ...DEFAULTS, start: null, finish: null, view: FIRST_VIEW, ...loadPlannerForm() }));
   const change = (part) => setForm((f) => ({ ...f, ...part }));
   useEffect(() => { savePlannerForm(form); }, [form]);
-  const { type, limitBy, start, finish } = form;
+  const { type, start, finish, waypoints } = form;
   const [firstView] = useState(form.view);
 
-  const [picking, setPicking] = useState(start ? 'finish' : 'start'); // the point the next tap on the map sets
-  const point = type === 'loop' ? 'start' : picking;
-  const setPoint = (which, at) => {
-    change({ [which]: at });
-    if (which === 'start' && !finish) setPicking('finish');
+  // The point the next tap on the map sets: 'start', 'finish', or 'waypoint' (each tap adds one)
+  const nextPoint = (f) => (!f.start ? 'start' : f.type !== 'loop' && !f.finish ? 'finish' : 'waypoint');
+  const [picking, setPicking] = useState(() => nextPoint(form));
+  const point = type === 'loop' && picking === 'finish' ? 'waypoint' : picking;
+  // Every change to the points can be undone and redone
+  const [past, setPast] = useState([]);
+  const [future, setFuture] = useState([]);
+  const points = { start, finish, waypoints };
+  const changePoints = (part) => {
+    setPast((list) => [...list.slice(-99), points]);
+    setFuture([]);
+    change(part);
+    setPicking(nextPoint({ ...form, ...part }));
   };
+  const step = (from, setFrom, setTo) => {
+    if (!from.length) return;
+    const to = from[from.length - 1];
+    setFrom(from.slice(0, -1));
+    setTo((list) => [...list, points]);
+    change(to);
+    setPicking(nextPoint({ ...form, ...to }));
+    if (to.start !== start) setPlaceName('');
+  };
+  const undo = () => step(past, setPast, setFuture);
+  const redo = () => step(future, setFuture, setPast);
+  const setPoint = (which, at) => changePoints(which === 'waypoint' ? { waypoints: [...waypoints, at] } : { [which]: at });
   const [target, setTarget] = useState(null);
 
   const [query, setQuery] = useState('');
@@ -292,52 +329,62 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
   const day = startDateTime.slice(0, 10);
   const time = startDateTime.slice(11, 16);
   const startDate = useMemo(() => new Date(startDateTime), [startDateTime]);
-  const back = useMemo(() => {
-    if (form.backBy !== 'sunset') return new Date(`${day}T${form.backBy}`);
+  const back = (() => {
+    if (!form.until) return null;
+    if (form.until !== 'sunset') return new Date(`${day}T${form.until}`);
     if (!start) return null;
     const { sunset } = sunTimes(startDate, ...start);
     return sunset && new Date(sunset.getTime() - stopBeforeSunset * 60000);
-  }, [form.backBy, day, start, startDate, stopBeforeSunset]);
+  })();
+  const byTime = form.until !== '';
   const hours = back ? (back.getTime() - startDate.getTime()) / 3600000 : null;
 
-  const km = Number(form.km);
-  const byTime = limitBy === 'time';
+  const number = (text) => (Number(text) > 0 ? Number(text) : null);
+  const km = number(form.km);
+  const up = number(form.up);
   // Longest walk that fits in the time on flat ground: how large an area to look at
-  const flatKm = hours > 0 ? hours / (1 / pace.movingSpeed + pace.breakPerKm / 60) : 0;
-  const limit = byTime ? { hours } : km > 0 ? { km } : {};
+  const flatKm = hours > 0 ? hours / (1 / pace.movingSpeed + pace.breakPerKm / 60) : null;
+  const maxKm = km && flatKm ? Math.min(km, flatKm) : km ?? flatKm;
+  const limit = { ...(km && { km }), ...(byTime && { hours }), ...(up && { up }) };
   const req = {
-    type, start, finish: type === 'loop' ? null : finish, limit, startWithin: form.startWithin, maxKm: byTime ? flatKm : km,
+    type, start, finish: type === 'loop' ? null : finish, waypoints, limit, startWithin: form.startWithin, maxKm,
     roads: form.roads, kinds: form.kinds, difficulty: form.difficulty, pace,
   };
-  const limitOk = byTime ? hours >= 0.25 : km > 0 || (type !== 'loop' && form.km === '');
-  const ready = Boolean(start && (type === 'loop' || finish) && limitOk && online);
+  const limitsOk = !byTime || hours >= 0.25;
+  const planable = type === 'loop' ? Boolean(maxKm) || waypoints.length > 0 : Boolean(finish); // something says where to go or how far
+  const ready = Boolean(start && planable && limitsOk && online);
+  const areaKm = maxKm ? Math.ceil(maxKm) : null;
   const large = useMemo(() => {
-    const maxKm = byTime ? flatKm : km;
-    if (!start || (type === 'loop' ? !(maxKm > 0) : !finish)) return false;
-    return maxKm > 1000 || cellsFor({ type, start, finish, maxKm, startWithin: form.startWithin }).size > FULL_CELLS;
-  }, [type, start, finish, byTime, flatKm, km, form.startWithin]);
+    if (!start || !planable) return false;
+    return areaKm > 1000 || cellsFor({ type, start, finish, waypoints, maxKm: areaKm, startWithin: form.startWithin }).size > FULL_CELLS;
+  }, [type, start, finish, waypoints, planable, areaKm, form.startWithin]);
 
   // ---------- Search ----------
   const [progress, setProgress] = useState(null);
   const [error, setError] = useState(null);
-  const [result, setResult] = useState(kept.result); // { routes, moved, byTime, startAt, type }
+  const [result, setResult] = useState(kept.result); // { routes, moved, byTime, startAt, type, req, before (the result shown before these others) }
   const [chosen, setChosen] = useState(kept.chosen);
   const [name, setName] = useState(null); // typed by the person; null = a name made from the route
   useEffect(() => { kept = { result, chosen, place: placeName }; }, [result, chosen, placeName]);
   useEffect(() => () => cancelPlan(), []); // leaving the screen ends the search
   const mapRef = useRef(null);
-  const run = async (wish = req) => {
+  const [others, setOthers] = useState(false); // the search is for other routes than those shown
+  // others: look for routes unlike all those shown so far with these settings
+  const run = async ({ wish = req, more = false } = {}) => {
+    const shown = [];
+    for (let r = more ? result : null; r; r = r.before) shown.push(...r.routes);
     setError(null);
-    setResult(null);
-    setName(null);
+    setOthers(more);
+    if (!more) { setResult(null); setName(null); }
     setProgress({ stage: 'start' });
     try {
-      const { routes, moved } = await planRoutes(wish, setProgress);
-      setResult({ routes: routes.map((r) => ({ ...r, earlier: [] })), moved, byTime, startAt: startDateTime, type, req: wish });
+      const { routes, moved } = await planRoutes(wish, setProgress, { seen: shown.map((r) => r.track) });
+      setResult({ routes: routes.map((r) => ({ ...r, earlier: [] })), moved, byTime, startAt: startDateTime, type, req: wish, before: more ? result : null });
+      setName(null);
       setChosen(0);
       setTarget({ bounds: L.latLngBounds(routes.flatMap((r) => r.points.map((p) => [p.lat, p.lon]))) });
       // The map with the routes right below or beside it
-      setTimeout(() => mapRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+      if (!maximized) setTimeout(() => mapRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
     } catch (e) {
       if (e.code !== 'cancelled') setError(e);
       else return;
@@ -351,16 +398,16 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
   const putRoute = (r) => { setResult((old) => ({ ...old, routes: old.routes.map((x, i) => (i === chosen ? r : x)) })); setName(null); };
   const edit = async ({ at = null, index = null, to }) => {
     const old = result.routes[chosen];
-    const { track, vias, points } = old;
+    const { track, vias, points: along } = old;
     setEditing(true);
     setEditError('');
     try {
-      const line = points.map((p) => [p.lat, p.lon]);
-      const hold = pointAlong(points, index === null ? at : vias[index].m);
-      const { route: changed } = await planRoutes(result.req, () => {}, { track, vias, at, index, to: to && [to.lat, to.lng], points: line, hold });
+      const line = along.map((p) => [p.lat, p.lon]);
+      const hold = pointAlong(along, index === null ? at : vias[index].m);
+      const { route: changed } = await planRoutes(result.req, () => {}, { edit: { track, vias, at, index, to: to && [to.lat, to.lng], points: line, hold } });
       putRoute({ ...changed, from: old.from, earlier: [...old.earlier, old] });
     } catch (e) {
-      if (e.code !== 'cancelled') setEditError(ERRORS[e.code] ?? ERRORS.load);
+      if (e.code !== 'cancelled') setEditError(errorText(e));
     }
     setEdits((n) => n + 1);
     setEditing(false);
@@ -378,7 +425,7 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
   const outdated = Boolean(result) && JSON.stringify(result.req) !== JSON.stringify(req);
   const sameType = result?.type === type;
   const roadsEverywhere = result?.type === 'loop' && !outdated && !(result.req.startWithin > 0) && result.routes.every((r) => r.overRoadM > 0);
-  const moveStart = () => { change({ startWithin: 3 }); run({ ...req, startWithin: 3 }); };
+  const moveStart = () => { change({ startWithin: 3 }); run({ wish: { ...req, startWithin: 3 } }); };
   const autoName = route ? `${{ loop: 'Loop', direct: 'Route', back: 'Out and back' }[result.type]} ${route.km.toFixed(1)} km${placeName ? ` ${placeName}` : ''}` : '';
   const routeName = (name ?? autoName).trim() || autoName;
   const gpx = () => buildRouteGpx(routeName, route.points);
@@ -388,16 +435,71 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
     onOpen(new File([gpx()], fileName, { type: 'application/gpx+xml' }), { oneDay: result.byTime });
   };
 
+  // ---------- Map over the whole screen ----------
+  const [maximized, setMaximized] = useState(false);
+  const [hover, setHover] = useState(null); // the point of the route under the mouse on the elevation preview
+  useEffect(() => {
+    if (!maximized) return undefined;
+    const { overflow } = document.body.style;
+    document.body.style.overflow = 'hidden';
+    return () => { document.body.style.overflow = overflow; };
+  }, [maximized]);
+  const onKey = useRef(null);
+  useEffect(() => {
+    onKey.current = (e) => {
+      if (e.key === 'Escape') setMaximized(false);
+      if (!(e.ctrlKey || e.metaKey) || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName ?? '')) return;
+      const key = e.key.toLowerCase();
+      if (key !== 'z' && key !== 'y') return;
+      e.preventDefault();
+      if (key === 'y' || e.shiftKey) redo(); else undo();
+    };
+  });
+  useEffect(() => {
+    const listen = (e) => onKey.current(e);
+    window.addEventListener('keydown', listen);
+    return () => window.removeEventListener('keydown', listen);
+  }, []);
+
   const lines = useMemo(() => (result?.routes ?? []).map((r) => r.points.map((p) => [p.lat, p.lon])), [result]);
   const pick = (at) => { if (point === 'start') setPlaceName(''); setPoint(point, at); };
+  const drag = (part) => (e) => { const p = e.target.getLatLng(); changePoints(part([p.lat, p.lng])); };
+  const finishName = type === 'back' ? 'turning point' : 'finish';
+
+  const progressBox = progress && (
+    <div className="flex items-center gap-3">
+      <span className="inline-block h-5 w-5 shrink-0 animate-spin rounded-full border-2 border-emerald-600 border-r-transparent" />
+      <span className="flex-1 text-sm text-slate-700" aria-live="polite">{progressText}</span>
+      <button type="button" className={BTN_SECONDARY + ' !py-2'} onClick={() => { cancelPlan(); setProgress(null); }}>Cancel</button>
+    </div>
+  );
+  const errorBox = error && (
+    <p className="text-sm text-red-700">
+      {errorText(error)}
+      {error.code === 'load' && error.detail && <span className="block text-xs text-slate-500 mt-1 break-words">{error.detail}</span>}
+    </p>
+  );
 
   return (
     <section>
       <button type="button" className="text-sm text-slate-600 underline" onClick={onBack}>← Back to the file screen</button>
       <h2 className="text-2xl font-semibold mt-2 mb-3">Plan a new hike</h2>
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_24rem]">
-        <div className="lg:sticky lg:top-18 self-start scroll-mt-16" ref={mapRef}>
-          <form onSubmit={search} className="flex gap-2 mb-2">
+        <div className={maximized ? 'fixed inset-0 z-[2000] bg-white p-2 sm:p-3 flex flex-col' : 'lg:sticky lg:top-18 self-start scroll-mt-16'} ref={mapRef}>
+          {maximized && (result || progress || ready || error) && (
+            <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
+              {!progress && result?.routes.map((r, i) => (
+                <button key={i} type="button" aria-label={`Show route ${i + 1}`} onClick={() => setChosen(i)}
+                  className={`flex items-center gap-2 rounded-full border px-3 py-1.5 ${i === chosen ? 'border-emerald-600 bg-emerald-50 text-emerald-800 font-medium' : 'border-slate-300 text-slate-700'}`}>
+                  <span className="inline-block w-4 h-1.5 rounded-full" style={{ background: ROUTE_COLORS[i] }} aria-hidden="true" />{r.km.toFixed(1)} km{r.up !== null && ` · ↑ ${Math.round(r.up)} m`}
+                </button>
+              ))}
+              {!progress && (!result || outdated) && <button type="button" className={BTN_PRIMARY + ' !py-1.5 !px-3'} disabled={!ready} onClick={() => run()}>{result ? 'Search again' : 'Find routes'}</button>}
+              {progress && <div className="flex-1">{progressBox}</div>}
+              {!progress && errorBox}
+            </div>
+          )}
+          <form onSubmit={search} className={`flex gap-2 mb-2 ${maximized ? 'hidden' : ''}`}>
             <input type="search" className={INPUT} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Find a place" aria-label="Find a place" />
             <button type="submit" className={BTN_SECONDARY + ' !py-2 shrink-0'} disabled={!online || places === 'busy'}>Search</button>
           </form>
@@ -416,9 +518,11 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
             </ul>
           ))}
           <p className="text-sm text-slate-600 mb-2" aria-live="polite">
-            {point === 'start' ? (start ? 'Tap the map to move the start, or drag its pin.' : 'Tap the map to set the start.') : `Tap the map to ${finish ? 'move' : 'set'} the ${type === 'back' ? 'turning point' : 'finish'}${finish ? ', or drag its pin' : ''}.`}
+            {point === 'start' ? (start ? 'Tap the map to move the start, or drag its pin.' : 'Tap the map to set the start.')
+              : point === 'finish' ? `Tap the map to ${finish ? 'move' : 'set'} the ${finishName}${finish ? ', or drag its pin' : ''}.`
+                : `Tap the map to add a waypoint: the route will pass it.${waypoints.length ? ' Drag a pin to move it, tap it to remove it.' : ''}`}
           </p>
-          <div className="h-[45vh] lg:h-[70vh] rounded-2xl overflow-hidden border border-slate-200 relative z-0">
+          <div className={`rounded-2xl overflow-hidden border border-slate-200 relative z-0 ${maximized ? 'flex-1 min-h-0' : route ? 'h-[45vh] lg:h-[calc(100vh-21rem)]' : 'h-[45vh] lg:h-[70vh]'}`}>
             <MapContainer center={firstView.center} zoom={firstView.zoom} className="h-full w-full" scrollWheelZoom>
               <LayersControl position="topright"><BaseLayers shown={baseLayer} /></LayersControl>
               {/* After a change to another type of route, a tap on an old line sets a point like anywhere else on the map */}
@@ -430,73 +534,96 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
               ))}
               {route && sameType && <EditableRoute key={`c${chosen}`} route={route} positions={lines[chosen]} color={ROUTE_COLORS[chosen]} busy={editing || Boolean(progress)} edits={edits} onEdit={edit} />}
               {start && form.startWithin > 0 && <Circle center={start} radius={form.startWithin * 1000} interactive={false} pathOptions={{ color: '#059669', weight: 2, fillOpacity: 0.05, dashArray: '6 6' }} />}
-              {start && <Marker position={start} icon={pinIcon(type === 'loop' ? 'S' : 'A', '#059669')} draggable title="Start" eventHandlers={{ dragend: (e) => { const p = e.target.getLatLng(); setPlaceName(''); change({ start: [p.lat, p.lng] }); } }} />}
-              {type !== 'loop' && finish && <Marker position={finish} icon={pinIcon('B', '#1e293b')} draggable title="Finish" eventHandlers={{ dragend: (e) => { const p = e.target.getLatLng(); change({ finish: [p.lat, p.lng] }); } }} />}
+              {start && <Marker position={start} icon={pinIcon(type === 'loop' ? 'S' : 'A', '#059669')} draggable title="Start" eventHandlers={{ dragend: (e) => { setPlaceName(''); drag((at) => ({ start: at }))(e); } }} />}
+              {type !== 'loop' && finish && <Marker position={finish} icon={pinIcon('B', '#1e293b')} draggable title={type === 'back' ? 'Turning point' : 'Finish'} eventHandlers={{ dragend: drag((at) => ({ finish: at })) }} />}
+              {waypoints.map((at, i) => (
+                <Marker key={`w${i}-${at}`} position={at} icon={pinIcon(i + 1, WAYPOINT_COLOR)} draggable title={`Waypoint ${i + 1}`}
+                  eventHandlers={{ dragend: drag((to) => ({ waypoints: waypoints.map((x, k) => (k === i ? to : x)) })) }}>
+                  <Popup closeButton={false}>
+                    <button type="button" className="px-2 py-1 font-medium text-red-700" onClick={(e) => { e.stopPropagation(); /* or the map takes it as a tap and adds a point */ changePoints({ waypoints: waypoints.filter((_, k) => k !== i) }); }}>Remove waypoint {i + 1}</button>
+                  </Popup>
+                </Marker>
+              ))}
+              {hover && route && <CircleMarker center={[hover.lat, hover.lon]} radius={7} interactive={false} pathOptions={{ color: '#fff', weight: 2, fillColor: '#2563eb', fillOpacity: 1 }} />}
               <ScaleControl position="bottomleft" metric imperial={false} />
               <MapEvents onPick={pick} onView={(view) => change({ view })} onBase={onBaseLayer} />
               <MoveMap target={target} />
             </MapContainer>
+            <div className="absolute top-[82px] left-[10px] z-[1000] grid gap-2">
+              <MapButton label={maximized ? 'Back to normal view (Esc)' : 'Maximise the map'} onClick={() => setMaximized((m) => !m)}>
+                <path d={maximized ? 'M6 1v5H1M10 1v5h5M6 15v-5H1M10 15v-5h5' : 'M1 6V1h5M15 6V1h-5M1 10v5h5M15 10v5h-5'} />
+              </MapButton>
+              <MapButton label="Undo the last change to the points" disabled={!past.length} onClick={undo}><path d="M5 2L2 5l3 3M2 5h7.5a4 4 0 0 1 0 8H6" /></MapButton>
+              <MapButton label="Redo" disabled={!future.length} onClick={redo}><path d="M11 2l3 3-3 3M14 5H6.5a4 4 0 0 0 0 8H10" /></MapButton>
+            </div>
           </div>
+          {route && <RouteProfile route={route} title={`Route ${chosen + 1}`} onHover={setHover} className="mt-2 h-36 shrink-0" />}
         </div>
 
         <div className="grid gap-4 self-start">
           <div className={CARD + ' grid gap-4'}>
-            <Choice name="Route type" options={TYPES} value={type} onChange={(v) => { change({ type: v }); setPicking(v !== 'loop' && start ? 'finish' : 'start'); }} />
+            <Choice name="Route type" options={TYPES} value={type} onChange={(v) => { change({ type: v }); setPicking(nextPoint({ ...form, type: v })); }} />
             <div className="flex flex-wrap items-center gap-2 text-sm">
-              {type !== 'loop' && (
-                <>
-                  <span className="text-slate-600">Set on the map:</span>
-                  {[['start', 'Start (A)', start], ['finish', type === 'back' ? 'Turning point (B)' : 'Finish (B)', finish]].map(([id, label, set]) => (
-                    <button key={id} type="button" aria-pressed={picking === id} onClick={() => setPicking(id)}
-                      className={`rounded-full border px-3 py-1 ${picking === id ? 'border-emerald-600 bg-emerald-50 text-emerald-800' : 'border-slate-300 text-slate-700 hover:bg-slate-100'}`}>{label}{set && ' ✓'}</button>
-                  ))}
-                </>
-              )}
+              <span className="text-slate-600">Set on the map:</span>
+              {[
+                ['start', `${type === 'loop' ? 'Start' : 'Start (A)'}${start ? ' ✓' : ''}`],
+                ['waypoint', `Waypoints${waypoints.length ? `: ${waypoints.length}` : ''}`],
+                ...(type === 'loop' ? [] : [['finish', `${type === 'back' ? 'Turning point (B)' : 'Finish (B)'}${finish ? ' ✓' : ''}`]]),
+              ].map(([id, label]) => (
+                <button key={id} type="button" aria-pressed={point === id} onClick={() => setPicking(id)}
+                  className={`rounded-full border px-3 py-1 ${point === id ? 'border-emerald-600 bg-emerald-50 text-emerald-800' : 'border-slate-300 text-slate-700 hover:bg-slate-100'}`}>{label}</button>
+              ))}
+              {waypoints.length > 0 && <button type="button" className="underline text-slate-700" onClick={() => changePoints({ waypoints: [] })}>Remove all waypoints</button>}
               <button type="button" className="underline text-slate-700" onClick={useMyLocation}>Start at my location</button>
               {locating && <span className="text-slate-600">{locating}</span>}
             </div>
 
             <Select id="planWithin" label="Start of the route" options={START_WITHIN} value={form.startWithin} onChange={(startWithin) => change({ startWithin })} />
 
-            <div>
-              <p className={LABEL}>Plan by</p>
-              <Choice name="Plan by" options={LIMITS} value={limitBy} onChange={(v) => change({ limitBy: v })} />
-            </div>
-            {!byTime && (
+            <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className={LABEL} htmlFor="planKm">Maximum length (km)</label>
-                <input id="planKm" type="number" inputMode="decimal" min="1" step="1" className={INPUT} value={form.km} onChange={(e) => change({ km: e.target.value })} />
-                <p className={HINT}>{type === 'loop' ? 'Loops come as close to this as the paths allow, never over it.' : `${type === 'back' ? 'Out and back together. ' : ''}Leave empty for no maximum.`}</p>
+                <input id="planKm" type="number" inputMode="decimal" min="1" step="1" placeholder="No limit" className={INPUT} value={form.km} onChange={(e) => change({ km: e.target.value })} />
               </div>
-            )}
-            {byTime && (
-              <div className="grid grid-cols-2 gap-3">
-                <div className="col-span-2">
-                  <label className={LABEL} htmlFor="planDay">Date</label>
-                  <input id="planDay" type="date" className={INPUT} value={day} onChange={(e) => e.target.value && onStartDateTime(`${e.target.value}T${time}`)} />
-                </div>
-                <div>
-                  <label className={LABEL} htmlFor="planStart">Start</label>
-                  <select id="planStart" className={INPUT} value={time} onChange={(e) => onStartDateTime(`${day}T${e.target.value}`)}>
-                    {!times.includes(time) && <option value={time}>{time}</option>}
-                    {times.map((t) => <option key={t} value={t}>{t}</option>)}
-                  </select>
-                </div>
-                <div>
-                  <label className={LABEL} htmlFor="planBack">{type === 'direct' ? 'Arrive by' : 'Back by'}</label>
-                  <select id="planBack" className={INPUT} value={form.backBy} onChange={(e) => change({ backBy: e.target.value })}>
-                    <option value="sunset">Before sunset</option>
-                    {times.map((t) => <option key={t} value={t}>{t}</option>)}
-                  </select>
-                </div>
-                <p className={HINT + ' col-span-2 !mt-0'}>
-                  {form.backBy === 'sunset' && !start ? 'Set the start on the map to see the time of sunset.'
-                    : !back ? 'The sun does not set on this day there. Choose a time instead.'
-                      : hours < 0.25 ? `That leaves no time to walk: ${form.backBy === 'sunset' ? `hiking stops at ${clock(back)}, before sunset` : 'the end is before the start'}.`
-                        : `${hm(hours)} available${form.backBy === 'sunset' ? `, until ${clock(back)} (${stopBeforeSunset} min before sunset)` : ''}. Routes are measured at your own pace, breaks and climbs included.`}
-                </p>
+              <div>
+                <label className={LABEL} htmlFor="planUp">Maximum ascent (m)</label>
+                <input id="planUp" type="number" inputMode="numeric" min="50" step="50" placeholder="No limit" className={INPUT} value={form.up} onChange={(e) => change({ up: e.target.value })} />
               </div>
-            )}
+              <div className="col-span-2">
+                <label className={LABEL} htmlFor="planBack">{type === 'direct' ? 'Arrive by' : 'Back by'}</label>
+                <select id="planBack" className={INPUT} value={form.until} onChange={(e) => change({ until: e.target.value })}>
+                  <option value="">No time limit</option>
+                  <option value="sunset">Before sunset</option>
+                  {times.map((t) => <option key={t} value={t}>{t}</option>)}
+                </select>
+              </div>
+              {byTime && (
+                <>
+                  <div>
+                    <label className={LABEL} htmlFor="planDay">Date</label>
+                    <input id="planDay" type="date" className={INPUT} value={day} onChange={(e) => e.target.value && onStartDateTime(`${e.target.value}T${time}`)} />
+                  </div>
+                  <div>
+                    <label className={LABEL} htmlFor="planStart">Start</label>
+                    <select id="planStart" className={INPUT} value={time} onChange={(e) => onStartDateTime(`${day}T${e.target.value}`)}>
+                      {!times.includes(time) && <option value={time}>{time}</option>}
+                      {times.map((t) => <option key={t} value={t}>{t}</option>)}
+                    </select>
+                  </div>
+                  <p className={HINT + ' col-span-2 !mt-0'}>
+                    {form.until === 'sunset' && !start ? 'Set the start on the map to see the time of sunset.'
+                      : !back ? 'The sun does not set on this day there. Choose a time instead.'
+                        : hours < 0.25 ? `That leaves no time to walk: ${form.until === 'sunset' ? `hiking stops at ${clock(back)}, before sunset` : 'the end is before the start'}.`
+                          : `${hm(hours)} available${form.until === 'sunset' ? `, until ${clock(back)} (${stopBeforeSunset} min before sunset)` : ''}. Routes are measured at your own pace, breaks and climbs included.`}
+                  </p>
+                </>
+              )}
+              <p className={HINT + ' col-span-2 !mt-0'}>
+                {type !== 'loop' ? `All three can be left empty.${type === 'back' ? ' They count for out and back together.' : ''}`
+                  : maxKm ? 'The loop comes as close to the length or time as the paths and the ascent allow.'
+                    : 'Without a length or time, the loop is planned around the waypoints, as short as they allow.'}
+              </p>
+            </div>
 
             <Select id="planRoads" label="Walking along roads" options={ROADS} value={form.roads} onChange={(roads) => change({ roads })} />
             <div role="group" aria-labelledby="planKinds">
@@ -516,21 +643,9 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
 
             {large && !progress && <p className="text-sm text-amber-800">This is a large area. Loading its map can take several minutes, and may be too much for a phone. The smallest streets are left out.</p>}
             {!online && <p className="text-sm text-amber-800">Planning a route needs the internet.</p>}
-            {progress ? (
-              <div className="flex items-center gap-3">
-                <span className="inline-block h-5 w-5 shrink-0 animate-spin rounded-full border-2 border-emerald-600 border-r-transparent" />
-                <span className="flex-1 text-sm text-slate-700" aria-live="polite">{progressText}</span>
-                <button type="button" className={BTN_SECONDARY + ' !py-2'} onClick={() => { cancelPlan(); setProgress(null); }}>Cancel</button>
-              </div>
-            ) : (
-              <button type="button" className={BTN_PRIMARY} disabled={!ready} onClick={() => run()}>Find routes</button>
-            )}
-            {error && (
-              <p className="text-sm text-red-700">
-                {ERRORS[error.code] ?? ERRORS.load}
-                {error.code === 'load' && error.detail && <span className="block text-xs text-slate-500 mt-1 break-words">{error.detail}</span>}
-              </p>
-            )}
+            {start && !planable && type === 'loop' && <p className="text-sm text-amber-800">Add at least one waypoint on the map, or enter a length or time.</p>}
+            {progress && !others ? progressBox : <button type="button" className={BTN_PRIMARY} disabled={!ready || Boolean(progress)} onClick={() => run()}>Find routes</button>}
+            {!others && errorBox}
           </div>
 
           {result && route && (
@@ -543,7 +658,7 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
                 </div>
               )}
               {result.type === 'loop' && result.routes.every((r) => r.short) && (
-                <p className="mb-2 text-sm text-amber-800">No loop close to {result.byTime ? 'the time you have' : `${result.req.limit.km} km`} was found from here. These are the longest.</p>
+                <p className="mb-2 text-sm text-amber-800">No loop close to {[result.req.limit.km && `${result.req.limit.km} km`, result.byTime && 'the time you have'].filter(Boolean).join(' or ')} was found. These are the longest.</p>
               )}
               {roadsEverywhere && (
                 <div className="mb-3 flex items-center gap-3 text-sm text-amber-800">
@@ -551,20 +666,31 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
                   <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3 shrink-0'} disabled={!ready || Boolean(progress)} onClick={moveStart}>Find a better start within 3 km</button>
                 </div>
               )}
-              {result.moved.map((p, i) => p.m > 100 && (i > 0 || !(result.req.startWithin > 0)) && (
-                <p key={i} className="mb-2 text-sm text-amber-800">
-                  The {!i ? 'start' : result.type === 'back' ? 'turning point' : 'finish'} was moved {metresText(p.m)} to the nearest path that may be walked{p.military && ', because the chosen point is inside a mapped military area'}.
+              {result.moved.map((p) => p.m > 100 && (p.what !== 'start' || !(result.req.startWithin > 0)) && (
+                <p key={p.n} className="mb-2 text-sm text-amber-800">
+                  {p.what === 'waypoint' ? `Waypoint ${p.n}` : `The ${p.what === 'start' ? 'start' : result.type === 'back' ? 'turning point' : 'finish'}`} was moved {metresText(p.m)} to the nearest path that may be walked{p.military && ', because the chosen point is inside a mapped military area'}.
                 </p>
               ))}
               <div className="grid gap-2">
                 {result.routes.map((r, i) => <RouteCard key={i} route={r} index={i} chosen={i === chosen} onChoose={() => setChosen(i)} type={result.type} mixed={!result.routes.every((x) => x.short)} byTime={result.byTime} start={new Date(result.startAt)} back={result.type === 'direct' ? 'arrive' : 'back'} />)}
               </div>
+              {!outdated && (
+                <div className="mt-3 grid gap-2">
+                  {progress && others ? progressBox : (
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3'} disabled={!ready || Boolean(progress)} onClick={() => run({ more: true })}>Show other routes</button>
+                      {result.before && <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3'} onClick={() => { setResult(result.before); setChosen(0); setName(null); setError(null); }}>Back to the routes before</button>}
+                    </div>
+                  )}
+                  {others && errorBox}
+                </div>
+              )}
               <div className="mt-3 flex items-center gap-3 text-sm text-slate-600">
                 <p className="flex-1" aria-live="polite">
                   {editing ? 'Changing the route…' : 'Change the chosen route: drag its line on the map. On a phone, tap the line first, then drag the white dot.'}
                 </p>
                 {route.earlier.length > 0 && !editing && (
-                  <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3 shrink-0'} onClick={() => { setEditError(''); setEdits((n) => n + 1); putRoute(route.earlier[route.earlier.length - 1]); }}>Undo</button>
+                  <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3 shrink-0'} onClick={() => { setEditError(''); setEdits((n) => n + 1); putRoute(route.earlier[route.earlier.length - 1]); }}>Undo route change</button>
                 )}
               </div>
               {editError && <p className="mt-2 text-sm text-red-700">{editError}</p>}

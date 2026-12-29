@@ -1,9 +1,9 @@
 // Background worker of the hike planner (#107): loads the map data, builds the network and searches routes,
 // so the screen stays usable. Messages in: { type: 'plan', id, req },
-// with `edit` to change one route by hand (#108), and { type: 'cancel' }.
+// with `edit` to change one route by hand (#108), or `seen` (tracks) to get other routes than those, and { type: 'cancel' }.
 // Messages out: { id, type: 'progress' | 'result' | 'error', ... }.
 
-import { addElements, buildGraph, createStore, inMilitaryArea } from './router.js';
+import { addElements, buildGraph, createStore, fromTrack, inMilitaryArea } from './router.js';
 import { boxesOf, cellsAlong, cellsFor, loadCells, loadParking } from './routeData.js';
 import { heightAt, loadHeights, onlineHeights, profile, samplePlaces } from './elevation.js';
 import { PlanError, changeRoute, describe, findDirect, findLoops } from './routeSearch.js';
@@ -47,7 +47,7 @@ async function change(id, req, edit, signal) {
   return { route: describe(graph, r, req) };
 }
 
-async function plan(id, req, signal) {
+async function plan(id, req, seen, signal) {
   const onProgress = (p) => postMessage({ id, type: 'progress', ...p });
   let parking = [];
   if (req.startWithin > 0) {
@@ -57,6 +57,8 @@ async function plan(id, req, signal) {
   }
   const search = async (widen) => {
     const ctx = { ...await prepare(cellsFor(req, widen), req, signal, onProgress), parking };
+    // Routes shown before that the person wants others than
+    ctx.seen = seen.map((track) => fromTrack(graph, track)).filter((x) => x?.length);
     onProgress({ stage: 'search', found: 0 });
     const find = req.type === 'loop' ? findLoops : findDirect;
     let found = await find(graph, req, ctx);
@@ -66,7 +68,7 @@ async function plan(id, req, signal) {
       const fastest = Math.min(...found.routes.map((r) => r.hours));
       if (req.type === 'loop' && req.limit.hours && fastest > req.limit.hours) {
         const less = (0.95 * req.limit.hours) / fastest;
-        found = await find(graph, { ...req, limit: { hours: req.limit.hours * less }, maxKm: req.maxKm * less }, ctx);
+        found = await find(graph, { ...req, limit: { ...req.limit, hours: req.limit.hours * less }, maxKm: req.maxKm * less }, ctx);
         await addClimb(found.routes, req, signal, onProgress);
       }
     }
@@ -82,8 +84,8 @@ async function plan(id, req, signal) {
   }
   return {
     routes: found.routes.map((r) => describe(graph, r, req)),
-    // How far start and finish were moved to reach a path that may be walked, and whether that is because of a military area
-    moved: found.places.map((p, i) => ({ m: p.m, military: inMilitaryArea(store, ...(i ? req.finish : req.start)) })),
+    // How far the points were moved to reach a path that may be walked, and whether that is because of a military area
+    moved: found.moved.map(({ what, n, at, m }) => ({ what, n, m, military: inMilitaryArea(store, ...at) })),
   };
 }
 
@@ -91,15 +93,15 @@ onmessage = async ({ data }) => {
   if (data.type === 'cancel') { current?.stop.abort(); return; }
   current?.stop.abort();
   const stop = new AbortController();
-  const { id, req, edit } = data;
+  const { id, req, edit, seen } = data;
   current = { id, stop };
   try {
-    postMessage({ id, type: 'result', ...await (edit ? change(id, req, edit, stop.signal) : plan(id, req, stop.signal)) });
+    postMessage({ id, type: 'result', ...await (edit ? change(id, req, edit, stop.signal) : plan(id, req, seen ?? [], stop.signal)) });
   } catch (e) {
     if (stop.signal.aborted) return;
     let code = e instanceof PlanError ? e.code : 'load';
-    if (e instanceof PlanError && !edit && [req.start, req.finish].some((p) => p && inMilitaryArea(store, ...p))) code = 'military';
-    postMessage({ id, type: 'error', code, detail: e.message });
+    if (e instanceof PlanError && !edit && [req.start, req.finish, ...req.waypoints].some((p) => p && inMilitaryArea(store, ...p))) code = 'military';
+    postMessage({ id, type: 'error', code, n: e.n, detail: e.message });
   } finally {
     if (current?.id === id) current = null;
   }
