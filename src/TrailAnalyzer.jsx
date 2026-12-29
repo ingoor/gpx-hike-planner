@@ -3681,11 +3681,9 @@ export default function TrailAnalyzer() {
         </dl>
       </Card> : noRoute}
       {settingsBox('Speed, breaks and pack', `${movingSpeed.toFixed(1)} km/h, ${packWeight} kg`, <>{speedGroup}{weightGroup}</>)}
-      <div className={box1}>
-        <div className="">
-          <label className="block font-semibold mb-1" htmlFor="paramSetPlan">Parameter set</label>
+      <SettingsFold title="Parameter set" now={`${activeSet}${paramsChanged ? ', changed' : ''}`}>
           <div className="flex items-center gap-2">
-            <select id="paramSetPlan" className={INPUT + ' flex-1'} disabled={readOnly} value={activeSet} onChange={(e) => applyParamSet(e.target.value)}>
+            <select aria-label="Parameter set" className={INPUT + ' flex-1'} disabled={readOnly} value={activeSet} onChange={(e) => applyParamSet(e.target.value)}>
               {setNames(paramSets).map((n) => <option key={n} value={n}>{n}</option>)}
             </select>
             {/* Opens Hike Plan Parameters (#70) */}
@@ -3699,8 +3697,7 @@ export default function TrailAnalyzer() {
           <p className={HINT}>
             The Hike Plan Parameters (speed, breaks, pack, water…) used for the plan.{paramsChanged && ' Changed since the set was chosen.'}
           </p>
-        </div>
-      </div>
+      </SettingsFold>
       {has && recorded && (
         <Card title="Planned vs Actual">
           <ActualVsPlanned
