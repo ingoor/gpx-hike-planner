@@ -2,9 +2,7 @@
 // (routePlan.js), and its online data (weather, water, resupply, countries).
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { reverseAnalysis, waterPointsAlongTrail } from './trail.js';
-import { loadPlanWeather, planDaylight, planDays, planFinish, planTiming } from './routePlan.js';
-import { findKeySections } from './climbs.js';
-import { trailProfile } from './weather.js';
+import { loadPlanWeather, planRoute } from './routePlan.js';
 import { fetchWaterPoints } from './water.js';
 import { fetchResupply, PLACE_MAX_M, RESUPPLY_MAX_M } from './resupply.js';
 import { loadIsraelWater, trailInIsrael } from './israelWater.js';
@@ -30,18 +28,21 @@ async function loadPoints({ points, offline, saved, online, israel, limitMs, max
   }
 }
 
-// second: { analysis (as in the file), reversed, water, resupply (points saved with its plan, or null) } or null
-export function useSecondRoute(second, { pace, dayRules, refreshKey, waterOffline, resupplyOffline, limitMs }) {
+// second: { analysis (as in the file), reversed, water, resupply (points saved with its plan, or null) } or null.
+// A plan with its own settings (planItems.js) also has rules, used instead of those of the open trail, dayEnds (typed
+// day ends) and netRef (its saved weather).
+export function useSecondRoute(second, shared) {
+  const { refreshKey, limitMs } = shared;
+  const { pace, dayRules, waterOffline, resupplyOffline } = second?.rules ?? shared;
   const file = second?.analysis ?? null;
   const reversed = Boolean(second?.reversed);
   const analysis = useMemo(() => (file && reversed ? reverseAnalysis(file) : file), [file, reversed]);
-  const timing = useMemo(() => (analysis ? planTiming(analysis, pace) : null), [analysis, pace]);
-  const dayPlan = useMemo(() => (timing ? planDays(analysis, timing, dayRules) : null), [analysis, timing, dayRules]);
-  const daylight = useMemo(() => (dayPlan ? planDaylight(dayPlan.legs, dayRules.stopBeforeSunset) : []), [dayPlan, dayRules]);
-  const keySections = useMemo(() => (analysis ? findKeySections(analysis.points, analysis.slopes) : null), [analysis]);
-  const t = useMemo(() => (timing ? trailProfile(analysis.points, timing.hours, timing.timeAt).t : null), [analysis, timing]);
+  const dayEnds = reversed ? undefined : second?.dayEnds;
+  const plan = useMemo(() => (analysis ? planRoute(analysis, { pace, dayRules, dayEnds }) : null), [analysis, pace, dayRules, dayEnds]);
+  const dayPlan = plan?.dayPlan;
 
-  const netRef = useRef({ weather: {} });
+  const sharedNet = useRef({ weather: {} });
+  const netRef = second?.netRef ?? sharedNet;
   const [dayWeather, setDayWeather] = useState(NO_WEATHER);
   useEffect(() => {
     const controller = new AbortController();
@@ -53,7 +54,7 @@ export function useSecondRoute(second, { pace, dayRules, refreshKey, waterOfflin
         .catch((e) => { if (e.name !== 'AbortError') setDayWeather({ status: 'error', days: [] }); });
     }, 800);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [dayPlan, refreshKey]);
+  }, [dayPlan, refreshKey, netRef]);
 
   const [waterPoints, setWaterPoints] = useState(IDLE);
   const [resupply, setResupply] = useState(IDLE);
@@ -97,8 +98,7 @@ export function useSecondRoute(second, { pace, dayRules, refreshKey, waterOfflin
   const own = (r, none) => (r.for === file ? r : none);
   const lands = own(countries, { status: 'loading', list: [] });
   return {
-    analysis, timing, dayPlan, daylight, keySections, t, dayWeather,
-    finishAt: planFinish(daylight, timing),
+    ...plan, dayWeather,
     waterPoints: flip(own(waterPoints, IDLE)), resupply: flip(own(resupply, IDLE)),
     countries: reversed ? { ...lands, list: [...lands.list].reverse() } : lands,
   };

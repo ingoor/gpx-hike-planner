@@ -1,33 +1,23 @@
 // Compare tab: the open trail (A) against a second one (B). Which route to hike and why, all results side by
 // side, both on one map and one elevation profile, and a ghost race: two hikers walking both routes at once.
-// Routes found in the Route step can be three (C).
+// Routes found in the Route step, and plans ticked in Start, can be three (C).
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { CircleMarker, MapContainer, Marker, Polyline, ScaleControl, TileLayer, Tooltip as MapTooltip, useMap } from 'react-leaflet';
+import { CircleMarker, MapContainer, Marker, Polyline, ScaleControl, TileLayer, Tooltip as MapTooltip } from 'react-leaflet';
 import L from 'leaflet';
 import {
-  HIKER_STATE, cautions, compareRows, criteriaFor, hikerAt, indexFrom, judgeAll, plannedHiker, raceTimes, recordedHiker, routeSummary, sharedPath,
+  HIKER_STATE, cautions, compareRows, criteriaFor, hikerAt, indexFrom, judgeAll, plannedHiker, fromOwnStart, raceTimes, recordedHiker, routeSummary, sharedPath,
 } from './compare.js';
 import { SLOPE_LEGEND, formatDateTime, hm, waterL } from './trail.js';
 import { BTN_SECONDARY, CARD, DifficultyBadge, Section } from './ui.jsx';
+import { COLOR, FitBoth, LETTER, RouteBadge, segmentLines, sidesOf } from './compareParts.jsx';
+import BestOfBoth from './BestOfBoth.jsx';
 
-// Route colours: told apart with every kind of colour blindness, on light and dark backgrounds
-const COLOR = { a: '#2563eb', b: '#ea580c', c: '#0f9d77' };
-const LETTER = { a: 'A', b: 'B', c: 'C' };
-const sidesOf = (routes) => ['a', 'b', 'c'].filter((side) => routes[side]);
 const eachSide = (sides, fn) => Object.fromEntries(sides.map((side) => [side, fn(side)]));
 // Markers close to each other stand side by side: how far each is moved, in marker widths. near(i, j): the two would overlap
 const spread = (n, near) => Array.from({ length: n }, (_, i) => {
   const group = Array.from({ length: n }, (_x, j) => j).filter((j) => j === i || near(i, j));
   return group.indexOf(i) - (group.length - 1) / 2;
 });
-
-function RouteBadge({ side, className = '' }) {
-  return (
-    <span className={`inline-flex shrink-0 items-center justify-center w-5 h-5 rounded-full text-xs font-bold ${className}`} style={{ background: COLOR[side], color: '#fff' }}>
-      {LETTER[side]}
-    </span>
-  );
-}
 
 // ---------- Choosing the second trail ----------
 function ChooseSecond({ plans, busy, error, onFile, onPlan, onCancel }) {
@@ -248,27 +238,6 @@ const hikerIcon = (side, moved) => L.divIcon({
 const HIKER_ICONS = Object.fromEntries(Object.keys(COLOR).map((side) => [side, Object.fromEntries([-1, -0.5, 0, 0.5, 1].map((moved) => [moved, hikerIcon(side, moved)]))]));
 const WEIGHTS = { 2: [7, 3], 3: [11, 7, 3] };
 
-function FitBoth({ bounds }) {
-  const map = useMap();
-  useEffect(() => { map.fitBounds(bounds, { padding: [24, 24], animate: false }); }, [map, bounds]);
-  useEffect(() => {
-    const observer = new ResizeObserver(() => map.invalidateSize());
-    observer.observe(map.getContainer());
-    return () => observer.disconnect();
-  }, [map]);
-  return null;
-}
-
-// One line for each recorded segment, so gaps stay open
-function segmentLines(points) {
-  const lines = [];
-  points.forEach((p, i) => {
-    if (i === 0 || p.segment !== points[i - 1].segment) lines.push([]);
-    lines[lines.length - 1].push([p.lat, p.lon]);
-  });
-  return lines;
-}
-
 const CompareMap = React.memo(function CompareMap({ routes, names, tiles, hikers, hover }) {
   const sides = sidesOf(routes);
   const n = sides.length;
@@ -464,7 +433,7 @@ function raceLine(pos) {
   return `${join([list[0].name, list[1].name])} have done the same share of their route, and are ahead of ${list[2].name}.`;
 }
 
-function MapAndRace({ routes, names, tiles }) {
+function MapAndRace({ routes, names, tiles, ownSettings }) {
   const [xUnit, setXUnit] = useState('km');
   const [hover, setHover] = useState(null);
   const sides = sidesOf(routes);
@@ -476,13 +445,18 @@ function MapAndRace({ routes, names, tiles }) {
   const analysisC = routes.c?.analysis;
   const dayPlanC = routes.c?.dayPlan;
   const tC = routes.c?.t;
+  // Plans with different start times race from the start of each one, not by the clock
+  const starts = sides.map((side) => routes[side].dayPlan.legs[0].start.getTime());
+  const apart = starts.some((x) => x !== starts[0]);
+  const sinceStart = recordedPace || apart;
   const hikers = useMemo(() => {
-    const hiker = (r) => (recordedPace ? recordedHiker(r.analysis) : plannedHiker({ analysis: r.analysis, dayPlan: r.dayPlan, t: r.t }));
+    const planned = (r) => { const h = plannedHiker({ analysis: r.analysis, dayPlan: r.dayPlan, t: r.t }); return apart ? fromOwnStart(h) : h; };
+    const hiker = (r) => (recordedPace ? recordedHiker(r.analysis) : planned(r));
     return {
       a: hiker({ analysis: a.analysis, dayPlan: a.dayPlan, t: a.t }), b: hiker({ analysis: b.analysis, dayPlan: b.dayPlan, t: b.t }),
       ...(analysisC && { c: hiker({ analysis: analysisC, dayPlan: dayPlanC, t: tC }) }),
     };
-  }, [recordedPace, a.analysis, a.dayPlan, a.t, b.analysis, b.dayPlan, b.t, analysisC, dayPlanC, tC]);
+  }, [recordedPace, apart, a.analysis, a.dayPlan, a.t, b.analysis, b.dayPlan, b.t, analysisC, dayPlanC, tC]);
   const race = useMemo(() => raceTimes(Object.values(hikers)), [hikers]);
   const length = race.end - race.start;
 
@@ -536,7 +510,7 @@ function MapAndRace({ routes, names, tiles }) {
             {playing ? 'Pause' : ms >= length ? 'Play again' : ms > 0 ? 'Continue' : 'Start the ghost race'}
           </button>
           <span className="font-semibold text-slate-900 tabular-nums">
-            {recordedPace ? `After ${hm(Math.round(ms / 60000))}` : formatDateTime(new Date(now))}
+            {sinceStart ? `After ${hm(Math.round(ms / 60000))}` : formatDateTime(new Date(now))}
           </span>
           <label className="ml-auto text-sm text-slate-600 inline-flex items-center gap-2">Playback
             <select className="border border-slate-300 rounded-lg px-2 py-1 bg-white" value={speed} onChange={(e) => setSpeed(Number(e.target.value))}>
@@ -545,7 +519,7 @@ function MapAndRace({ routes, names, tiles }) {
           </label>
         </div>
         <input type="range" className="w-full mt-3 accent-emerald-600" min={0} max={length} step={60000} value={ms} aria-label="Race time"
-          aria-valuetext={recordedPace ? `After ${hm(Math.round(ms / 60000))}` : formatDateTime(new Date(now))}
+          aria-valuetext={sinceStart ? `After ${hm(Math.round(ms / 60000))}` : formatDateTime(new Date(now))}
           onChange={(e) => setClock({ for: hikers, ms: Number(e.target.value), playing: false })} />
         <div className={`grid gap-2 mt-1 ${three ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
           {sides.map((side) => (
@@ -565,7 +539,7 @@ function MapAndRace({ routes, names, tiles }) {
             <button type="button" aria-pressed={recordedPace} className={pill(recordedPace)} onClick={() => setAsRecorded(true)}>As recorded</button>
           </div>
         )}
-        {!recordedPace && <p className="text-xs text-slate-500 mt-2">{three ? 'All' : 'Both'} hikers start at the planned start time and walk at your planned pace; breaks are spread along the way.</p>}
+        {!recordedPace && <p className="text-xs text-slate-500 mt-2">{apart ? 'Each hiker starts when their own plan starts, and the clock shows the time since then.' : `${three ? 'All' : 'Both'} hikers start at the planned start time.`} They walk at {ownSettings ? 'the pace of their plan' : 'your planned pace'}; breaks are spread along the way.</p>}
       </div>
 
       <div className="mt-5 flex flex-wrap items-center gap-2 mb-2">
@@ -582,9 +556,11 @@ function MapAndRace({ routes, names, tiles }) {
 }
 
 // ---------- The tab ----------
-// foot: for routes found in the Route step, what to do next; they are chosen above the tab then
+// foot: for routes found in the Route step and plans ticked in Start, what to do next; they are chosen outside the tab then
+// settings: for plans that keep their own settings, the card that shows them
+// rulesOf(side): { pace, dayRules } of a route; onReverse(side): walks a route the other way, where canReverse(side)
 // routes: { a, b, c? } as routeSummary needs them (b null until a second trail is chosen), with t for the race
-export default function CompareTab({ routes, names, tiles, plans, busy, error, reversed, onFile, onPlan, onReverse, onRemove, onOpenSecond, foot = null }) {
+export default function CompareTab({ routes, names, tiles, plans, busy, error, reversed, rulesOf, waterMaxM, canReverse, onFile, onPlan, onReverse, onRemove, onOpenSecond, onOpenMix, settings = null, foot = null }) {
   const [keys, setKeys] = useState([]);
   const [changing, setChanging] = useState(false);
   const { a, b, c } = routes;
@@ -611,15 +587,20 @@ export default function CompareTab({ routes, names, tiles, plans, busy, error, r
         <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
           <span className="inline-flex items-center gap-2 min-w-0"><RouteBadge side="b" /><span className="break-words min-w-0">{names.b}{reversed && ' (other direction)'}</span></span>
           <button type="button" className={link} onClick={() => setChanging(true)}>Change</button>
-          <button type="button" className={link} onClick={onReverse}>Switch direction</button>
+          <button type="button" className={link} onClick={() => onReverse('b')}>Switch direction</button>
           <button type="button" className={link} onClick={onRemove}>Remove</button>
         </span>
       </div>}
+      {settings}
       {sameRoute && <p className="rounded-xl bg-sky-50 border border-sky-200 text-sky-900 text-sm px-3 py-2">{foot ? 'These routes' : 'Both files'} follow almost the same path, so most results are close to each other.</p>}
       <Answer sums={sums} names={names} keys={keys} onKeys={setKeys} loading={loading} />
       <Section title="Side by Side" className={CARD}><SideBySide groups={compareRows(sums, shared)} names={names} sides={sides} /></Section>
       <Section title="Map, Profile and Ghost Race" className={CARD}>
-        {sides.every((side) => routes[side].dayPlan.legs.length > 0) ? <MapAndRace routes={routes} names={names} tiles={tiles} /> : <p>Set a start date and time first.</p>}
+        {sides.every((side) => routes[side].dayPlan.legs.length > 0) ? <MapAndRace routes={routes} names={names} tiles={tiles} ownSettings={Boolean(settings)} /> : <p>Set a start date and time first.</p>}
+      </Section>
+      <Section title="Best of Both Route" className={CARD}>
+        <BestOfBoth routes={routes} sums={sums} names={names} tiles={tiles} keys={keys} rulesOf={rulesOf} waterMaxM={waterMaxM} ownSettings={Boolean(settings)}
+          canReverse={canReverse} onReverse={onReverse} onOpen={onOpenMix} />
       </Section>
       <Section title="Steepness" className={CARD}><Steepness sums={sums} names={names} /></Section>
       {sides.some((side) => sums[side].days > 1) && <Section title="Days Side by Side" className={CARD}><DayByDay routes={routes} /></Section>}

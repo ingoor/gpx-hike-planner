@@ -4,12 +4,14 @@ import { MAX_RECENT_PLANS, storageProtected } from './savedPlans.js';
 import { backupFileName, buildBackup } from './planBackup.js';
 import { downloadBlob } from './gpxExport.js';
 import { formatDateTime } from './trail.js';
+import { PlanTick, TickHint } from './ComparePlans.jsx';
 
 const ICON = { viewBox: '0 0 24 24', className: 'w-5 h-5', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true };
 export const Bookmark = ({ filled }) => <svg {...ICON} fill={filled ? 'currentColor' : 'none'}><path d="M6 4h12v16l-6-4-6 4z" /></svg>;
 const SMALL = 'px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40';
 
-function PlanRow({ plan: p, busy, onOpen, onKeep, onDelete }) {
+// ticked: ids of the plans to compare, or null when there is nothing to compare with
+function PlanRow({ plan: p, busy, ticked, onTick, onOpen, onKeep, onDelete }) {
   const [asking, setAsking] = useState(false);
   const name = p.trailName || p.fileName;
   if (asking) {
@@ -23,7 +25,8 @@ function PlanRow({ plan: p, busy, onOpen, onKeep, onDelete }) {
   }
   return (
     <li className="flex items-center">
-      <button type="button" className="flex-1 min-w-0 text-left px-4 py-3 hover:bg-emerald-50" onClick={() => onOpen(p)} disabled={busy}>
+      {ticked && <PlanTick name={name} on={ticked.includes(p.id)} count={ticked.length} onToggle={() => onTick(p.id)} />}
+      <button type="button" className={`flex-1 min-w-0 text-left ${ticked ? 'pl-2 pr-4' : 'px-4'} py-3 hover:bg-emerald-50`} onClick={() => onOpen(p)} disabled={busy}>
         <span className="block font-medium text-slate-900 truncate">{name}</span>
         <span className="block text-xs text-slate-500">
           {p.distanceKm.toFixed(1)} km · {p.days} {p.days === 1 ? 'day' : 'days'}
@@ -57,7 +60,7 @@ function PlanList({ title, hint, plans, ...actions }) {
   );
 }
 
-export default function PlanLists({ plans, busy, note, setNote, onOpen, onKeep, onDelete, onRestore }) {
+export default function PlanLists({ plans, busy, note, setNote, onOpen, onKeep, onDelete, onRestore, ticked, onTick, onClearTicks }) {
   const [making, setMaking] = useState(false);
   const [safe, setSafe] = useState(null); // whether the browser promised to keep the plans; null: not known
   useEffect(() => {
@@ -83,11 +86,13 @@ export default function PlanLists({ plans, busy, note, setNote, onOpen, onKeep, 
   };
   const saved = plans.filter((p) => p.saved);
   const recent = plans.filter((p) => !p.saved);
-  const actions = { busy, onOpen, onKeep, onDelete };
+  const comparable = plans.length > 1;
+  const actions = { busy, onOpen, onKeep, onDelete, onTick, ticked: comparable ? ticked : null };
   return (
     <>
       {plans.length > 0 && (
         <>
+          {comparable && <TickHint count={ticked.length} onClear={onClearTicks} />}
           <PlanList title="Saved" plans={saved} {...actions}
             hint={saved.length ? 'Kept until you delete them.' : 'Press the bookmark beside a recent plan to keep it here.'} />
           {recent.length > 0 && (
