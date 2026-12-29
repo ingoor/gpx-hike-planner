@@ -505,7 +505,7 @@ function RouteDetails({ route }) {
 // pace: { movingSpeed, packWeight, bodyWeight, packSlowdown, breakPerKm, breakPer100m, packBreakRate } from Hike Plan Parameters
 // session: see firstDraft. current: the route Details and Results are about, currentName: its name.
 // recorded: the loaded file is a recorded hike. heightsFound: its heights were looked up. note: shown on top (a shared, read-only plan)
-export default function PlanHike({ session, prepared, current, currentName, recorded, heightsFound, note, pace, startDateTime, onStartDateTime, stopBeforeSunset, times, baseLayer, onBaseLayer, online, onShown, onOpen, onSave, onCompare, onBack, ref }) {
+export default function PlanHike({ session, prepared, current, currentName, recorded, heightsFound, note, pace, startDateTime, onStartDateTime, stopBeforeSunset, times, baseLayer, onBaseLayer, online, onShown, onOpen, onSave, onCompare, ref }) {
   const { loaded } = session;
   const [first] = useState(() => firstDraft(session));
   const [form, setForm] = useState(first.form);
@@ -1244,7 +1244,6 @@ export default function PlanHike({ session, prepared, current, currentName, reco
           </div>
         </div>
       </div>
-      <button type="button" className="mt-3 text-sm text-slate-600 underline" onClick={onBack}>← Back to the start</button>
       {asking && (
         <div className="fixed inset-0 z-[3000] bg-black/40 flex items-end sm:items-center justify-center" onClick={() => setAsking(null)}>
           <div role="dialog" aria-modal="true" aria-labelledby="oldRouteTitle" className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl shadow-xl p-4 sm:p-6" onClick={(e) => e.stopPropagation()}>

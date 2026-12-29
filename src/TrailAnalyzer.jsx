@@ -4535,7 +4535,6 @@ export default function TrailAnalyzer() {
             onOpen={planRouteFound}
             onSave={saveRoute}
             onCompare={compareFound}
-            onBack={() => setStep(STEP.start)}
           />
         )}
         {step === STEP.details && stepPlan}
