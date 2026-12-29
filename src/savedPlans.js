@@ -1,10 +1,12 @@
 // Saved plans (#43): the trail file and every setting, kept in this browser only (IndexedDB).
-// Nothing leaves the device. A plan's id is the file name and size, so the same file updates one entry.
+// Nothing leaves the device, unless the person pairs it with another one (sync.js). A plan's id is the file name and size, so the same file updates one entry.
 //
 // Two lists: "Recent" is filled automatically and keeps the newest MAX_RECENT_PLANS; "Saved" holds the plans the
 // person chose to keep, which are never deleted automatically. Saved plans are in a database of their own: earlier
 // versions of the app, which share this storage, delete everything but the newest 20 plans in the first one.
 // Do not rename the databases: existing plans would disappear.
+
+import { markGone } from './syncStore.js';
 
 const RECENT_DB = 'gpx-hike-planner';
 const SAVED_DB = 'gpx-hike-planner-saved';
@@ -45,6 +47,11 @@ function inTurn(fn) {
   last = next.catch(() => {});
   return next;
 }
+
+// Told after the person's changes (not after those that came from another device), so that they can be synced
+const listeners = new Set();
+export function onPlansChanged(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; }
+const changed = () => listeners.forEach((listener) => listener());
 
 export const planId = (fileName, size) => `${fileName}|${size}`;
 
@@ -96,6 +103,7 @@ export function savePlan(plan) {
         await put(RECENT_DB, [plan]);
         await trimRecent();
       }
+      changed();
       return true;
     } catch {
       return false;
@@ -115,9 +123,11 @@ export function setPlanSaved(id, saved) {
         await remove(RECENT_DB, [id]);
       } else {
         await put(RECENT_DB, [{ ...plan, saved: false, savedAt: Date.now() }]);
+        await markGone(id, 'unsaved');
         await remove(SAVED_DB, [id]);
         await trimRecent();
       }
+      changed();
       return true;
     } catch {
       return false;
@@ -128,8 +138,10 @@ export function setPlanSaved(id, saved) {
 export function deletePlan(id) {
   return inTurn(async () => {
     // ignore errors: nothing to delete
+    if ((await all(SAVED_DB).catch(() => [])).some((p) => p.id === id)) await markGone(id, 'deleted');
     await remove(SAVED_DB, [id]).catch(() => {});
     await remove(RECENT_DB, [id]).catch(() => {});
+    changed();
   });
 }
 
@@ -159,7 +171,33 @@ export function addPlans(plans) {
     await put(SAVED_DB, toSaved.map((p) => ({ ...p, saved: true })));
     await remove(RECENT_DB, toSaved.map((p) => p.id));
     await put(RECENT_DB, toRecent.map((p) => ({ ...p, saved: false })));
+    changed();
     return count;
+  });
+}
+
+// For sync.js: both lists, or an error when they cannot be read (an empty list must mean that there are no plans)
+export const readPlans = () => inTurn(readBoth);
+
+// For sync.js: a change from another device. change: { put: plan } for the saved list, or { gone: 'deleted' | 'unsaved' },
+// and copies: plans to add. Does nothing and returns false when plan `id` is not the version saved at `seen` any more
+// (null: not here).
+export function applySynced(id, seen, { put: plan = null, gone = null, copies = [] }) {
+  return inTurn(async () => {
+    const { saved, recent } = await readBoth();
+    const mine = [...saved, ...recent].find((p) => p.id === id);
+    if ((mine?.savedAt ?? null) !== seen) return false;
+    await put(SAVED_DB, copies.filter((p) => p.saved));
+    await put(RECENT_DB, copies.filter((p) => !p.saved));
+    if (plan) {
+      await put(SAVED_DB, [{ ...plan, saved: true }]);
+      await remove(RECENT_DB, [id]);
+    } else if (gone) {
+      if (gone === 'unsaved' && mine) await put(RECENT_DB, [{ ...mine, saved: false }]);
+      await remove(SAVED_DB, [id]);
+    }
+    await trimRecent();
+    return true;
   });
 }
 
