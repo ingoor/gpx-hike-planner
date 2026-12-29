@@ -5,6 +5,7 @@
 import { OfflineError, isOnline, netFetch, reachable } from './connection.js';
 import { OVERPASS_URLS } from './water.js';
 import { metres } from './router.js';
+import { FRESH_MS, readCells, storedCells } from './offlineArea.js';
 
 export const CELL = 0.05; // degrees, about 5.5 km north-south and 4.7 km east-west in Israel
 export const FULL_CELLS = 50; // up to this many cells every kind of way is loaded (about 1,250 km²)
@@ -83,6 +84,14 @@ export function cellsAlong(points, around, have, margin = NEAR_M / 2) {
     for (const y of [-1, 0, 1]) for (const x of [-1, 0, 1]) cells.set(key([lat + y * d, lon + (x * d) / Math.cos((lat * Math.PI) / 180)]), 'full');
   }
   return cells;
+}
+
+// Without a connection only stored parts of the map can be used. The margin around a change is left out where it is not
+// stored; cells that are `needed` stay, so that loading them says what is wrong. All are Maps of cells
+export async function withinReach(cells, needed, have) {
+  if (isOnline()) return cells;
+  const stored = await storedCells([...cells.keys()]);
+  return new Map([...cells].filter(([k]) => needed.has(k) || have.has(k) || stored.has(k)));
 }
 
 // Groups cells into rectangles, one request each: [{ box, cells, detail }]
@@ -189,7 +198,7 @@ export async function loadParking([lat, lon], radiusM, signal) {
 
 // The free servers are often busy for a moment: wait longer after each failure, then try the same part again
 const WAITS_S = [10, 20, 40];
-async function askPatiently(query, signal, onBytes, onWait) {
+export async function askPatiently(query, signal, onBytes, onWait) {
   for (let tries = 0; ; tries++) {
     try {
       return await ask(query, signal, onBytes);
@@ -210,8 +219,12 @@ async function askPatiently(query, signal, onBytes, onWait) {
 // Loads what is missing of `cells`. have: Map cell -> detail already loaded (updated here, part by part, so the next
 // try goes on after the last part that came in). An error carries { done, parts }.
 export async function loadCells(cells, have, addElements, signal, onProgress) {
-  const missing = new Map([...cells].filter(([k, d]) => have.get(k) !== d && have.get(k) !== 'full'));
-  const requests = requestsFor(missing);
+  const missingNow = () => new Map([...cells].filter(([k, d]) => have.get(k) !== d && have.get(k) !== 'full'));
+  // First what is stored on this device for use offline
+  const takeStored = (maxAge) => readCells([...missingNow().keys()], maxAge, (k, elements) => { addElements(elements); have.set(k, 'full'); });
+  await takeStored(isOnline() ? FRESH_MS : Infinity);
+  signal.throwIfAborted();
+  const requests = requestsFor(missingNow());
   let before = 0;
   for (let i = 0; i < requests.length; i++) {
     const { box, cells: keys, detail } = requests[i];
@@ -222,7 +235,11 @@ export async function loadCells(cells, have, addElements, signal, onProgress) {
     try {
       addElements(await askPatiently(networkQuery(box, detail), signal, tell, (seconds) => onProgress({ stage: 'wait', ...at, seconds })));
     } catch (e) {
-      if (!signal.aborted) Object.assign(e, { done: i, parts: requests.length });
+      if (signal.aborted) throw e;
+      // Older paths are better than none
+      await takeStored(Infinity);
+      if (!missingNow().size) return true;
+      Object.assign(e, { done: i, parts: requests.length });
       throw e;
     }
     before += size;

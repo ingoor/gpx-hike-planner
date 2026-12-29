@@ -5,13 +5,14 @@ import { backupFileName, buildBackup } from './planBackup.js';
 import { downloadBlob } from './gpxExport.js';
 import { formatDateTime } from './trail.js';
 import { PlanTick, TickHint } from './ComparePlans.jsx';
+import OfflineButton from './OfflineButton.jsx';
 
 const ICON = { viewBox: '0 0 24 24', className: 'w-5 h-5', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true };
 export const Bookmark = ({ filled }) => <svg {...ICON} fill={filled ? 'currentColor' : 'none'}><path d="M6 4h12v16l-6-4-6 4z" /></svg>;
 const SMALL = 'px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40';
 
 // ticked: ids of the plans to compare, or null when there is nothing to compare with
-function PlanRow({ plan: p, busy, ticked, onTick, onOpen, onKeep, onDelete }) {
+function PlanRow({ plan: p, busy, ticked, onTick, onOpen, onKeep, onDelete, offline, online, onDropOffline }) {
   const [asking, setAsking] = useState(false);
   const name = p.trailName || p.fileName;
   if (asking) {
@@ -24,24 +25,27 @@ function PlanRow({ plan: p, busy, ticked, onTick, onOpen, onKeep, onDelete }) {
     );
   }
   return (
-    <li className="flex items-center">
-      {ticked && <PlanTick name={name} on={ticked.includes(p.id)} count={ticked.length} onToggle={() => onTick(p.id)} />}
-      <button type="button" className={`flex-1 min-w-0 text-left ${ticked ? 'pl-2 pr-4' : 'px-4'} py-3 hover:bg-emerald-50`} onClick={() => onOpen(p)} disabled={busy}>
-        <span className="block font-medium text-slate-900 truncate">{name}</span>
-        <span className="block text-xs text-slate-500">
-          {p.distanceKm.toFixed(1)} km · {p.days} {p.days === 1 ? 'day' : 'days'}
-          {p.settings?.startDateTime && ` · start ${formatDateTime(new Date(p.settings.startDateTime))}`}
-        </span>
-        {p.readOnly && <span className="mt-1 inline-block text-xs rounded-full bg-sky-100 text-sky-900 px-2 py-0.5">Shared with you · read only</span>}
-      </button>
-      <button type="button" className={`px-3 py-3 hover:text-emerald-700 ${p.saved ? 'text-emerald-600' : 'text-slate-400'}`} disabled={busy}
-        onClick={() => onKeep(p.id, !p.saved)} aria-label={p.saved ? `Move ${name} back to Recent` : `Keep ${name} in Saved`} title={p.saved ? 'Move back to Recent' : 'Keep in Saved'}>
-        <Bookmark filled={p.saved} />
-      </button>
-      <button type="button" className="pl-2 pr-4 py-3 text-slate-400 hover:text-red-600" disabled={busy}
-        onClick={() => (p.saved ? setAsking(true) : onDelete(p.id))} aria-label={`Delete ${name}`} title="Delete">
-        <svg {...ICON} fill="none"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" /></svg>
-      </button>
+    <li>
+      <div className="flex items-center">
+        {ticked && <PlanTick name={name} on={ticked.includes(p.id)} count={ticked.length} onToggle={() => onTick(p.id)} />}
+        <button type="button" className={`flex-1 min-w-0 text-left ${ticked ? 'pl-2 pr-4' : 'px-4'} py-3 hover:bg-emerald-50`} onClick={() => onOpen(p)} disabled={busy}>
+          <span className="block font-medium text-slate-900 truncate">{name}</span>
+          <span className="block text-xs text-slate-500">
+            {p.distanceKm.toFixed(1)} km · {p.days} {p.days === 1 ? 'day' : 'days'}
+            {p.settings?.startDateTime && ` · start ${formatDateTime(new Date(p.settings.startDateTime))}`}
+          </span>
+          {p.readOnly && <span className="mt-1 inline-block text-xs rounded-full bg-sky-100 text-sky-900 px-2 py-0.5">Shared with you · read only</span>}
+        </button>
+        <button type="button" className={`px-3 py-3 hover:text-emerald-700 ${p.saved ? 'text-emerald-600' : 'text-slate-400'}`} disabled={busy}
+          onClick={() => onKeep(p.id, !p.saved)} aria-label={p.saved ? `Move ${name} back to Recent` : `Keep ${name} in Saved`} title={p.saved ? 'Move back to Recent' : 'Keep in Saved'}>
+          <Bookmark filled={p.saved} />
+        </button>
+        <button type="button" className="pl-2 pr-4 py-3 text-slate-400 hover:text-red-600" disabled={busy}
+          onClick={() => (p.saved ? setAsking(true) : onDelete(p.id))} aria-label={`Delete ${name}`} title="Delete">
+          <svg {...ICON} fill="none"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" /></svg>
+        </button>
+      </div>
+      <OfflineButton plan={p} offline={offline} online={online} onDrop={onDropOffline} className={`${ticked ? 'pl-11' : 'pl-4'} pr-4 pb-3 -mt-1`} />
     </li>
   );
 }
@@ -60,7 +64,7 @@ function PlanList({ title, hint, plans, ...actions }) {
   );
 }
 
-export default function PlanLists({ plans, busy, note, setNote, onOpen, onKeep, onDelete, onRestore, ticked, onTick, onClearTicks }) {
+export default function PlanLists({ plans, busy, note, setNote, onOpen, onKeep, onDelete, onRestore, ticked, onTick, onClearTicks, offline, online, onDropOffline }) {
   const [making, setMaking] = useState(false);
   const [safe, setSafe] = useState(null); // whether the browser promised to keep the plans; null: not known
   useEffect(() => {
@@ -87,7 +91,7 @@ export default function PlanLists({ plans, busy, note, setNote, onOpen, onKeep, 
   const saved = plans.filter((p) => p.saved);
   const recent = plans.filter((p) => !p.saved);
   const comparable = plans.length > 1;
-  const actions = { busy, onOpen, onKeep, onDelete, onTick, ticked: comparable ? ticked : null };
+  const actions = { offline, online, onDropOffline, busy, onOpen, onKeep, onDelete, onTick, ticked: comparable ? ticked : null };
   return (
     <>
       {plans.length > 0 && (
