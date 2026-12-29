@@ -27,10 +27,11 @@ import { isBackupFile, readBackup } from './planBackup.js';
 import PlanLists, { Bookmark } from './PlanLists.jsx';
 import { SYNC_ADDRESS, onPlansReceived, setOpenPlan, syncNow, useSync } from './syncControl.js';
 import { PAIR_PREFIX } from './syncCode.js';
+import { SHORT_PREFIX, browserKey, makeShortLink, readShortLink } from './shareLink.js';
 import OfflineButton from './OfflineButton.jsx';
 import { areaCells, useOfflinePlans } from './offlinePlans.js';
 import { fetchCountries } from './countries.js';
-import { isOnline, offlineText } from './connection.js';
+import { isOnline, netFetch, offlineText } from './connection.js';
 import { useConnection, useRetryKey } from './useConnection.js';
 import { OfflineMap, OfflineSign } from './OfflineSign.jsx';
 import PlanHike, { chooseRoute } from './PlanHike.jsx';
@@ -934,6 +935,9 @@ function WeatherSection({ state }) {
   );
 }
 
+// Requests for shared plans; without an answer after a while, the app goes on without the online storage
+const sendShare = (url, options) => netFetch(url, { ...options, signal: AbortSignal.timeout(30000) });
+
 export default function TrailAnalyzer() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -1182,13 +1186,21 @@ export default function TrailAnalyzer() {
   // A plan opened from a shared link is read-only (#68): everything can be looked at, no setting changed.
   // It stays read-only when opened again from Start.
   const [readOnly, setReadOnly] = useState(false);
-  // A shared plan link (#58): "#plan=…" opens the plan, then the link part is removed from the address
+  // A shared plan link (#58): "#plan=…" (the plan itself) or "#s=…" (the key of a plan in the online storage) opens the
+  // plan, then the link part is removed from the address
   useEffect(() => {
-    if (!window.location.hash.startsWith(LINK_PREFIX)) return;
-    const hash = window.location.hash;
-    window.history.replaceState(null, '', window.location.pathname + window.location.search);
-    readPlanLink(hash).then((shared) => {
-      if (shared) setSharedFile(new File([shared.gpxText], `${safeFileName(shared.name)} - plan.gpx`, { type: 'application/gpx+xml' }));
+    const { hash } = window.location;
+    const short = hash.startsWith(SHORT_PREFIX);
+    if (!short && !hash.startsWith(LINK_PREFIX)) return;
+    const clear = () => window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    if (!short) clear();
+    if (short) setLoading(true);
+    (short ? readShortLink({ address: SYNC_ADDRESS, send: sendShare, hash }) : readPlanLink(hash)).then((shared) => {
+      if (short) setLoading(false);
+      if (shared?.error === 'unreachable') { setError('The shared plan could not be loaded. Check the internet connection, then reload this page.'); return; }
+      if (short) clear();
+      if (shared?.error) setError('This plan link has expired or is incomplete. Ask for a new link, or for the plan file.');
+      else if (shared) setSharedFile(new File([shared.gpxText], `${safeFileName(shared.name)} - plan.gpx`, { type: 'application/gpx+xml' }));
       else setError('This plan link is incomplete or damaged. Ask for the link again, or for the plan file.');
     });
   }, []);
@@ -2089,9 +2101,21 @@ export default function TrailAnalyzer() {
     </section>
   );
 
+  // A plan from someone else becomes a plan of one's own, in the Saved list; theirs stays as it is
+  const makeOwnCopy = async () => {
+    const plan = { ...openPlan(loadedFile, planSettings, dayEnds), readOnly: false, saved: true };
+    if (!await savePlan(plan)) { setError('The copy could not be stored. The storage of this browser may be full.'); return; }
+    setReadOnly(false);
+    setSavedPlans(await listPlans());
+    askToProtect();
+  };
+  const ownCopyButton = readOnly && analysis && loadedFile && (
+    <button type="button" className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-sm font-medium hover:bg-emerald-700" onClick={makeOwnCopy}>Make my own copy</button>
+  );
   const readOnlyNote = readOnly && (
     <p className="mb-3 rounded-xl bg-sky-50 border border-sky-200 text-sky-900 text-sm px-3 py-2">
       <strong>Shared plan, read only.</strong> You can look at everything, but not change the settings.
+      <span className="mt-2 block">{ownCopyButton}</span>
     </p>
   );
 
@@ -3686,16 +3710,21 @@ export default function TrailAnalyzer() {
     dayEnds,
   });
   const shareFileText = () => buildPlanFile({ name: trailName, points: fileAnalysis.points, plan: { ...sharePlan(), water: waterCache, resupply: resupplyCache } });
-  const openShare = async () => {
+  const openShare = () => setShare({ status: 'asking' });
+  const makeShareLink = async () => {
     setShare({ status: 'building' });
     const base = window.location.origin + window.location.pathname;
+    let link = null;
     try {
-      const link = await buildPlanLink({ base, name: trailName, points: fileAnalysis.points, plan: sharePlan() });
-      setShare({ status: 'ready', ...link, copied: false });
+      link = { url: await makeShortLink({ address: SYNC_ADDRESS, send: sendShare, base, name: trailName, gpxText: shareFileText(), browserKey: browserKey() }), short: true };
     } catch {
-      setShare({ status: 'ready', url: null, copied: false });
+      // The online storage cannot take it now: a long link, with the plan inside
+      link = await buildPlanLink({ base, name: trailName, points: fileAnalysis.points, plan: sharePlan() }).catch(() => null);
     }
+    // Not when the dialog was closed meanwhile
+    setShare((v) => (v?.status === 'building' ? { status: 'ready', url: null, ...link, copied: false } : v));
   };
+  const sendShareLink = () => navigator.share({ title: trailName, url: share.url }).catch(() => {});
   const copyShareLink = async () => {
     try {
       await navigator.clipboard.writeText(share.url);
@@ -3722,9 +3751,15 @@ export default function TrailAnalyzer() {
           <button type="button" className="text-2xl leading-none px-2 text-slate-500" aria-label="Close" onClick={() => setShare(null)}>×</button>
         </div>
         <div className="px-4 sm:px-6 py-4 space-y-5 text-sm">
-          <p className="text-slate-600">The trail and every setting (start, days, pace, pack, water) open the same way on another device. The plan then shows under Recent in Start there.</p>
+          <p className="text-slate-600">The trail and every setting (start, days, pace, pack, water) open the same way on another device. Others can look at the plan, or make their own copy of it to change. Your plan stays as it is.</p>
           <div>
             <h3 className="font-semibold mb-1">Link</h3>
+            {share.status === 'asking' && (
+              <>
+                <button type="button" className={BTN_PRIMARY + ' !py-2'} onClick={makeShareLink}>Make a link</button>
+                <p className={HINT + ' mt-1'}>The plan as it is now is encrypted and stored online. Only people with the link can open it. It is deleted when nobody has opened it for a year.</p>
+              </>
+            )}
             {share.status === 'building' && <p className="text-slate-500">Making the link…</p>}
             {share.status === 'ready' && !share.url && <p className="text-red-700">This browser cannot make links. Send the plan file instead.</p>}
             {share.status === 'ready' && share.url && (
@@ -3735,12 +3770,13 @@ export default function TrailAnalyzer() {
                   <button type="button" className={BTN_PRIMARY + ' !py-1.5 !px-3'} onClick={copyShareLink}>
                     {share.copied === true ? 'Copied' : 'Copy link'}
                   </button>
+                  {typeof navigator !== 'undefined' && navigator.share && <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3'} onClick={sendShareLink}>Send</button>}
                 </div>
                 {share.copied === 'failed' && <p className="text-red-700 mt-1">Could not copy. Select the link and copy it.</p>}
                 <p className={HINT + ' mt-1'}>
-                  {(share.url.length / 1000).toFixed(1)} thousand characters.
+                  {share.short ? 'Later changes to your plan are not in this link. Make a new one to share them.'
+                    : `The online storage could not be used, so the plan is inside the link itself: ${(share.url.length / 1000).toFixed(1)} thousand characters. Some messengers cut such links.`}
                   {share.thinnedM > 0 && ` To keep the link short, the track keeps points about ${share.thinnedM} m apart; the plan file keeps every point.`}
-                  {' '}The plan is inside the link itself: it is not uploaded anywhere.
                 </p>
               </>
             )}
@@ -3890,6 +3926,7 @@ export default function TrailAnalyzer() {
             </button>
           )}
           {readOnly && <span className="text-xs rounded-full bg-sky-100 text-sky-900 px-3 py-1" title="Opened from a shared link: you can look at everything, but not change the settings">Shared plan · read only</span>}
+          {ownCopyButton}
           {!online && <span className="text-xs rounded-full bg-amber-100 text-amber-900 px-3 py-1" title="Weather, water points and other online data are the ones saved with the plan">Offline: saved data</span>}
         </div>
       </div>
@@ -4396,6 +4433,7 @@ export default function TrailAnalyzer() {
             note={readOnly && session.loaded && (
               <p className="mb-3 rounded-xl bg-sky-50 border border-sky-200 text-sky-900 text-sm px-3 py-2">
                 <strong>Shared plan, read only.</strong> If you change the route here, it becomes a new plan of your own; the shared plan stays as it is.
+                <span className="mt-2 block">{ownCopyButton}</span>
               </p>
             )}
             pace={{ movingSpeed, packWeight, bodyWeight, breakPerKm, breakPer100m, packBreakRate }}
