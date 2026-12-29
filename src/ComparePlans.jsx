@@ -21,7 +21,7 @@ export function PlanTick({ name, on, count, onToggle }) {
 export function TickHint({ count, onClear }) {
   const button = <span className="inline-flex items-center gap-1 font-medium text-slate-900 whitespace-nowrap"><CompareIcon className="w-4 h-4" />Compare{count > 1 && ` (${count})`}</span>;
   return (
-    <p className="text-sm text-slate-600" aria-live="polite">
+    <p className="mt-6 -mb-3 text-sm text-slate-600" aria-live="polite">
       {count === 0 && <>To compare plans, tick 2 or {MAX_TICKED} of them and press {button} at the top.</>}
       {count === 1 && 'Tick one or two more plans to compare.'}
       {count > 1 && <>Press {button} at the top{count < MAX_TICKED && ', or tick one more plan'}.</>}
