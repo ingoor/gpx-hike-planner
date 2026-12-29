@@ -12,7 +12,7 @@ const CROSSING_M = 30; // a road touched for no more than this is a crossing, no
 // ---------- Collected map data ----------
 
 export function createStore() {
-  return { index: new Map(), lat: [], lon: [], nodeTags: new Map(), ways: new Map(), hiking: new Map(), relations: new Set(), military: new Map() };
+  return { index: new Map(), lat: [], lon: [], nodeTags: new Map(), ways: new Map(), hiking: new Map(), relations: new Set(), military: new Map(), barred: new Map() };
 }
 
 const MILITARY = /^(danger_area|training_area|range|base|naval_base|airfield|barracks|ammunition|nuclear_explosion_site)$/;
@@ -56,6 +56,9 @@ export function addElements(store, elements) {
         }
       }
       if (segs.length) store.military.set(key, { segs, box });
+    } else if (el.type === 'way' && tags.highway && el.geometry) {
+      // Motorways, and ways where walking is forbidden: only to tell why the route cannot go there
+      store.barred.set(el.id, { tags, line: el.geometry.filter(Boolean) });
     } else if (el.type === 'way' && tags.highway && el.nodes && !store.ways.has(el.id)) {
       const nodes = el.nodes.map((id) => store.index.get(id));
       if (nodes.length > 1 && !nodes.includes(undefined)) store.ways.set(el.id, { id: el.id, nodes: Int32Array.from(nodes), tags });
@@ -413,7 +416,7 @@ function createHeap() {
 // Ways a route has already, so that the next part of it can keep off them. Of an edge walked only in part
 // (at the start or a waypoint) just that part counts, so going on along the same way is not going back.
 export function createWalked(g) {
-  const edges = new Uint8Array(g.nE);
+  const edges = new Uint8Array(g.eLen.length);
   const parts = new Map(); // edge -> [[from, to]] when only parts of it are walked
   return {
     edges,
@@ -752,7 +755,8 @@ export function realLoops(g, pieces) {
 // ---------- Editing a route ----------
 
 // Pieces named by way and position. Unlike edges they stay the same when more of the map is loaded.
-export const toTrack = (g, pieces) => pieces.map((x) => [g.ways[g.eWay[x.e]].id, x.from, x.to]);
+// A fourth value of 1: the person led the route over this way by hand.
+export const toTrack = (g, pieces) => pieces.map((x) => [g.ways[g.eWay[x.e]].id, x.from, x.to, ...(x.hand ? [1] : [])]);
 
 // Back to pieces of this network; null when a way is not loaded
 export function fromTrack(g, track) {
@@ -761,18 +765,20 @@ export function fromTrack(g, track) {
     for (let e = 0; e < g.nE; e++) g.wayEdges[g.eWay[e]].push(e); // in order along the way
   }
   const out = [];
-  for (const [id, from, to] of track) {
+  for (const [id, from, to, hand] of track) {
+    // A line drawn by hand; left out where only the ways of the map count
+    if (id < 0) { if (g.drawn?.has(id)) out.push({ e: g.drawn.get(id), from, to }); continue; }
     const wi = g.wayIndex.get(id);
     if (wi === undefined) return null;
     const lo = Math.min(from, to); const hi = Math.max(from, to);
     const cut = g.wayEdges[wi].filter((e) => g.eB[e] > lo && g.eA[e] < hi)
-      .map((e) => { const a = Math.max(lo, g.eA[e]); const b = Math.min(hi, g.eB[e]); return to > from ? { e, from: a, to: b } : { e, from: b, to: a }; });
+      .map((e) => { const a = Math.max(lo, g.eA[e]); const b = Math.min(hi, g.eB[e]); return { e, ...(to > from ? { from: a, to: b } : { from: b, to: a }), ...(hand && { hand }) }; });
     out.push(...(to > from ? cut : cut.reverse()));
   }
   return out;
 }
 
-export const reversePieces = (pieces) => pieces.map(({ e, from, to }) => ({ e, from: to, to: from })).reverse();
+export const reversePieces = (pieces) => pieces.map((x) => ({ ...x, from: x.to, to: x.from })).reverse();
 const lengthOf = (g, pieces) => pieces.reduce((s, x) => s + pieceLength(g, x), 0);
 
 // The pieces before and after `m` metres
@@ -789,8 +795,8 @@ function splitAt(g, pieces, m) {
       const step = cum[k + 1] - cum[k];
       const p = Math.max(Math.min(x.from, x.to), Math.min(Math.max(x.from, x.to), k + (step > 0 ? Math.min(1, Math.max(0, (want - cum[k]) / step)) : 0)));
       return [
-        [...pieces.slice(0, i), { e: x.e, from: x.from, to: p }].filter((y) => y.from !== y.to),
-        [{ e: x.e, from: p, to: x.to }, ...pieces.slice(i + 1)].filter((y) => y.from !== y.to),
+        [...pieces.slice(0, i), { ...x, to: p }].filter((y) => y.from !== y.to),
+        [{ ...x, from: p }, ...pieces.slice(i + 1)].filter((y) => y.from !== y.to),
         { e: x.e, p, m: 0 },
       ];
     }
@@ -808,11 +814,270 @@ export function cutTurnBack(a, b) {
     a.pop(); b.shift();
     const rest = { e: x.e, from: x.from, to: y.to };
     if (Math.abs(rest.from - rest.to) < 1e-9) continue;
-    if ((rest.to > rest.from) === (x.to > x.from)) a.push(rest); else b.unshift(rest);
+    if ((rest.to > rest.from) === (x.to > x.from)) a.push({ ...x, ...rest }); else b.unshift({ ...y, ...rest });
   }
 }
 
 const EDIT_REACH_M = 400; // at least this much of the route on each side of a dragged point is searched again
+
+// Points set on the route by hand (vias) are { m, lo, hi }; a line drawn by hand is one with `drawn`, its id, and runs
+// from lo to hi exactly. A change next to a drawn line ends where that line begins.
+export const viaEnd = (v) => (v.drawn ? v.hi : v.m);
+export const viaStart = (v) => (v.drawn ? v.lo : v.m);
+export const drawnAt = (vias, m) => vias.find((v) => v.drawn && m > v.lo && m < v.hi) ?? null;
+export const viaMover = (shift) => (v) => ({ ...v, m: v.m + shift, lo: Math.max(v.lo + shift, 0), hi: v.hi + shift });
+
+// The place on the network `m` metres along the route. Where a drawn line begins or ends that is on the way beside it
+function placeAt(g, pieces, m) {
+  const [head, tail, place] = splitAt(g, pieces, m);
+  if (place.e < g.nE) return place;
+  const last = head[head.length - 1]; const next = tail[0];
+  if (last?.e < g.nE) return { e: last.e, p: last.to, m: 0 };
+  if (next?.e < g.nE) return { e: next.e, p: next.from, m: 0 };
+  return snap(g, [pointAt(g, place.e, place.p)])?.places[0] ?? null;
+}
+
+// Marks the pieces that the route did not have before as led there by the person
+function markByHand(g, fresh, before) {
+  const had = new Map();
+  for (const x of before) had.set(x.e, [...(had.get(x.e) ?? []), x]);
+  return fresh.map((x) => {
+    const mid = (x.from + x.to) / 2;
+    const old = had.get(x.e)?.find((y) => mid >= Math.min(y.from, y.to) && mid <= Math.max(y.from, y.to));
+    return old && !old.hand ? x : { ...x, hand: 1 };
+  });
+}
+
+// ---------- Lines drawn by hand ----------
+
+// The network with lines drawn by hand: { id (below 0): [[lat, lon]] }. Each becomes a way of class H that is joined to
+// nothing, so a route can have it as a piece but no search ever uses it.
+export function withDrawn(g, lines) {
+  const list = Object.entries(lines);
+  if (!list.length) return g;
+  fromTrack(g, []); // its index of edges is shared
+  const lat = [...list.flatMap(([, line]) => line.map((p) => p[0]))];
+  const lon = [...list.flatMap(([, line]) => line.map((p) => p[1]))];
+  const add = (A, old, more) => { const out = new A(old.length + more.length); out.set(old); out.set(more, old.length); return out; };
+  const drawn = new Map();
+  let node = g.lat.length;
+  const ways = list.map(([id, line], i) => {
+    const cum = new Float32Array(line.length);
+    for (let k = 1; k < line.length; k++) cum[k] = cum[k - 1] + metres(...line[k - 1], ...line[k]);
+    drawn.set(Number(id), g.nE + i);
+    const nodes = Int32Array.from(line, (_, k) => node + k);
+    node += line.length;
+    return { id: Number(id), nodes, tags: {}, c: 'H', trails: null, cum };
+  });
+  const none = ways.map(() => -1);
+  return {
+    ...g, drawn, ways: [...g.ways, ...ways], lat: add(Float64Array, g.lat, lat), lon: add(Float64Array, g.lon, lon),
+    eWay: add(Int32Array, g.eWay, ways.map((_, i) => g.ways.length + i)), eA: add(Int32Array, g.eA, ways.map(() => 0)),
+    eB: add(Int32Array, g.eB, ways.map((w) => w.nodes.length - 1)), eLen: add(Float32Array, g.eLen, ways.map((w) => w.cum[w.cum.length - 1])),
+    v1: add(Int32Array, g.v1, none), v2: add(Int32Array, g.v2, none), eShut: add(Uint8Array, g.eShut, ways.map(() => 1)),
+    // The search counts its rounds in these
+    dist: new Float64Array(g.nV + 1), prev: new Int32Array(g.nV + 1), seen: new Uint32Array(g.nV + 1), done: new Uint32Array(g.nV + 1), round: 0,
+  };
+}
+
+// The point of a line [{ lat, lon, m }] nearest to a place: { m, off (metres away), at: [lat, lon] }
+export function nearestOnLine(line, [lat, lon]) {
+  const c = Math.cos(lat * RAD);
+  let best = { off: Infinity, m: 0, at: null };
+  for (let i = 1; i < line.length; i++) {
+    const a = line[i - 1]; const b = line[i];
+    const dx = (b.lon - a.lon) * c; const dy = b.lat - a.lat;
+    const px = (lon - a.lon) * c; const py = lat - a.lat;
+    const l2 = dx * dx + dy * dy;
+    const f = l2 > 0 ? Math.max(0, Math.min(1, (px * dx + py * dy) / l2)) : 0;
+    const off = Math.hypot(px - f * dx, py - f * dy) * M_PER_DEG;
+    if (off < best.off) best = { off, m: a.m + f * (b.m - a.m), at: [a.lat + f * (b.lat - a.lat), a.lon + f * (b.lon - a.lon)] };
+  }
+  return best;
+}
+
+// A drawn line without the points a hand adds: only bends of more than `limit` metres stay
+export function simplify(line, limit = 2) {
+  if (line.length < 3) return line;
+  const [a, b] = [line[0], line[line.length - 1]];
+  const chord = [{ lat: a[0], lon: a[1], m: 0 }, { lat: b[0], lon: b[1], m: 1 }];
+  let far = 0; let at = 0;
+  for (let i = 1; i < line.length - 1; i++) { const { off } = nearestOnLine(chord, line[i]); if (off > far) { far = off; at = i; } }
+  return far <= limit ? [a, b] : [...simplify(line.slice(0, at + 1), limit).slice(0, -1), ...simplify(line.slice(at), limit)];
+}
+
+// Where the two ends of a drawn line are along the route: [{ p, on (the route), m, off }], or null when one is in the
+// middle of another drawn line. Near the end of such a line it goes on from there
+export function drawSpots(way, vias, line, ends) {
+  const spots = [line[0], line[line.length - 1]].map((p) => {
+    const { m, off } = nearestOnLine(way, p);
+    const on = off <= ends;
+    const other = on ? drawnAt(vias, m) : null;
+    const end = !other ? m : m - other.lo < other.hi - m ? other.lo : other.hi;
+    return { p, on, off, m: end, stuck: Math.abs(m - end) > ends };
+  });
+  return spots.some((x) => x.stuck) ? null : spots;
+}
+// The stretch of the route that a line walked from s to t concerns: { lo, hi, prev, next (the points set before and after) }
+export function drawStretch(vias, s, t, total) {
+  if (s.on && t.on && s.m > t.m) return null;
+  const low = Math.min(s.m, t.m); const high = Math.max(s.m, t.m);
+  const reach = Math.max(EDIT_REACH_M, 1.2 * s.off, 1.2 * t.off);
+  const prev = vias.filter((v) => viaEnd(v) <= low).reduce((m, v) => Math.max(m, viaEnd(v)), 0);
+  const next = vias.filter((v) => viaStart(v) >= high).reduce((m, v) => Math.min(m, viaStart(v)), total);
+  const lo = s.on ? s.m : Math.max(prev, low - reach);
+  const hi = t.on ? t.m : Math.min(next, high + reach);
+  return lo > hi ? null : { lo, hi, prev, next };
+}
+// The points set by hand after lo to hi was replaced, with the new one in between
+export function viasAround(vias, lo, hi, fresh, move) {
+  const before = vias.filter((v) => viaEnd(v) <= lo + 0.5);
+  return [...before, fresh, ...vias.filter((v) => !before.includes(v) && viaStart(v) >= hi - 0.5).map(move)];
+}
+
+// Puts a drawn line into the route. ends: how near (metres) its ends must be to the route or to a path.
+// Between two places on the route it takes the place of what was there; an end on another path is joined to the route
+// along the paths, the shorter way round. g must have the line's edge already (id), see withDrawn: `make(line)` gives it.
+// Returns { g, pieces, vias, line } or { why: 'ends' | 'onDrawn' | 'noWay' }.
+export function drawRoute(g0, pieces, vias, drawnLine, ends, costs, make) {
+  const total = lengthOf(g0, pieces);
+  const spots = drawSpots(routeLine(g0, pieces), vias, drawnLine, ends);
+  if (!spots) return { why: 'onDrawn' };
+  let best = null;
+  let why = 'noWay';
+  for (const back of [false, true]) {
+    const [s, t] = back ? [spots[1], spots[0]] : spots;
+    const around = drawStretch(vias, s, t, total);
+    if (!around) continue;
+    const { prev, next, lo, hi } = around;
+    if (drawnAt(vias, lo) || drawnAt(vias, hi)) { why = 'onDrawn'; continue; }
+    const [head] = splitAt(g0, pieces, lo);
+    const [, tail] = splitAt(g0, pieces, hi);
+    // Points set before stay where they are
+    const [kept, near] = prev > 0 ? splitAt(g0, head, Math.min(prev, lo)) : [[], head];
+    const [far, rest] = next < total ? splitAt(g0, tail, Math.max(0, next - hi)) : [tail, []];
+    let one = []; let two = [];
+    let [first, last] = [splitAt(g0, pieces, lo)[2], splitAt(g0, pieces, hi)[2]];
+    const avoid = createWalked(g0);
+    avoid.add([...head, ...tail]);
+    if (!s.on) {
+      const from = placeAt(g0, pieces, lo);
+      first = from && snapNear(g0, s.p, from);
+      if (!first || first.m > ends) { why = 'ends'; continue; }
+      one = route(g0, from, first, costs, avoid, 3);
+      if (!one) continue;
+      avoid.add(one);
+    }
+    if (!t.on) {
+      const until = placeAt(g0, pieces, hi);
+      last = until && snapNear(g0, t.p, until);
+      if (!last || last.m > ends) { why = 'ends'; continue; }
+      two = route(g0, last, until, costs, avoid, 3);
+      if (!two) continue;
+    }
+    one = markByHand(g0, one, pieces);
+    two = markByHand(g0, two, pieces);
+    cutTurnBack(near, one);
+    cutTurnBack(two, far);
+    const inner = (back ? [...drawnLine].reverse() : drawnLine).slice();
+    const line = [pointAt(g0, first.e, first.p), ...inner, pointAt(g0, last.e, last.p)]
+      .filter((p, i, all) => i === 0 || metres(...p, ...all[i - 1]) > 0.5);
+    if (line.length < 2) continue;
+    const [start, end] = [[...kept, ...near, ...one], [...two, ...far, ...rest]];
+    const length = lengthOf(g0, start) + lengthOf(g0, end);
+    if (!best || length < best.length) best = { length, start, end, line, lo, hi };
+  }
+  if (!best) return { why };
+  const { g, piece, id } = make(best.line);
+  const out = [...best.start, piece, ...best.end];
+  const from = lengthOf(g, best.start);
+  const until = from + pieceLength(g, piece);
+  const move = viaMover(lengthOf(g, out) - total);
+  return {
+    g, pieces: out,
+    vias: viasAround(vias, best.lo, best.hi, { m: (from + until) / 2, lo: from, hi: until, drawn: id }, move),
+  };
+}
+
+// Parts of the route, as [from, to] in metres: the roads the person led it over, and the lines drawn by hand
+export function marksOf(g, pieces) {
+  const road = []; const drawn = [];
+  let m = 0;
+  for (const x of pieces) {
+    const l = pieceLength(g, x);
+    const { c } = g.ways[g.eWay[x.e]];
+    const list = c === 'H' ? drawn : x.hand && c !== 'T' ? road : null;
+    const last = list?.[list.length - 1];
+    if (last && m - last[1] < 0.01) last[1] = m + l; else list?.push([m, m + l]);
+    m += l;
+  }
+  return { road: road.filter(([a, b]) => b - a > CROSSING_M), drawn };
+}
+
+// ---------- Where the route may not go ----------
+
+const barredBy = (t) => (/^motorway/.test(t.highway) ? 'motorway' : 'noWalking');
+const offSegment = (g, [lat, lon], a, b) => nearestOnLine([{ lat: a[0], lon: a[1], m: 0 }, { lat: b[0], lon: b[1], m: 1 }], [lat, lon]).off;
+
+// Closed stretches of the map near a box: [{ a, b, why, tags }]. why: 'private', 'gate', 'military', 'motorway' or 'noWalking'
+function closedNear(g, points, reach) {
+  const d = reach / M_PER_DEG;
+  const lats = points.map((p) => p[0]); const lons = points.map((p) => p[1]);
+  const box = [Math.min(...lats) - d, Math.min(...lons) - d / g.cosLat, Math.max(...lats) + d, Math.max(...lons) + d / g.cosLat];
+  const out = [];
+  const add = (a, b, why, tags) => {
+    if (Math.max(a[0], b[0]) < box[0] || Math.min(a[0], b[0]) > box[2] || Math.max(a[1], b[1]) < box[1] || Math.min(a[1], b[1]) > box[3]) return;
+    out.push({ a, b, why, tags });
+  };
+  for (const w of g.ways) {
+    if (w.c === 'H') continue;
+    for (let k = 1; k < w.nodes.length; k++) {
+      const [i, j] = [w.nodes[k - 1], w.nodes[k]];
+      if (w.c !== 'P' && !g.closed[i] && !g.closed[j]) continue;
+      const shut = g.closed[i] ? i : j;
+      const t = g.store.nodeTags.get(shut);
+      add([g.lat[i], g.lon[i]], [g.lat[j], g.lon[j]], w.c === 'P' ? 'private' : t && closedNode(t) ? 'gate' : 'military', w.tags);
+    }
+  }
+  for (const { tags, line } of g.store.barred.values()) for (let k = 1; k < line.length; k++) add([line[k - 1].lat, line[k - 1].lon], [line[k].lat, line[k].lon], barredBy(tags), tags);
+  return out;
+}
+
+// Why the route cannot go to a point: the way it was put on is closed, and the nearest open one (openM metres away) is
+// clearly another one. Returns a reason (see closedNear) or null. reach: how exactly the person can point, in metres
+export function closedAt(g, point, openM, reach) {
+  if (inMilitaryArea(g.store, ...point)) return 'military';
+  let best = null;
+  for (const x of closedNear(g, [point], reach)) {
+    const off = offSegment(g, point, x.a, x.b);
+    if (off <= reach && (!best || off < best.off)) best = { off, why: x.why };
+  }
+  return best && openM > best.off + 3 ? best.why : null;
+}
+
+// Why a drawn line is not possible: through a military area, over a motorway, or along a closed way
+const ALONG_M = 8; const ALONG_MAX_M = 30;
+export function closedAlong(g, line) {
+  const closed = closedNear(g, line, ALONG_M);
+  const side = (p, q, r) => Math.sign((q[1] - p[1]) * (r[0] - p[0]) - (q[0] - p[0]) * (r[1] - p[1]));
+  const run = {}; // metres along closed ways without a break, by reason
+  for (let i = 1; i < line.length; i++) {
+    const [a, b] = [line[i - 1], line[i]];
+    if (closed.some((x) => x.why === 'motorway' && !(x.tags.bridge > '' && x.tags.bridge !== 'no') && !(x.tags.tunnel > '' && x.tags.tunnel !== 'no')
+      && side(a, b, x.a) !== side(a, b, x.b) && side(x.a, x.b, a) !== side(x.a, x.b, b))) return 'motorway';
+    const l = metres(...a, ...b);
+    const n = Math.max(1, Math.ceil(l / 5));
+    for (let k = 0; k < n; k++) {
+      const p = [a[0] + ((k + 0.5) / n) * (b[0] - a[0]), a[1] + ((k + 0.5) / n) * (b[1] - a[1])];
+      if (inMilitaryArea(g.store, ...p)) return 'military';
+      for (const why of ['private', 'noWalking', 'motorway']) {
+        run[why] = closed.some((x) => x.why === why && offSegment(g, p, x.a, x.b) <= ALONG_M) ? (run[why] ?? 0) + l / n : 0;
+        if (run[why] > ALONG_MAX_M) return why;
+      }
+    }
+  }
+  return null;
+}
 
 // Leads the route through a point (`to`), or lets go of one. Only the stretch around it changes.
 // vias: [{ m, lo, hi }] points added before, in walking order: metres along the route, and of the stretch each one changed.
@@ -820,27 +1085,31 @@ const EDIT_REACH_M = 400; // at least this much of the route on each side of a d
 // Returns { pieces, vias, via (index of the point just set) } or null when there is no way.
 // usedFactor: how much dearer ways the route has already are, 1 for the shortest way in any case.
 export function editRoute(g, pieces, vias, { at, index = null, to }, costs, usedFactor = 3) {
-  const old = index === null ? null : vias[index];
+  const old = index === null ? drawnAt(vias, at) : vias[index];
   const others = vias.filter((v) => v !== old);
   const total = lengthOf(g, pieces);
-  const hold = old ? old.m : Math.max(0, Math.min(total, at));
+  const hold = index !== null ? old.m : Math.max(0, Math.min(total, at));
   const place = splitAt(g, pieces, hold)[2];
   let via = null;
   let reach = EDIT_REACH_M;
   if (to) {
-    via = snapNear(g, to, place);
+    const like = placeAt(g, pieces, old?.drawn ? old.lo : hold);
+    via = like && snapNear(g, to, like);
     if (!via) return null;
     reach = Math.max(reach, 1.2 * metres(...pointAt(g, place.e, place.p), ...pointAt(g, via.e, via.p)));
   }
   const before = others.filter((v) => v.m <= hold);
   const after = others.filter((v) => v.m > hold);
-  const prev = before.length ? before[before.length - 1].m : 0;
-  const next = after.length ? after[0].m : total;
+  const prev = before.length ? viaEnd(before[before.length - 1]) : 0;
+  const next = after.length ? viaStart(after[0]) : total;
   const lo = Math.max(prev, Math.min(hold - (to ? reach : 0), old?.lo ?? hold));
   const hi = Math.min(next, Math.max(hold + (to ? reach : 0), old?.hi ?? hold));
   // kept | near | (searched again) | far | rest: the points set before are at the ends of kept and rest
-  const [head, , from] = splitAt(g, pieces, lo);
-  const [, tail, until] = splitAt(g, pieces, hi);
+  const [head] = splitAt(g, pieces, lo);
+  const [, tail] = splitAt(g, pieces, hi);
+  const from = placeAt(g, pieces, lo);
+  const until = placeAt(g, pieces, hi);
+  if (!from || !until) return null;
   const [kept, near] = prev > 0 ? splitAt(g, head, prev) : [[], head];
   const tailLen = lengthOf(g, tail);
   const [far, rest] = next < total ? splitAt(g, tail, tailLen - (total - next)) : [tail, []];
@@ -858,6 +1127,8 @@ export function editRoute(g, pieces, vias, { at, index = null, to }, costs, used
   }
   if (!one || !two) return null;
   if (via) {
+    one = markByHand(g, one, pieces);
+    two = markByHand(g, two, pieces);
     cutTurnBack(near, one);
     cutTurnBack(two, far);
   } else {
@@ -869,8 +1140,7 @@ export function editRoute(g, pieces, vias, { at, index = null, to }, costs, used
   const b = m + lengthOf(g, two);
   const out = [...kept, ...near, ...one, ...two, ...far, ...rest];
   if (!out.length) return null;
-  const shift = lengthOf(g, out) - total;
-  const move = (v) => ({ ...v, m: v.m + shift, lo: Math.max(v.lo + shift, 0), hi: v.hi + shift });
+  const move = viaMover(lengthOf(g, out) - total);
   return { pieces: out, vias: [...before, ...(via ? [{ m, lo: a, hi: b }] : []), ...after.map(move)], via: via ? before.length : null };
 }
 
@@ -880,7 +1150,7 @@ export const pieceLength = (g, x) => Math.abs(along(g, x.e, x.to) - along(g, x.e
 
 // Metres by kind. Runs of road up to CROSSING_M count as crossings.
 export function measure(g, pieces) {
-  const m = { length: 0, road: 0, crossing: 0, big: 0, path: 0, ungraded: 0, hardest: 0, marked: 0, unknown: 0, repeat: 0 };
+  const m = { length: 0, road: 0, crossing: 0, big: 0, path: 0, ungraded: 0, hardest: 0, marked: 0, unknown: 0, repeat: 0, drawn: 0 };
   let run = 0;
   const flush = () => { if (run > CROSSING_M) m.road += run; else m.crossing += run; run = 0; };
   const walked = new Map();
@@ -888,12 +1158,13 @@ export function measure(g, pieces) {
     const l = pieceLength(g, x);
     const w = g.ways[g.eWay[x.e]];
     m.length += l;
-    if (w.c === 'T') flush(); else run += l;
+    if (w.c === 'H') m.drawn += l;
+    if (w.c === 'T' || w.c === 'H') flush(); else run += l;
     if (w.c === 'B') m.big += l;
     if (isFootpath(w)) { m.path += l; if (!sacOf(w)) m.ungraded += l; }
     m.hardest = Math.max(m.hardest, sacOf(w));
     if (w.trails) m.marked += l;
-    if (!w.tags.surface) m.unknown += l;
+    if (!w.tags.surface && w.c !== 'H') m.unknown += l;
     const a = along(g, x.e, Math.min(x.from, x.to));
     const b = along(g, x.e, Math.max(x.from, x.to));
     const before = walked.get(x.e) || [];

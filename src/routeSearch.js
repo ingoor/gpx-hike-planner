@@ -2,10 +2,10 @@
 // length or the time available. Pure calculation, so it can be tested without a browser.
 
 import {
-  DIFFICULTIES, besideItself, createWalked, cutTurnBack, edgeClimbs, edgeCosts, editRoute, fromTrack, isFootpath, isTooHard, isWanted, loopParts, measure, metres, pieceLength, placeOnLoops, placesNear, pointAt, realLoops, reversePieces, roundTrips, route, routeLine, routeNotes, sharedLength, snap, tidyLoop, toTrack, trailheads, trimSpurs, vertexPlace, wayToLoops,
+  DIFFICULTIES, besideItself, createWalked, closedAlong, closedAt, cutTurnBack, drawRoute, edgeClimbs, edgeCosts, editRoute, fromTrack, isFootpath, isTooHard, isWanted, loopParts, marksOf, measure, metres, pieceLength, placeOnLoops, placesNear, pointAt, realLoops, reversePieces, roundTrips, route, routeLine, routeNotes, sharedLength, simplify, snap, tidyLoop, toTrack, trailheads, trimSpurs, vertexPlace, wayToLoops, withDrawn,
 } from './router.js';
 import { profile, samplePlaces } from './elevation.js';
-import { editTrack, trackRoute } from './trackEdit.js';
+import { drawTrack, editTrack, trackRoute } from './trackEdit.js';
 
 export const ROUTES_SHOWN = 3;
 const LOOP_SEARCH_MS = 25000;
@@ -135,7 +135,7 @@ function distinct(g, list, steps) {
 }
 
 export class PlanError extends Error {
-  constructor(code, n) { super(code); this.code = code; this.n = n; }
+  constructor(code, n, why) { super(code); this.code = code; this.n = n; this.why = why; }
 }
 
 // Where the walk may start: the place nearest to the pin, or with a flexible start (#109) trailheads around it.
@@ -652,23 +652,71 @@ export function changeRoute(g, req, edit, ctx) {
   const pieces = fromTrack(g, edit.track);
   if (!pieces?.length) throw new PlanError('noEdit');
   const [road] = roadFactors(req);
+  // What is put somewhere by hand goes there, whatever the settings say; letting go of a point leaves the way to them
+  const costs = edit.to ? handCosts(g, edit) : req.inOrder ? directCosts(g, ctx) : costsOf(g, req, ctx, road);
   // Out and back: the way out is changed, and the way back follows it
   const back = req.type === 'back';
   const half = back ? pieces.reduce((m, x) => m + pieceLength(g, x), 0) : 0;
   const at = back && edit.at > half ? 2 * half - edit.at : edit.at;
-  const changed = editRoute(g, pieces, edit.vias, { ...edit, at }, req.inOrder ? directCosts(g, ctx) : costsOf(g, req, ctx, road), req.inOrder ? 1 : 3);
+  const changed = editRoute(g, pieces, edit.vias, { ...edit, at }, costs, req.inOrder ? 1 : 3);
   const r = changed && finish(g, back ? [...changed.pieces, ...reversePieces(changed.pieces)] : changed.pieces, ctx);
-  if (!r) throw new PlanError('noEdit');
+  if (!r) throw new PlanError(edit.to ? 'noEdit' : 'noOtherWay');
   return { ...r, half: changed.pieces, vias: changed.vias };
+}
+
+// Costs for a point put on the map by hand: the shortest way through it. A road counts like a path when the point is on
+// one; otherwise a path is taken instead of the street next to it. Closed ways stay closed: then an error says why.
+const POINTING_M = 15;
+function handCosts(g, { to, exact = POINTING_M }) {
+  const near = snap(g, [to])?.places[0];
+  const why = closedAt(g, to, near?.m ?? Infinity, exact);
+  if (why) throw new PlanError('closed', null, why);
+  const onRoad = near && g.ways[g.eWay[near.e]].c !== 'T';
+  return edgeCosts(g, { kinds: [], hardest: 0, ...(onRoad ? { road: 1, big: 1 } : DIRECT) });
+}
+
+// A line drawn by hand becomes part of the route. edit: { track, vias, draw: [[lat, lon]], ends (metres) }; g has the
+// lines drawn before. Returns { g, r }: the network with the new line too
+const drawable = (g, edit) => {
+  const line = simplify(edit.draw);
+  const why = closedAlong(g, line);
+  if (why) throw new PlanError('closed', null, why);
+  return line;
+};
+const drawError = (why) => new PlanError({ ends: 'drawEnds', onDrawn: 'drawOnDrawn' }[why] ?? 'noEdit');
+export function drawOnRoute(base, req, edit, ctx) {
+  ctx.hardest = DIFFICULTIES[req.difficulty];
+  const lines = edit.drawn ?? {};
+  const g0 = withDrawn(base, lines);
+  const pieces = fromTrack(g0, edit.track);
+  if (!pieces?.length) throw new PlanError('noEdit');
+  const id = Math.min(0, ...Object.keys(lines).map(Number)) - 1;
+  const make = (line) => {
+    const g = withDrawn(base, { ...lines, [id]: line });
+    return { g, id, piece: { e: g.drawn.get(id), from: 0, to: line.length - 1 } };
+  };
+  const done = drawRoute(g0, pieces, edit.vias, drawable(base, edit), edit.ends, edgeCosts(base, { kinds: [], hardest: 0, ...DIRECT }), make);
+  if (done.why) throw drawError(done.why);
+  const { g } = done;
+  const r = finish(g, req.type === 'back' ? [...done.pieces, ...reversePieces(done.pieces)] : done.pieces, ctx);
+  return { g, r: { ...r, half: done.pieces, vias: done.vias } };
 }
 
 // One change by hand to the trail of a loaded file. edit: { points, vias, at, index, to }
 export async function changeTrack(g, req, edit, ctx, heightsAt) {
   ctx.hardest = DIFFICULTIES[req.difficulty];
-  const done = await editTrack(g, edit.points, edit.vias, edit, directCosts(g, ctx), heightsAt);
-  if (!done) throw new PlanError('noEdit');
-  return trackRoute(done.analysis, done.vias);
+  if (edit.draw) {
+    const drawn = await drawTrack(g, edit.points, edit.vias, edit.marks, { line: drawable(g, edit), ends: edit.ends }, edgeCosts(g, { kinds: [], hardest: 0, ...DIRECT }), heightsAt);
+    if (drawn.why) throw drawError(drawn.why);
+    return trackRoute(drawn.analysis, drawn.vias, drawn.marks);
+  }
+  const done = await editTrack(g, edit.points, edit.vias, edit.marks, edit, edit.to ? handCosts(g, edit) : directCosts(g, ctx), heightsAt);
+  if (!done) throw new PlanError(edit.to ? 'noEdit' : 'noOtherWay');
+  return trackRoute(done.analysis, done.vias, done.marks);
 }
+
+const linesOf = (g, pieces) => Object.fromEntries(pieces.map((x) => g.ways[g.eWay[x.e]]).filter((w) => w.c === 'H')
+  .map((w) => [w.id, [...w.nodes].map((i) => [g.lat[i], g.lon[i]])]));
 
 // What the planner screen needs of a route
 export function describe(g, r, req) {
@@ -680,6 +728,8 @@ export function describe(g, r, req) {
     overKm: Boolean(req.limit.km && r.km > req.limit.km * 1.0001), overTime: Boolean(req.limit.hours && r.hours > req.limit.hours * 1.0001),
     short: req.type === 'loop' && !req.inOrder && hasAim(req) && used(r, req.limit) <= LOOP_FULL, stemM: r.stems ?? 0, notes, trails,
     track: toTrack(g, r.half ?? r.pieces), vias: r.vias ?? [],
+    // What the person did by hand: { road, drawn } as parts of the route, and the drawn lines of `track` by their id
+    marks: marksOf(g, r.pieces), drawn: linesOf(g, r.half ?? r.pieces),
     // With a flexible start: where this route starts
     from: r.from && req.startWithin > 0 ? { m: metres(...req.start, r.points[0].lat, r.points[0].lon), parkingM: r.from.parkingM } : null,
   };

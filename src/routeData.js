@@ -135,7 +135,9 @@ export function networkQuery(box, detail) {
     : '["highway"~"^(path|track|bridleway|unclassified|residential|road|(trunk|primary|secondary|tertiary)(_link)?)$"]';
   return `[out:json][timeout:140][maxsize:805306368];way${kinds}["foot"!="no"]["area"!="yes"]${b}->.w;.w out body qt;node(w.w)->.n;.n out skel qt;node.n["barrier"];out body qt;`
     + `relation["type"="route"]["route"~"^(hiking|foot)$"]${b};out body qt;`
-    + `(way["landuse"="military"]${b};way["military"]${b};relation["landuse"="military"]${b};relation["military"]${b};);out geom qt;`;
+    + `(way["landuse"="military"]${b};way["military"]${b};relation["landuse"="military"]${b};relation["military"]${b};);out geom qt;`
+    // Only to tell why a route cannot be put there
+    + `(way["highway"~"^motorway(_link)?$"]${b};way["highway"]["foot"="no"]${b};);out geom qt;`;
 }
 
 // One request. A server that has not begun to answer after a while gets company from the next one; the first whole

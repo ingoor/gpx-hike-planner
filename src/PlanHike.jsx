@@ -18,7 +18,7 @@ import { OfflineMap } from './OfflineSign.jsx';
 import { hikeHours } from './elevation.js';
 import { isLoopTrail } from './routePlan.js';
 import { landmarkKey, landmarkNear } from './landmark.js';
-import { turnRoute } from './trackEdit.js';
+import { trackPoint, turnRoute } from './trackEdit.js';
 import { metres } from './router.js';
 import { cancelPlan, findPlaces, loadPlannerForm, planRoutes, savePlannerForm } from './planner.js';
 
@@ -43,6 +43,14 @@ const WAYPOINT_COLOR = '#c2410c';
 // until: '' (no time limit), 'sunset' or 'HH:MM'. km, up, until: limits that can be left empty
 const DEFAULTS = { type: 'loop', km: '', up: '', until: '', roads: 500, kinds: [], footpaths: false, difficulty: 'any', startWithin: 0, waypoints: [], order: 'set' };
 
+// Why the route cannot be put somewhere, see closedAt in router.js
+const CLOSED = {
+  private: 'That way is mapped as private, so the route cannot go there.',
+  gate: 'A gate there is mapped as closed or locked, so the route cannot go there.',
+  military: 'That is inside a mapped military area, so the route cannot go there.',
+  motorway: 'That is a motorway: walking on it or across it is not possible.',
+  noWalking: 'Walking is not allowed there, according to the map.',
+};
 const ERRORS = {
   noPaths: 'No paths found near the start. Choose a start nearer to a trail or road.',
   noRoute: 'No walkable route found between these two points. A private area, a locked gate or a road without a crossing may be in the way.',
@@ -51,6 +59,10 @@ const ERRORS = {
   deadEnd: 'The start is on a dead end, far from any loop. Choose another start, or "Best start within 3 km of the pin".',
   noLoopMilitary: 'No loop found. Much of this area is a mapped military area, and those are never used. Choose another start, or a shorter loop.',
   noEdit: 'No path leads through that point. The route was not changed.',
+  noOtherWay: 'The map has no other way between these two places, so this cannot be taken out. Undo goes back a step.',
+  closed: ({ why }) => `${CLOSED[why] ?? CLOSED.private} The route was not changed.`,
+  drawEnds: 'Start and end your line on the route or on a path of the map. The route was not changed.',
+  drawOnDrawn: 'A line cannot start or end in the middle of another drawn line. Go on from its end, or remove it first. The route was not changed.',
   military: 'A chosen point is inside a mapped military area, and those are never used. Choose a point outside it.',
   load: ({ done, parts }) => `The free map servers are busy and did not answer, also after several tries. ${done > 0 ? `${done} of ${parts} map parts are loaded and kept: try again in a few minutes to go on from there.` : 'Try again in a few minutes.'}`,
   offline: ({ done, parts, prepared }) => `${offlineText()} ${prepared ? 'This place is outside the area saved with the plan.' : 'The paths here are not saved on this device; a saved map is only a picture of them. When you are connected, press “Make available offline” for this plan in Start.'}${done > 0 ? ` ${done} of ${parts} map parts are loaded and kept.` : ''}`,
@@ -133,10 +145,106 @@ const arrowIcon = (angle, color) => L.divIcon({
   html: `<svg viewBox="0 0 20 20" width="20" height="20" style="transform:rotate(${angle}deg)"><path d="M10 2.5l6 13-6-3-6 3z" fill="#fff" stroke="${color}" stroke-width="2" stroke-linejoin="round"/></svg>`,
 });
 
+// What the person did by hand: roads they led the route over, and lines they drew where the map has no path
+export const MARK_COLOR = { road: '#facc15', drawn: '#ffffff' };
+const partsLength = (parts) => (parts ?? []).reduce((m, [a, b]) => m + b - a, 0);
+const roadNote = (route) => { const m = partsLength(route.marks?.road); return m >= 1 ? `${metresText(Math.max(10, m))} on road, added by you` : ''; };
+const drawnNote = (route) => { const m = partsLength(route.marks?.drawn); return m >= 1 ? `${metresText(Math.max(10, m))} drawn by you, not on a mapped path` : ''; };
+
 const handleIcon = L.divIcon({
   className: '', iconSize: [36, 36], iconAnchor: [18, 18],
   html: '<div style="width:36px;height:36px;display:flex;align-items:center;justify-content:center"><div style="width:18px;height:18px;border-radius:50%;background:#fff;border:4px solid #0f172a;box-shadow:0 1px 4px rgba(0,0,0,.5)"></div></div>',
 });
+
+// How many metres on the ground a number of pixels on the map are
+const metresOf = (map, px) => {
+  const c = map.getCenter();
+  const p = map.latLngToContainerPoint(c);
+  return map.distance(c, map.containerPointToLatLng([p.x + px, p.y]));
+};
+const EXACT_PX = 12; // how exactly a point is put on the map
+const ENDS_PX = 28; // how near to the route or to a path a drawn line has to start and end
+const exactOf = (map) => Math.min(40, Math.max(8, metresOf(map, EXACT_PX)));
+
+// Drawing a line on the map with the mouse or a finger. A second finger zooms and moves the map instead.
+function DrawLine({ onDraw }) {
+  const map = useMap();
+  const [line, setLine] = useState([]);
+  const done = useRef(onDraw);
+  useEffect(() => { done.current = onDraw; });
+  useEffect(() => {
+    const box = map.getContainer();
+    let drawn = null; // { id (of the finger), points, px }
+    const onMap = (e) => !e.target.closest('.leaflet-control, .leaflet-popup');
+    const at = (e) => { const p = map.mouseEventToContainerPoint(e); return { p, ll: map.containerPointToLatLng(p) }; };
+    // Nothing else on the map takes the finger or the mouse
+    const hush = (e) => { if (onMap(e) && !(e.touches?.length > 1)) e.stopPropagation(); };
+    const drop = () => { drawn = null; setLine([]); };
+    const down = (e) => {
+      if (!onMap(e)) return;
+      if (e.pointerType !== 'touch' || e.isPrimary) e.stopPropagation();
+      if (drawn || !e.isPrimary) { drop(); return; }
+      if (e.button) return;
+      const { p, ll } = at(e);
+      drawn = { id: e.pointerId, points: [[ll.lat, ll.lng]], px: 0, last: p };
+    };
+    const move = (e) => {
+      if (drawn?.id !== e.pointerId) return;
+      const { p, ll } = at(e);
+      const by = p.distanceTo(drawn.last);
+      if (by < 4) return;
+      drawn.px += by; drawn.last = p;
+      drawn.points.push([ll.lat, ll.lng]);
+      setLine([...drawn.points]);
+    };
+    const up = (e) => {
+      if (drawn?.id !== e.pointerId) return;
+      const { points, px } = drawn;
+      drop();
+      if (px > 15) done.current({ draw: points, ends: Math.min(150, Math.max(10, metresOf(map, ENDS_PX))) });
+    };
+    const quiet = ['mousedown', 'touchstart', 'click', 'dblclick'];
+    const { touchAction } = box.style;
+    box.style.touchAction = 'none';
+    box.classList.add('drawing-line');
+    map.dragging.disable();
+    quiet.forEach((x) => box.addEventListener(x, hush, true));
+    box.addEventListener('pointerdown', down, true);
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', drop);
+    return () => {
+      box.style.touchAction = touchAction;
+      box.classList.remove('drawing-line');
+      map.dragging.enable();
+      // The click that belongs to letting go comes right after, and must not set a point
+      setTimeout(() => quiet.forEach((x) => box.removeEventListener(x, hush, true)), 400);
+      box.removeEventListener('pointerdown', down, true);
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', drop);
+    };
+  }, [map]);
+  return line.length > 1 && <Polyline positions={line} pathOptions={{ color: '#0f172a', weight: 4, dashArray: '6 7' }} interactive={false} />;
+}
+
+// The part of a route between two distances in metres, for the map
+function partOf(points, [from, to]) {
+  const mid = points.filter((p) => p.distance * 1000 > from && p.distance * 1000 < to).map((p) => [p.lat, p.lon]);
+  const end = (m) => { const p = trackPoint(points, m); return [p.lat, p.lon]; };
+  return [end(from), ...mid, end(to)];
+}
+// The parts of a route changed by hand, over its line. kinds: on the map of Results only the drawn ones, as the line has
+// the colours of the slope there
+const BOTH_KINDS = ['road', 'drawn'];
+export function HandMarks({ route, kinds = BOTH_KINDS }) {
+  const { points, marks } = route;
+  const parts = useMemo(() => kinds.flatMap((kind) => (marks?.[kind] ?? []).map((x) => ({ kind, line: partOf(points, x) }))), [points, marks, kinds]);
+  return parts.map(({ kind, line }, i) => (
+    <Polyline key={`${kind}${i}`} positions={line} interactive={false}
+      pathOptions={{ color: MARK_COLOR[kind], weight: kind === 'road' ? 3 : 4, opacity: 1, ...(kind === 'drawn' && { dashArray: '5 8', lineCap: 'butt' }) }} />
+  ));
+}
 
 // Metres along the route of the point on its line nearest to a map position
 function metresAlong(points, latlng) {
@@ -185,7 +293,7 @@ function EditableRoute({ route, positions, color, busy, edits, onEdit }) {
       const skip = (c) => c.stopImmediatePropagation();
       box.addEventListener('click', skip, true);
       setTimeout(() => box.removeEventListener('click', skip, true), 0);
-      onEdit({ at: m, to: map.mouseEventToLatLng(ev) });
+      onEdit({ at: m, to: map.mouseEventToLatLng(ev), exact: exactOf(map) });
     };
     map.on('mousemove', move);
     document.addEventListener('mouseup', up);
@@ -194,19 +302,20 @@ function EditableRoute({ route, positions, color, busy, edits, onEdit }) {
   return (
     <>
       <Polyline positions={positions} pathOptions={{ color, weight: 6, opacity: 0.9 }} interactive={false} />
+      <HandMarks route={route} />
       {/* A wide invisible line is easier to take hold of */}
       <Polyline positions={positions} className="route-line" pathOptions={{ color, weight: 26, opacity: 0 }} bubblingMouseEvents={false}
         eventHandlers={{ mousedown: grab, click: tap }} />
       {arrows.map(({ at, icon }, i) => <Marker key={`a${i}`} position={at} icon={icon} interactive={false} keyboard={false} zIndexOffset={-1000} />)}
       {shown && (
         <Marker position={shown.at} icon={handleIcon} draggable={!busy} title="Drag to change the route"
-          eventHandlers={{ dragend: (e) => { const to = e.target.getLatLng(); setHeld(null); onEdit({ at: shown.m, to }); } }} />
+          eventHandlers={{ dragend: (e) => { const to = e.target.getLatLng(); setHeld(null); onEdit({ at: shown.m, to, exact: exactOf(map) }); } }} />
       )}
       {route.vias.map((v, i) => !v.fixed && (
         <Marker key={`${edits}-${i}`} position={pointAlong(route.points, v.m)} icon={handleIcon} draggable={!busy} title="Drag to move, tap to remove"
-          eventHandlers={{ dragend: (e) => onEdit({ index: i, to: e.target.getLatLng() }) }}>
+          eventHandlers={{ dragend: (e) => onEdit({ index: i, to: e.target.getLatLng(), exact: exactOf(map) }) }}>
           <Popup closeButton={false}>
-            <button type="button" className="px-2 py-1 font-medium text-red-700" disabled={busy} onClick={() => onEdit({ index: i, to: null })}>Remove this point</button>
+            <button type="button" className="px-2 py-1 font-medium text-red-700" disabled={busy} onClick={() => onEdit({ index: i, to: null })}>{v.drawn ? 'Remove this drawn line' : 'Remove this point'}</button>
           </Popup>
         </Marker>
       ))}
@@ -214,9 +323,11 @@ function EditableRoute({ route, positions, color, busy, edits, onEdit }) {
   );
 }
 
-function MapEvents({ onPick, onView, onBase }) {
+function MapEvents({ onPick, onView, onBase, onTouch }) {
   const map = useMapEvents({
     click: (e) => onPick([e.latlng.lat, e.latlng.lng]),
+    popupopen: onTouch,
+    dragstart: onTouch,
     moveend: () => { const c = map.getCenter(); onView({ center: [c.lat, c.lng], zoom: map.getZoom() }); },
     baselayerchange: (e) => { if (map.getContainer().isConnected) onBase(e.name); },
   });
@@ -296,10 +407,10 @@ function Select({ id, label, options, value, onChange }) {
 }
 
 // mixed: other routes shown do come close to the wanted length
-function MapButton({ label, onClick, disabled = false, children }) {
+function MapButton({ label, onClick, disabled = false, pressed, children }) {
   return (
-    <button type="button" title={label} aria-label={label} onClick={onClick} disabled={disabled}
-      className="w-[34px] h-[34px] flex items-center justify-center bg-white rounded border-2 border-black/20 bg-clip-padding hover:bg-gray-100 text-slate-700 disabled:text-slate-300">
+    <button type="button" title={label} aria-label={label} aria-pressed={pressed} onClick={onClick} disabled={disabled}
+      className={`w-[34px] h-[34px] flex items-center justify-center rounded border-2 border-black/20 bg-clip-padding ${pressed ? 'bg-emerald-600 text-white' : 'bg-white hover:bg-gray-100 text-slate-700 disabled:text-slate-300'}`}>
       <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{children}</svg>
     </button>
   );
@@ -338,6 +449,7 @@ function RouteCard({ route, title, index, chosen, onChoose, type, mixed, byTime,
         <span className="mt-1 block text-sm text-slate-600">{metresText(route.repeatM)} are walked both ways{route.stemM > 50 && ', because the start or a waypoint is on a dead end'}</span>
       )}
       {mixed && route.short && untouched && <span className="mt-1 block text-sm text-slate-600">Shorter, but keeps your limits</span>}
+      {[roadNote(route), drawnNote(route)].filter(Boolean).map((text) => <span key={text} className="mt-1 block text-sm font-medium text-slate-700">{text}</span>)}
       {over.length > 0 && <span className="mt-1 block text-sm text-amber-800">{over.join('; ')}</span>}
       {type === 'direct' && route.turned && <span className="mt-1 block text-sm text-slate-600">Walked from B to A</span>}
     </button>
@@ -565,6 +677,8 @@ export default function PlanHike({ session, prepared, current, currentName, reco
   const [editing, setEditing] = useState(null); // null, or { to (where the point goes), progress }
   const [edits, setEdits] = useState(0); // counts every try, so a point whose move failed goes back to its place
   const [editFailure, setEditFailure] = useState(null);
+  const [drawing, setDrawing] = useState(false); // the next line on the map is drawn by hand
+  const [added, setAdded] = useState(null); // { route, road, drawn }: what the last change by hand added, to tell the person
   // Gone when the connection is back
   const editError = editFailure && !(editFailure.code === 'offline' && online) ? `${errorText({ ...editFailure, prepared })}${['offline', 'blip'].includes(editFailure.code) ? ' The route was not changed.' : ''}` : '';
   const putRoute = (r, i = chosen) => { setResult((old) => ({ ...old, routes: old.routes.map((x, k) => (k === i ? r : x)) })); setChosen(i); };
@@ -573,19 +687,26 @@ export default function PlanHike({ session, prepared, current, currentName, reco
     remember({ i, route: old });
     putRoute({ ...turnRoute(old, result.req?.pace ?? pace, result.req?.limit), from: result.type === 'direct' ? null : old.from }, i);
   };
-  const edit = async ({ at = null, index = null, to }) => {
+  const edit = async ({ at = null, index = null, to = null, exact, draw = null, ends }) => {
     const old = result.routes[chosen];
     const place = to && [to.lat, to.lng];
-    const { track, vias, points: along } = old;
-    setEditing({ to: place, progress: null });
+    const { track, vias, points: along, marks, drawn } = old;
+    setEditing({ to: place, draw, progress: null });
     setEditFailure(null);
+    setAdded(null);
     try {
-      const hold = pointAlong(along, index === null ? at : vias[index].m);
-      const { route: changed } = await planRoutes(result.req ?? req, (p) => setEditing({ to: place, progress: p }), {
-        edit: old.loaded ? { points: along, vias, at, index, to: place } : { track, vias, at, index, to: place, points: along.map((p) => [p.lat, p.lon]), hold },
+      const hold = draw ? null : pointAlong(along, index === null ? at : vias[index].m);
+      const what = { vias, at, index, to: place, exact, draw, ends };
+      const { route: changed } = await planRoutes(result.req ?? req, (p) => setEditing({ to: place, draw, progress: p }), {
+        edit: old.loaded ? { ...what, points: along, marks } : { ...what, track, drawn, points: along.map((p) => [p.lat, p.lon]), hold },
       });
       remember({ i: chosen, route: old });
-      putRoute({ ...changed, from: old.from, turned: old.turned });
+      const next = { ...changed, from: old.from, turned: old.turned };
+      putRoute(next);
+      // What this change added by hand
+      const more = (kind) => partsLength(next.marks?.[kind]) - partsLength(marks?.[kind]) > 1;
+      if (to || draw) setAdded({ route: next, road: more('road'), drawn: more('drawn') });
+      if (draw) setDrawing(false);
     } catch (e) {
       if (e.code !== 'cancelled') { setEditFailure(await looked(e)); setPanel('routes'); }
     }
@@ -631,6 +752,9 @@ export default function PlanHike({ session, prepared, current, currentName, reco
   const paceKey = JSON.stringify(pace);
   const trailHours = useMemo(() => (result?.loaded ? result.routes.map((r) => hikeHours(r.points, r.km, r.up ?? 0, JSON.parse(paceKey), r.slopes)) : null), [result, paceKey]);
   const route = result?.routes[chosen];
+  const canDraw = Boolean(route) && result.type === type;
+  const drawNow = drawing && canDraw;
+  const news = added && added.route === route && !editing ? [added.road && roadNote(route), added.drawn && drawnNote(route)].filter(Boolean) : [];
   const shownPanel = route ? panel : 'find';
   // On a phone the panel is below the map: bring it up
   const openPanel = (id, bar) => {
@@ -739,7 +863,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
   const onKey = useRef(null);
   useEffect(() => {
     onKey.current = (e) => {
-      if (e.key === 'Escape') setMaximized(false);
+      if (e.key === 'Escape') { if (drawing) setDrawing(false); else setMaximized(false); }
       if (!(e.ctrlKey || e.metaKey) || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName ?? '')) return;
       const key = e.key.toLowerCase();
       if (key !== 'z' && key !== 'y') return;
@@ -846,7 +970,8 @@ export default function PlanHike({ session, prepared, current, currentName, reco
           ))}
           {farBox || apartBox}
           <p className="text-sm text-slate-600 mb-2" aria-live="polite">
-            {point === 'via' ? 'Tap the map to add a point: your trail will pass it. You can also drag the line. Drag a white dot to move it, tap it to remove it.'
+            {drawNow ? 'Draw a line where the map has no path. Start and end it on your route or on a path. With two fingers you can move and zoom the map.'
+              : point === 'via' ? 'Tap the map to add a point: your trail will pass it. You can also drag the line. Drag a white dot to move it, tap it to remove it.'
               : point === 'start' ? (start ? 'Tap the map to move the start, or drag its pin.' : 'Tap the map to set the start.')
               : point === 'finish' ? `Tap the map to ${finish ? 'move' : 'set'} the ${finishName}${finish ? ', or drag its pin' : ''}.`
                 : `Tap the map to add a waypoint: the route will pass it.${waypoints.length ? ' Drag a pin to move it, tap it to remove it.' : ''}`}
@@ -862,7 +987,9 @@ export default function PlanHike({ session, prepared, current, currentName, reco
               {sameType && lines.map((positions, i) => i !== chosen && (
                 <Polyline key={`r${i}`} positions={positions} pathOptions={{ color: ROUTE_COLORS[i], weight: 4, opacity: 0.55 }} bubblingMouseEvents={false} eventHandlers={{ click: () => setChosen(i) }} />
               ))}
-              {route && sameType && <EditableRoute key={`c${chosen}`} route={route} positions={lines[chosen]} color={ROUTE_COLORS[chosen]} busy={Boolean(editing || progress)} edits={edits} onEdit={edit} />}
+              {route && sameType && <EditableRoute key={`c${chosen}`} route={route} positions={lines[chosen]} color={ROUTE_COLORS[chosen]} busy={Boolean(editing || progress) || drawNow} edits={edits} onEdit={edit} />}
+              {drawNow && !editing && !progress && <DrawLine onDraw={edit} />}
+              {editing?.draw && <Polyline positions={editing.draw} pathOptions={{ color: '#0f172a', weight: 4, dashArray: '6 7' }} interactive={false} />}
               {start && form.startWithin > 0 && <Circle center={start} radius={form.startWithin * 1000} interactive={false} pathOptions={{ color: '#059669', weight: 2, fillOpacity: 0.05, dashArray: '6 6' }} />}
               {start && form.startWithin > 0 && (
                 <CircleMarker key={`${start}/${form.startWithin}`} center={[start[0] + form.startWithin / 111.2, start[1]]} radius={1} interactive={false} pathOptions={{ stroke: false, fill: false }}>
@@ -882,7 +1009,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
               {editing?.to && <Marker position={editing.to} icon={handleIcon} interactive={false} opacity={0.7} />}
               {hover && route && <CircleMarker center={[hover.lat, hover.lon]} radius={7} interactive={false} pathOptions={{ color: '#fff', weight: 2, fillColor: '#2563eb', fillOpacity: 1 }} />}
               <ScaleControl position="bottomleft" metric imperial={false} />
-              <MapEvents onPick={pick} onView={(view) => change({ view })} onBase={onBaseLayer} />
+              <MapEvents onPick={pick} onTouch={() => setAdded(null) /* the note may be in the way */} onView={(view) => change({ view })} onBase={onBaseLayer} />
               <MoveMap target={target} />
             </MapContainer>
             <div className="absolute top-[82px] left-[10px] z-[1000] grid gap-2">
@@ -891,6 +1018,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
               </MapButton>
               <MapButton label="Undo" disabled={!past.length || Boolean(editing || progress)} onClick={undo}><path d="M5 2L2 5l3 3M2 5h7.5a4 4 0 0 1 0 8H6" /></MapButton>
               <MapButton label="Redo" disabled={!future.length || Boolean(editing || progress)} onClick={redo}><path d="M11 2l3 3-3 3M14 5H6.5a4 4 0 0 0 0 8H10" /></MapButton>
+              <MapButton label={drawNow ? 'Stop drawing (Esc)' : 'Draw a line where the map has no path'} pressed={drawNow} disabled={!canDraw || Boolean(editing || progress)} onClick={() => { setEditFailure(null); setDrawing(!drawNow); }}><path d="M2 14l.8-3.4L11 2.4a1.4 1.4 0 0 1 2 0l.6.6a1.4 1.4 0 0 1 0 2L5.4 13.2zM9.5 4l2.5 2.5" strokeWidth="1.6" /></MapButton>
               <MapButton label="Clear all: the route, all points and all limits" disabled={empty} onClick={clear}><path d="M2.5 4.2h11M6 4V2.3h4V4M4 4.4l.7 9.3h6.6l.7-9.3M6.8 7v4M9.2 7v4" strokeWidth="1.6" /></MapButton>
             </div>
             {working && (
@@ -905,6 +1033,15 @@ export default function PlanHike({ session, prepared, current, currentName, reco
                 </div>
               </div>
             )}
+            {news.length > 0 && !working && !editError && (
+              <div className="absolute inset-x-14 top-3 z-[1001] flex justify-center pointer-events-none">
+                <div className="pointer-events-auto flex flex-wrap items-center gap-x-3 rounded-2xl border-2 border-amber-400 bg-white shadow-lg px-3 py-1.5 sm:px-4 sm:py-2 text-xs sm:text-sm text-slate-800" role="status">
+                  <span>{news.map((x) => <span key={x} className="block font-medium">{x}</span>)}{added.drawn && <span className="block">Nobody has confirmed that you can walk there.</span>}</span>
+                  <button type="button" className="shrink-0 underline font-medium" onClick={undo}>Undo</button>
+                  <button type="button" className="shrink-0 underline text-slate-600" onClick={() => setAdded(null)}>Close</button>
+                </div>
+              </div>
+            )}
             {editError && !working && (
               <div className="absolute inset-x-14 top-3 z-[1001] flex justify-center pointer-events-none">
                 <div className="pointer-events-auto flex items-center gap-3 rounded-2xl border-2 border-red-600 bg-white shadow-lg px-4 py-3 text-sm text-red-700" role="alert">
@@ -915,7 +1052,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
             )}
             <MapLegend open={legendOpen} onToggle={(open) => setLegend((x) => ({ ...x, [maximized ? 'full' : 'small']: open }))} baseLayer={baseLayer}
               routes={(result?.routes ?? []).map((r, i) => ({ color: ROUTE_COLORS[i], label: `${result.loaded ? 'Your trail' : `Route ${i + 1}`}: ${r.km.toFixed(1)} km` }))}
-              placed={Boolean(route?.vias.some((v) => !v.fixed))} />
+              placed={Boolean(route?.vias.some((v) => !v.fixed))} road={Boolean(route && roadNote(route))} drawn={Boolean(route && drawnNote(route))} />
           </div>
           {route && <RouteProfile points={route.points} up={route.up} down={route.down} slopes={route.slopes} title={result.loaded ? 'Elevation' : `Route ${chosen + 1}`} onHover={setHover} className="mt-2 h-36 shrink-0" />}
         </div>
@@ -1091,7 +1228,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
               <div className="mt-3 flex items-center gap-3 text-sm text-slate-600">
                 {editing && <Hiker className="h-10 w-10" />}
                 <p className="flex-1" aria-live="polite">
-                  {editing ? textOf(editing.progress) || 'Changing the route…' : result.loaded ? 'Change the trail: tap the map where it should pass, or drag its line. For a different route, set waypoints and limits under Find.' : 'Change the chosen route: drag its line on the map. On a phone, tap the line first, then drag the white dot.'}
+                  {editing ? textOf(editing.progress) || 'Changing the route…' : result.loaded ? 'Change the trail: tap the map where it should pass, or drag its line. The pencil on the map draws a line where there is no path. For a different route, set waypoints and limits under Find.' : 'Change the chosen route: drag its line on the map. On a phone, tap the line first, then drag the white dot. It goes where you put it, also on a road. The pencil on the map draws a line where there is no path.'}
                 </p>
                 {past[past.length - 1]?.route && !editing && <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3 shrink-0'} onClick={undo}>Undo route change</button>}
               </div>

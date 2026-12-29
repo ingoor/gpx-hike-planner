@@ -26,8 +26,8 @@ const Sample = ({ lines }) => (
 const Row = ({ children }) => <div className="flex items-center gap-2 leading-5">{children}</div>;
 const Title = ({ children }) => <div className="font-bold mt-1.5 mb-0.5">{children}</div>;
 
-// routes: [{ color, label }]. placed: there are points the person placed on the line
-export function MapLegend({ open, onToggle, routes, placed, baseLayer }) {
+// routes: [{ color, label }]. road, drawn: the shown route has parts on roads, or drawn lines, that the person added. placed: there are points the person placed on the line
+export function MapLegend({ open, onToggle, routes, placed, road, drawn, baseLayer }) {
   if (!open) {
     return (
       <button type="button" onClick={() => onToggle(true)} aria-expanded="false" title="Show the legend"
@@ -43,6 +43,8 @@ export function MapLegend({ open, onToggle, routes, placed, baseLayer }) {
       {routes.length > 0 && <div className="font-bold mb-0.5">Routes</div>}
       {routes.map(({ color, label }) => <Row key={color}><span className="inline-block w-[34px] h-1.5 rounded shrink-0" style={{ background: color }} />{label}</Row>)}
       {placed && <Row><span className="w-[34px] flex justify-center shrink-0"><span className="block w-3 h-3 rounded-full border-[3px]" style={{ background: '#fff', borderColor: '#0f172a' }} /></span>Point placed on the line</Row>}
+      {road && <Row><span className="flex h-1.5 w-[34px] items-center rounded shrink-0" style={{ background: '#dc2626' }}><span className="h-[3px] w-full" style={{ background: '#facc15' }} /></span>On a road, added by you</Row>}
+      {drawn && <Row><span className="flex h-1.5 w-[34px] items-center rounded shrink-0" style={{ background: '#dc2626' }}><span className="h-1 w-full" style={{ background: 'repeating-linear-gradient(90deg, #fff 0 5px, transparent 5px 11px)' }} /></span>Drawn by you, no mapped path</Row>}
       <Title>Slope in the elevation profile</Title>
       {SLOPE_LEGEND.map(([color, label]) => <Row key={color}><span className="inline-block w-[34px] h-1.5 rounded shrink-0" style={{ background: color }} />{label}</Row>)}
       <Title>Ways on the map</Title>

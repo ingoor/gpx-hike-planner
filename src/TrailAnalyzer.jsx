@@ -35,7 +35,7 @@ import { fetchCountries } from './countries.js';
 import { isOnline, netFetch, offlineText } from './connection.js';
 import { useConnection, useRetryKey } from './useConnection.js';
 import { OfflineMap, OfflineSign } from './OfflineSign.jsx';
-import PlanHike, { chooseRoute } from './PlanHike.jsx';
+import PlanHike, { HandMarks, chooseRoute } from './PlanHike.jsx';
 import { findHeights, hasHeights, putHeights } from './trailHeights.js';
 import { trackRoute } from './trackEdit.js';
 import { BaseLayers } from './BaseLayers.jsx';
@@ -340,6 +340,7 @@ const STEP = { start: 1, route: 2, details: 3, results: 4, compare: 5 }; // comp
 const NEW_HIKE = { id: 'new', loaded: null };
 // km along roads of a route made in this app; null for the trail of a file
 const roadKmOf = (route) => (route && !route.loaded && Number.isFinite(route.roadM) ? route.roadM / 1000 : null);
+const DRAWN_KIND = ['drawn'];
 const foundAnalyses = new WeakMap(); // route of the planner -> its analysis, so its online data is not loaded again
 const STEP_NAMES = [[STEP.start, 'Start'], [STEP.route, 'Route'], [STEP.details, 'Details'], [STEP.results, 'Results']];
 
@@ -1096,6 +1097,8 @@ export default function TrailAnalyzer() {
   // The route Details and Results are about: { id of its session, route, planner (saved with the plan) }, and the
   // route the Route step shows now. While they differ, Details and Results cannot be opened.
   const [current, setCurrent] = useState(null);
+  // Lines the person drew where the map has no path are dashed on the maps of Results too
+  const drawnRoute = current?.route?.marks?.drawn.length ? current.route : null;
   const [shownRoute, setShownRoute] = useState(null);
   const [canGoOn, setCanGoOn] = useState(false); // whether the Route step has a route that Details can take over
   const onShown = useCallback((route, ok) => { setShownRoute(route); setCanGoOn(ok); }, []);
@@ -1253,7 +1256,7 @@ export default function TrailAnalyzer() {
     // A plan saved before its heights were known
     const old = planner?.result?.routes[planner.chosen];
     if (old?.loaded && old.up === null && hasHeights(trail)) {
-      const routes = planner.result.routes.map((r, i) => (i === planner.chosen ? trackRoute(trail, r.vias) : r));
+      const routes = planner.result.routes.map((r, i) => (i === planner.chosen ? trackRoute(trail, r.vias, r.marks) : r));
       planner = { ...planner, result: { ...planner.result, routes } };
     }
     const route = planner?.result?.routes[planner.chosen] ?? trackRoute(trail);
@@ -3185,6 +3188,7 @@ export default function TrailAnalyzer() {
                   {map.lines.map((line, i) => (
                     <Polyline key={i} positions={line.positions} pathOptions={{ color: line.color, weight: 4, opacity: 0.9 }} />
                   ))}
+                  {drawnRoute && <HandMarks route={drawnRoute} kinds={DRAWN_KIND} />}
                   {/* Where each day starts (numbered) and the finish (#30) */}
                   {multiDay && weatherDays.map((d) => data[d.fromIndex] && (
                     <Marker
@@ -4166,6 +4170,7 @@ export default function TrailAnalyzer() {
                   <Polyline key={`rband-${d.day}`} positions={data.slice(d.fromIndex, d.toIndex + 1).map((p) => [p.lat, p.lon])} pathOptions={{ color: dayColor(d.day), weight: 10, opacity: 0.4 }} />
                 ))}
                 {map.lines.map((line, i) => <Polyline key={i} positions={line.positions} pathOptions={{ color: line.color, weight: 4, opacity: 0.9 }} />)}
+                {drawnRoute && <HandMarks route={drawnRoute} kinds={DRAWN_KIND} />}
                 {shownWaterPoints.map((wp) => (
                   <CircleMarker key={`rmwp-${wp.id}`} center={[wp.lat, wp.lon]} radius={5} pathOptions={{ color: '#fff', weight: 2, fillColor: waterColor(wp), fillOpacity: 1 }} />
                 ))}

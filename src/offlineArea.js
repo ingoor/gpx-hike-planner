@@ -75,7 +75,7 @@ export function splitByCell(elements, keys, cellSize) {
   const cellsOfWay = new Map();
   for (const el of elements) {
     if (el.type === 'way' && el.nodes && el.tags?.highway) {
-      const cells = cellsOf(el.nodes.map((id) => at.get(id)));
+      const cells = cellsOf(el.geometry ?? el.nodes.map((id) => at.get(id))); // with a geometry: closed to walkers
       cellsOfWay.set(el.id, cells);
       for (const c of cells) { c.ways.push(el); el.nodes.forEach((id) => c.nodes.add(id)); }
     }

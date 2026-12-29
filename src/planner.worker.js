@@ -1,14 +1,14 @@
 // Background worker of the hike planner (#107): loads the map data, builds the network and searches routes,
 // so the screen stays usable. Messages in: { type: 'plan', id, req },
-// with `edit` to change one route by hand (#108; without `edit.track` it is the trail of a loaded file), or `seen` (tracks) to get other routes than those, { type: 'cancel' }, and { type: 'connection', state } (see connection.js).
+// with `edit` to change one route by hand (#108; `edit.draw`: a line drawn by hand becomes part of it; without `edit.track` it is the trail of a loaded file), or `seen` (tracks) to get other routes than those, { type: 'cancel' }, and { type: 'connection', state } (see connection.js).
 // Messages out: { id, type: 'progress' | 'result' | 'error', ... }.
 
-import { addElements, buildGraph, createStore, fromTrack, inMilitaryArea } from './router.js';
+import { addElements, buildGraph, createStore, fromTrack, inMilitaryArea, withDrawn } from './router.js';
 import { boxesOf, cellsAlong, cellsFor, loadCells, loadParking, withinReach } from './routeData.js';
 import { heightAt, loadHeights, onlineHeights, profile, samplePlaces } from './elevation.js';
 import { OfflineError, isOnline, reachable, setConnection } from './connection.js';
-import { editStretch, trackPoint } from './trackEdit.js';
-import { PlanError, changeRoute, changeTrack, describe, findDirect, findInOrder, findLoops } from './routeSearch.js';
+import { editStretch, trackPoint, trackSpots } from './trackEdit.js';
+import { PlanError, changeRoute, changeTrack, describe, drawOnRoute, findDirect, findInOrder, findLoops } from './routeSearch.js';
 
 const KEEP_NODES = 1500000; // with more map points than this in memory, a new area starts with an empty map
 
@@ -49,21 +49,26 @@ async function addClimb(routes, req, signal, onProgress) {
 // The map for a change by hand: along the route, and around the points that move
 const cellsToChange = (points, around, margin) => withinReach(cellsAlong(points, around, have, margin), cellsAlong([...points, ...around], [], have), have);
 
+// Of a drawn line some points are enough to know the map around it
+const someOf = (line, n = 12) => line.filter((_, i) => i % Math.ceil(line.length / n) === 0 || i === line.length - 1);
+
 async function change(id, req, edit, signal) {
   const onProgress = (p) => postMessage({ id, type: 'progress', ...p });
-  const ctx = await prepare(await cellsToChange(edit.points, [edit.to, edit.hold].filter(Boolean)), req, signal, onProgress);
-  const r = changeRoute(graph, req, edit, ctx);
+  const ctx = await prepare(await cellsToChange(edit.points, edit.draw ? someOf(edit.draw) : [edit.to, edit.hold].filter(Boolean)), req, signal, onProgress);
+  let g = withDrawn(graph, edit.drawn ?? {});
+  let r;
+  if (edit.draw) ({ g, r } = drawOnRoute(graph, req, edit, ctx)); else r = changeRoute(g, req, edit, ctx);
   if (!ctx.heightAt) await addClimb([r], req, signal, onProgress);
-  return { route: describe(graph, r, req) };
+  return { route: describe(g, r, req) };
 }
 
 // The same for the trail of a loaded file: only the paths around the changed stretch are needed
 async function changeLoaded(id, req, edit, signal) {
   const onProgress = (p) => postMessage({ id, type: 'progress', ...p });
-  const { lo, hi, hold } = editStretch(edit.points, edit.vias, edit);
+  const { lo, hi, hold } = edit.draw ? trackSpots(edit.points, edit.draw) : editStretch(edit.points, edit.vias, edit);
   const near = edit.points.filter((p) => p.distance * 1000 > lo - 500 && p.distance * 1000 < hi + 500).map((p) => [p.lat, p.lon]);
   const at = trackPoint(edit.points, hold);
-  const ctx = await prepare(await cellsToChange(near, [edit.to, [at.lat, at.lon]].filter(Boolean), 1000), req, signal, onProgress);
+  const ctx = await prepare(await cellsToChange(near, [...(edit.draw ? someOf(edit.draw) : [edit.to]), [at.lat, at.lon]].filter(Boolean), 1000), req, signal, onProgress);
   const heightsAt = async (places) => {
     if (ctx.heightAt) return places.map((p) => ctx.heightAt(p.lat, p.lon));
     return onlineHeights(places, signal).catch((e) => { if (signal.aborted) throw e; return null; });
@@ -128,7 +133,7 @@ onmessage = async ({ data }) => {
     if (stop.signal.aborted) return;
     let code = e instanceof PlanError ? e.code : e.name === 'OfflineError' ? 'offline' : 'load';
     if (e instanceof PlanError && !edit && [req.start, req.finish, ...req.waypoints].some((p) => p && inMilitaryArea(store, ...p))) code = 'military';
-    postMessage({ id, type: 'error', code, n: e.n, detail: e.message, done: e.done, parts: e.parts });
+    postMessage({ id, type: 'error', code, n: e.n, why: e.why, detail: e.message, done: e.done, parts: e.parts });
   } finally {
     if (current?.id === id) current = null;
   }
