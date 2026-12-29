@@ -4317,6 +4317,7 @@ export default function TrailAnalyzer() {
         )}
 
         <section className="report-section mt-4">
+          {/* Without the body weight: the PDF is often passed on */}
           <h2 className="report-h2">Settings used</h2>
           <table className="report-table">
             <tbody>
@@ -4326,10 +4327,10 @@ export default function TrailAnalyzer() {
               <tr><td>Break minutes per 100 m ascent</td><td>{breakPer100m}</td><td>Max hours / km per day</td><td>{dayHours} h / {dayKm} km</td></tr>
               <tr><td>Pack break min per moving hour per kg</td><td>{packBreakRate}</td><td>Number of people</td><td>{groupSize}</td></tr>
               <tr><td>Pack weight</td><td>{packWeight} kg</td><td>Water per hour per person</td><td>{litresPerHour.toFixed(2)} L/h{ratesDiffer && ' on average, by the temperature of each day'}</td></tr>
-              <tr><td>Body weight</td><td>{slowdownUsed ? 'Not shared' : `${bodyWeight} kg`}</td><td>Extra water per 100 m ascent</td><td>{ascentMl} ml</td></tr>
-              <tr><td>Hide springs</td><td>{hideSprings ? 'Yes' : 'No'}</td><td>Overnight water per person</td><td>{overnightLitres} L per night</td></tr>
-              <tr><td>Direction</td><td>{reversed ? 'Reversed (end to start)' : 'As in the file'}</td><td>Plan starts at</td><td>km {Number(startKm).toFixed(1)}</td></tr>
-              <tr><td>Water points from</td><td>{fixedWater ? 'Offline Israel list' : 'OpenStreetMap (online)'}</td><td>Resupply from</td><td>{fixedResupply ? 'Offline Israel list' : 'OpenStreetMap (online)'}</td></tr>
+              <tr><td>Hide springs</td><td>{hideSprings ? 'Yes' : 'No'}</td><td>Extra water per 100 m ascent</td><td>{ascentMl} ml</td></tr>
+              <tr><td>Direction</td><td>{reversed ? 'Reversed (end to start)' : 'As in the file'}</td><td>Overnight water per person</td><td>{overnightLitres} L per night</td></tr>
+              <tr><td>Plan starts at</td><td>km {Number(startKm).toFixed(1)}</td><td>Water points from</td><td>{fixedWater ? 'Offline Israel list' : 'OpenStreetMap (online)'}</td></tr>
+              <tr><td>Resupply from</td><td>{fixedResupply ? 'Offline Israel list' : 'OpenStreetMap (online)'}</td><td></td><td></td></tr>
             </tbody>
           </table>
         </section>
