@@ -45,6 +45,9 @@ export function Tile({ label, value, sub, n = null, change, warn = '', open, wid
   );
 }
 
+// What a panel on a phone keeps when the elevation profile above it is made larger, of the height
+export const LEAST_PANEL = 0.3;
+
 // The open panel: beside the map, or below it on a phone, where its title can be pulled up and down
 export function Panel({ title, wide, big, onBig, onClose, panelKey, children }) {
   const from = useRef(null);
@@ -80,25 +83,54 @@ export function Panel({ title, wide, big, onBig, onClose, panelKey, children }) 
   );
 }
 
-// The line between the map and the elevation profile: drag it to share out the height. Double-click: the usual height.
-// height: of the profile now, in px. turned: the app is drawn turned by 90 degrees, so up on it is right on the screen
-export function HeightHandle({ height, max, turned, onHeight, onReset }) {
+// The heading of the elevation profile (children) with the line above it: drag either up or down to share out the height
+// with the map. Double-click on the line: the usual height. height: of the profile now, in px. active: false without a graph.
+// turned: the app is drawn turned by 90 degrees, so up on it is right on the screen
+const DRAG_FROM = 5; // px: less is a tap on a button of the heading
+export function HeightHandle({ active, height, max, turned, onHeight, onReset, children }) {
   const from = useRef(null);
   const set = (h) => onHeight(Math.round(Math.min(max, h)));
+  const place = (e) => (turned ? [-e.clientX, e.clientY] : [e.clientY, e.clientX]); // down, across
+  const stop = () => { from.current = null; };
+  const drag = active && {
+    onPointerDown: (e) => {
+      if (!e.isPrimary || e.button !== 0) return;
+      const [at, across] = place(e);
+      // The height on the screen, which is less than the chosen one when there is no room
+      from.current = { at, across, height: e.currentTarget.parentElement.offsetHeight, moving: false };
+    },
+    onPointerMove: (e) => {
+      const start = from.current;
+      if (!start) return;
+      const [at, across] = place(e);
+      const by = start.at - at;
+      if (!start.moving) {
+        if (Math.abs(across - start.across) > Math.max(DRAG_FROM, Math.abs(by))) { stop(); return; } // moving the days sideways
+        if (Math.abs(by) < DRAG_FROM) return;
+        start.moving = true;
+        e.currentTarget.setPointerCapture(e.pointerId);
+      }
+      set(start.height + by);
+    },
+    onPointerUp: stop, onPointerCancel: stop,
+    onDragStart: (e) => e.preventDefault(),
+  };
   return (
-    <div role="separator" aria-orientation="horizontal" aria-label="Height of the elevation profile" aria-valuenow={Math.round(height)} aria-valuemin={0} aria-valuemax={Math.round(max)} tabIndex={0}
-      title="Drag to make the map or the elevation profile larger. Double-click for the usual size"
-      className="group absolute inset-x-0 -top-1 z-10 flex h-2 cursor-row-resize touch-none select-none items-center justify-center outline-none"
-      onPointerDown={(e) => { from.current = { at: turned ? -e.clientX : e.clientY, height }; e.currentTarget.setPointerCapture(e.pointerId); }}
-      onPointerMove={(e) => { if (from.current) set(from.current.height + from.current.at - (turned ? -e.clientX : e.clientY)); }}
-      onPointerUp={() => { from.current = null; }} onPointerCancel={() => { from.current = null; }}
-      // Otherwise the mouse selects text on the way, and the next drag moves that text instead
-      onMouseDown={(e) => { e.preventDefault(); e.currentTarget.focus({ focusVisible: false }); }} onDragStart={(e) => e.preventDefault()}
-      onDoubleClick={onReset}
-      onKeyDown={(e) => { const by = { ArrowUp: 20, ArrowDown: -20 }[e.key]; if (by) { e.preventDefault(); set(height + by); } }}>
-      {/* A larger place for the finger in the middle only, so the map credits stay clickable */}
-      <span className="absolute left-1/2 top-1/2 h-6 w-24 -translate-x-1/2 -translate-y-1/2 touch-none" aria-hidden="true" />
-      <span className="pointer-events-none relative h-1.5 w-14 rounded-full border border-white bg-slate-400 shadow group-hover:bg-emerald-600 group-focus-visible:bg-emerald-600 group-active:bg-emerald-600" aria-hidden="true" />
+    <div className={`flex h-7 shrink-0 select-none items-center gap-1.5 text-xs ${active ? `cursor-row-resize ${turned ? 'touch-pan-y' : 'touch-pan-x'}` : ''}`} {...drag}>
+      {active && (
+        <div role="separator" aria-orientation="horizontal" aria-label="Height of the elevation profile" aria-valuenow={Math.round(height)} aria-valuemin={0} aria-valuemax={Math.round(max)} tabIndex={0}
+          title="Drag to make the map or the elevation profile larger. Double-click for the usual size"
+          className="group absolute inset-x-0 -top-1 z-10 flex h-2 touch-none items-center justify-center outline-none"
+          // Otherwise the mouse selects text on the way, and the next drag moves that text instead
+          onMouseDown={(e) => { e.preventDefault(); e.currentTarget.focus({ focusVisible: false }); }}
+          onDoubleClick={onReset}
+          onKeyDown={(e) => { const by = { ArrowUp: 20, ArrowDown: -20 }[e.key]; if (by) { e.preventDefault(); set(height + by); } }}>
+          {/* A larger place for the finger in the middle only, so the map credits stay clickable */}
+          <span className="absolute bottom-0 left-1/2 h-7 w-28 -translate-x-1/2 touch-none" aria-hidden="true" />
+          <span className="pointer-events-none relative h-2 w-16 rounded-full border border-white bg-slate-500 shadow group-hover:bg-emerald-600 group-focus-visible:bg-emerald-600 group-active:bg-emerald-600" aria-hidden="true" />
+        </div>
+      )}
+      {children}
     </div>
   );
 }

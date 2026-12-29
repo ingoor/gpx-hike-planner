@@ -27,7 +27,7 @@ function Dialog({ title, onClose, children }) {
   return (
     <div className="fixed inset-0 z-[3000] bg-black/40 flex items-end sm:items-center justify-center" onClick={() => onClose?.()}>
       <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="garminTitle" onClick={(e) => e.stopPropagation()}
-        className="bg-white w-full sm:max-w-md max-h-[92vh] max-h-[92dvh] overflow-y-auto rounded-t-2xl sm:rounded-2xl shadow-xl p-4 sm:p-6 outline-none">
+        className="bg-white w-full sm:max-w-md max-h-[92%] overflow-y-auto rounded-t-2xl sm:rounded-2xl shadow-xl p-4 sm:p-6 outline-none">
         <h2 id="garminTitle" className="text-lg font-semibold mb-3">{title}</h2>
         {children}
       </div>
