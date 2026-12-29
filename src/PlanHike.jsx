@@ -464,13 +464,22 @@ export default function PlanHike({ session, current, currentName, recorded, heig
     setEditing(null);
   };
   const { past, future } = history;
+  // All that "Clear all" takes away, so that Undo can bring it back. The map stays where it is
+  const everything = { form, result, chosen, name, place: placeName };
+  const putEverything = (x) => {
+    setForm({ ...x.form, view: form.view });
+    setPanel(x.result ? 'routes' : 'find');
+    setResult(x.result); setChosen(x.chosen); setName(x.name); setPlaceName(x.place); setError(null); setEditError('');
+    setPicking(nextPoint(x.form, Boolean(x.result?.loaded)));
+  };
   const step = (from, to) => {
     const entry = history[from][history[from].length - 1];
     if (!entry || editing || progress) return;
-    const now = entry.route ? { i: entry.i, route: result.routes[entry.i] } : { points };
+    const now = entry.all ? { all: everything } : entry.route ? { i: entry.i, route: result.routes[entry.i] } : { points };
     setHistory({ [from]: history[from].slice(0, -1), [to]: [...history[to], now] });
     setEditError('');
     setEdits((n) => n + 1);
+    if (entry.all) { putEverything(entry.all); return; }
     if (entry.route) { putRoute(entry.route, entry.i); return; }
     change(entry.points);
     setPicking(nextPoint({ ...form, ...entry.points }));
@@ -533,23 +542,12 @@ export default function PlanHike({ session, current, currentName, recorded, heig
   }, [asking]);
 
   // ---------- Start from scratch ----------
-  const [cleared, setCleared] = useState(null); // what was there before, to bring it back
   const empty = !result && !start && !finish && !waypoints.length && !progress;
   const clear = () => {
     cancelPlan();
-    setCleared({ form, result, chosen, name, place: placeName, history });
+    remember({ all: everything });
     setProgress(null);
-    setForm({ ...freshForm(), view: form.view });
-    setPanel('find');
-    setResult(null); setChosen(0); setName(null); setPlaceName(''); setError(null); setEditError(''); setHistory({ past: [], future: [] });
-    setPicking('start');
-  };
-  const bringBack = () => {
-    setForm({ ...cleared.form, view: form.view });
-    setPanel(cleared.result ? 'routes' : 'find');
-    setResult(cleared.result); setChosen(cleared.chosen); setName(cleared.name); setPlaceName(cleared.place); setHistory(cleared.history);
-    setPicking(nextPoint(cleared.form, Boolean(cleared.result?.loaded)));
-    setCleared(null);
+    putEverything({ form: freshForm(), result: null, chosen: 0, name: null, place: '' });
   };
 
   // ---------- Map over the whole screen ----------
@@ -605,12 +603,7 @@ export default function PlanHike({ session, current, currentName, recorded, heig
   return (
     <section>
       {note}
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-2xl font-semibold">{loaded && result ? 'Preview and edit the hike path' : 'Plan the hike path'}</h2>
-        {empty && cleared
-          ? <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3 text-sm'} onClick={bringBack}>Bring back what was cleared</button>
-          : <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3 text-sm'} disabled={empty} onClick={clear} title="Remove the route, all points and all limits">Clear all</button>}
-      </div>
+      <h2 className="mb-3 text-2xl font-semibold">{loaded && result ? 'Preview and edit the hike path' : 'Plan the hike path'}</h2>
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_24rem]">
         <div className={maximized ? 'fixed inset-0 z-[2000] bg-white p-2 sm:p-3 flex flex-col' : 'lg:sticky lg:top-18 self-start scroll-mt-16'} ref={mapRef}>
           {maximized && (result || ready || error) && (
@@ -688,6 +681,7 @@ export default function PlanHike({ session, current, currentName, recorded, heig
               </MapButton>
               <MapButton label="Undo" disabled={!past.length || Boolean(editing || progress)} onClick={undo}><path d="M5 2L2 5l3 3M2 5h7.5a4 4 0 0 1 0 8H6" /></MapButton>
               <MapButton label="Redo" disabled={!future.length || Boolean(editing || progress)} onClick={redo}><path d="M11 2l3 3-3 3M14 5H6.5a4 4 0 0 0 0 8H10" /></MapButton>
+              <MapButton label="Clear all: the route, all points and all limits" disabled={empty} onClick={clear}><path d="M2.5 4.2h11M6 4V2.3h4V4M4 4.4l.7 9.3h6.6l.7-9.3M6.8 7v4M9.2 7v4" strokeWidth="1.6" /></MapButton>
             </div>
             {working && (
               <div className="absolute inset-x-14 top-3 z-[1001] flex justify-center pointer-events-none">
