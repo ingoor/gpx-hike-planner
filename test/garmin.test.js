@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { MAX_POINTS, coursesOf, readKey, sendCourse } from '../src/garmin.js';
+import { MAX_POINTS, coursesOf, readKey, sendCourse, stopName } from '../src/garmin.js';
 
-const points = Array.from({ length: 25000 }, (_, i) => ({ lat: 32 + i / 1e5, lon: 35, elevation: i === 1 ? undefined : 100.04 }));
+const points = Array.from({ length: 25000 }, (_, i) => ({ lat: 32 + i / 1e5, lon: 35, elevation: i === 1 ? undefined : 100.04, distance: i / 1000 }));
 const days = [{ day: 1, fromIndex: 0, toIndex: 10 }, { day: 2, fromIndex: 10, toIndex: 24999 }];
 const KEY = 'k'.repeat(43);
 
@@ -30,4 +30,24 @@ test('errors of the service and of the connection', async () => {
   assert.equal(await kind(async () => Response.json({ error: 'signin' }, { status: 409 })), 'signin');
   assert.equal(await kind(async () => new Response('<html>', { status: 502 })), 'unreachable');
   assert.equal(await kind(async () => { throw new TypeError(); }), 'unreachable');
+});
+test('names of points fit on a watch and mark what is not certain', () => {
+  assert.equal(stopName({ type: 'Water tap', confidence: 'confirmed', offTrailM: 20 }), 'Tap');
+  assert.equal(stopName({ type: 'Spring', confidence: 'possible', offTrailM: 1240 }), 'Spring? 1.2km');
+  assert.equal(stopName({ type: 'Spring', drinkable: null, offTrailM: 996 }), 'Spring? 1.0km');
+  assert.ok(stopName({ type: 'Convenience storehouse', confidence: 'possible', offTrailM: 640 }).length <= 15);
+});
+test('each day gets its own points, without water that is not for drinking', () => {
+  const water = [{ type: 'Water tap', drinkable: true, confidence: 'confirmed', offTrailM: 0, atKm: 0.005, lat: 32, lon: 35 },
+    { type: 'Spring', drinkable: false, confidence: 'possible', offTrailM: 0, atKm: 0.006, lat: 32, lon: 35 }];
+  const resupply = [{ type: 'Bakery', confidence: 'likely', offTrailM: 100, atKm: 24.999, lat: 32, lon: 35 }];
+  const [a, b] = coursesOf({ id: 'x', name: 'T', points, days, perDay: true, water, resupply });
+  assert.deepEqual(a.stops, [{ name: 'Tap', type: 'WATER', lat: 32, lon: 35, at: 0.5 }]);
+  assert.deepEqual(b.stops.map((s) => [s.name, s.type, s.at]), [['Bakery 100m', 'FOOD', 1]]);
+});
+test('too many points: the surest and nearest stay', () => {
+  const water = Array.from({ length: 300 }, (_, i) => ({ type: 'Water tap', confidence: i < 150 ? 'possible' : 'confirmed', offTrailM: i, atKm: 1, lat: 32, lon: 35 }));
+  const [{ stops }] = coursesOf({ id: 'x', name: 'T', points, days, perDay: false, water });
+  assert.equal(stops.length, 190);
+  assert.equal(stops.filter((s) => s.name.includes('?')).length, 40);
 });

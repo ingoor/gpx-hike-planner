@@ -4583,7 +4583,8 @@ export default function TrailAnalyzer() {
       {shareDialog}
       {exportDialog}
       {garminSend && has && (
-        <SendToGarmin trailName={`${trailName}${reversed ? ' (reversed)' : ''}`} points={data} days={weatherDays} onClose={() => setGarminSend(false)}
+        <SendToGarmin trailName={`${trailName}${reversed ? ' (reversed)' : ''}`} points={data} days={weatherDays} water={profWater} resupply={profResupply}
+          loading={[waterPoints, resupply].some((x) => x.status === 'loading')} onClose={() => setGarminSend(false)}
           onGpx={() => { setGarminSend(false); setExportName({ kind: 'gpx', name: defaultExportName }); }} />
       )}
       {garminText && <ConnectGarmin text={garminText} onClose={() => setGarminText(null)} />}

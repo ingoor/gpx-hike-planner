@@ -35,8 +35,8 @@ function Dialog({ title, onClose, children }) {
   );
 }
 
-// points and days: see coursesOf. onGpx: opens "Share as GPX", for when sending does not work
-export function SendToGarmin({ trailName, points, days, onGpx, onClose }) {
+// points, days, water and resupply: see coursesOf. loading: the water or resupply points are still being loaded. onGpx: opens "Share as GPX", for when sending does not work
+export function SendToGarmin({ trailName, points, days, water, resupply, loading, onGpx, onClose }) {
   const key = useGarminKey();
   const connection = useConnection();
   const [id] = useState(() => crypto.randomUUID());
@@ -45,16 +45,17 @@ export function SendToGarmin({ trailName, points, days, onGpx, onClose }) {
   const [state, setState] = useState({ step: 'ask' }); // 'ask' | 'sending' | 'done' | 'failed'
   const { step, at = 0, of = 1 } = state;
   const failed = step === 'failed';
+  const drinkable = water.filter((p) => p.drinkable !== false).length;
 
   const send = async () => {
-    const courses = coursesOf({ id, name, points, days, perDay });
+    const courses = coursesOf({ id, name, points, days, perDay, water, resupply });
     const sent = [];
     try {
       for (const course of courses) {
         setState({ step: 'sending', at: sent.length, of: courses.length });
         sent.push(await sendCourse(key, course));
       }
-      setState({ step: 'done', sent });
+      setState({ step: 'done', sent, noStops: courses.some((c, i) => c.stops.length > 0 && !sent[i].stops) });
     } catch (e) {
       setState({ step: 'failed', at: sent.length, of: courses.length, kind: e.kind });
     }
@@ -77,6 +78,7 @@ export function SendToGarmin({ trailName, points, days, onGpx, onClose }) {
           {state.sent.every((c) => c.watch)
             ? <p className="mt-2 text-sm text-slate-700">{state.sent[0].watch} gets {state.sent.length > 1 ? 'them' : 'it'} at its next sync.</p>
             : <p className="mt-2 text-sm text-amber-800">Garmin could not send {state.sent.length > 1 ? 'every course' : 'it'} to your watch. Open the course in Garmin Connect and choose “Send to Device”.</p>}
+          {state.noStops && <p className="mt-2 text-sm text-amber-800">Garmin did not accept the water and resupply points, so {state.sent.length > 1 ? 'some courses have' : 'the course has'} only the trail.</p>}
           <div className="mt-4 flex justify-end"><button type="button" className={BTN_PRIMARY} onClick={onClose}>Close</button></div>
         </div>
       ) : (
@@ -93,7 +95,11 @@ export function SendToGarmin({ trailName, points, days, onGpx, onClose }) {
               </div>
             )}
           </fieldset>
-          <p className={HINT + ' mt-2'}>It becomes a private hiking course in your Garmin account, and your main watch gets it at its next sync. Water points and climbs are not included.</p>
+          <p className={HINT + ' mt-2'}>It becomes a private hiking course in your Garmin account, and your main watch gets it at its next sync.</p>
+          <p className="mt-2 text-sm text-slate-700">
+            {drinkable + resupply.length > 0 ? `With the points switched on in the legend: ${drinkable} water, ${resupply.length} resupply. “?” marks a place where water or food is not certain.` : 'Without water or resupply points: none are shown on the map.'}
+            {loading && ' Some points are still loading.'}
+          </p>
           {step === 'sending' && <p role="status" className="mt-3 text-sm text-slate-700">{of > 1 ? `Sending course ${at + 1} of ${of}…` : 'Sending…'} Please keep the app open.</p>}
           {failed && (
             <p role="alert" className="mt-3 text-sm text-red-700">
