@@ -27,7 +27,7 @@ function start() {
     if (!waiting || data.id !== waiting.id) return;
     if (data.type === 'progress') { waiting.onProgress(data); return; }
     if (data.type === 'result') { const w = waiting; waiting = null; w.resolve(data); return; }
-    stopWaiting({ code: data.code, n: data.n, detail: data.detail, done: data.done, parts: data.parts });
+    stopWaiting({ code: data.code, n: data.n, why: data.why, detail: data.detail, done: data.done, parts: data.parts });
   };
   // The worker itself broke down, most likely out of memory, or it was never saved on this device and cannot be
   // loaded without internet: the next search starts with a new one
