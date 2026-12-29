@@ -37,7 +37,7 @@ import { useConnection, useRetryKey } from './useConnection.js';
 import { OfflineSign } from './OfflineSign.jsx';
 import PlanHike, { HandMarks, forgetDraft } from './PlanHike.jsx';
 import { PAIRING, copyOfLive } from './proto.js';
-import { Panel, Tile, useBoxSize } from './OneScreen.jsx';
+import { HeightHandle, Panel, Tile, useBoxSize } from './OneScreen.jsx';
 import { findHeights, hasHeights, putHeights } from './trailHeights.js';
 import { trackRoute } from './trackEdit.js';
 import { fetchResupply, RESUPPLY_GROUPS, RESUPPLY_COLOR, RESUPPLY_MAX_M, PLACE_MAX_M } from './resupply.js';
@@ -923,6 +923,9 @@ function WeatherSection({ state }) {
 // Requests for shared plans; without an answer after a while, the app goes on without the online storage
 const sendShare = (url, options) => netFetch(url, { ...options, signal: AbortSignal.timeout(30000) });
 
+const LEAST_PROFILE = 84; // px: heading and a flat graph
+const LEAST_MAP = 110; // px that always stay for the map
+
 export default function TrailAnalyzer() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -1083,6 +1086,8 @@ export default function TrailAnalyzer() {
   const [editRoute, setEditRoute] = useState(false); // whether a tap on the map changes the route
   const [comparing, setComparing] = useState(false);
   const [profileOpen, setProfileOpen] = useState(true);
+  // Which part of the screen's height the elevation profile takes: { wide, narrow }, remembered on this device
+  const [profileShares, setProfileShares] = useState(() => { try { return JSON.parse(localStorage.getItem('profileShares')) ?? {}; } catch { return {}; } });
   const [routeSlot, setRouteSlot] = useState(null); // where the planner puts its settings and routes
   const [rootRef, box] = useBoxSize();
   const wide = box.w >= 900 || (box.w > box.h && box.h < 600 && box.w >= 560); // the panel is beside the map
@@ -3340,9 +3345,28 @@ export default function TrailAnalyzer() {
 
   // ---------- One screen: the elevation profile below the map ----------
   const heightsKnown = has && hasHeights(analysis);
+  const kind = wide ? 'wide' : 'narrow';
+  const usualHeight = Math.max(118, Math.min(230, Math.round(box.h * (wide ? 0.25 : 0.19))));
+  const profileShown = profileOpen && heightsKnown;
+  const profileHeight = profileShown ? Math.max(LEAST_PROFILE, Math.round(profileShares[kind] ? profileShares[kind] * box.h : usualHeight)) : 36;
+  const keepShare = (share) => {
+    const next = { ...profileShares, [kind]: share };
+    setProfileShares(next);
+    try { localStorage.setItem('profileShares', JSON.stringify(next)); } catch { /* no storage */ }
+  };
+  // Pulled down to almost nothing it folds, pulled up from there it opens again
+  const setProfileHeight = (h) => {
+    if (h < LEAST_PROFILE - 24) { setProfileOpen(false); return; }
+    setProfileOpen(true);
+    keepShare(Math.max(LEAST_PROFILE, h) / box.h);
+  };
   const profileStrip = has && (wide ? !(box.h < 520 && tile) : !tile || tile === 'climbs') && (
-    <section aria-label="Elevation profile" className={`relative z-[900] flex shrink-0 flex-col border-t border-slate-200 bg-white px-2 pt-1 ${ready ? '' : 'opacity-60'}`}
-      style={{ height: profileOpen && heightsKnown ? Math.max(118, Math.min(230, Math.round(box.h * (wide ? 0.25 : 0.19)))) : undefined }}>
+    <section aria-label="Elevation profile" className={`relative z-[900] flex min-h-9 flex-col border-t border-slate-200 bg-white px-2 pt-1 ${profileShown ? '' : 'shrink-0'} ${ready ? '' : 'opacity-60'}`}
+      style={{ height: profileShown ? profileHeight : undefined }}>
+      {heightsKnown && (
+        <HeightHandle height={profileHeight} max={box.h - (full ? 0 : wide ? 64 : 108) - LEAST_MAP} turned={landscape === 'rotated'}
+          onHeight={setProfileHeight} onReset={() => { setProfileOpen(true); keepShare(undefined); }} />
+      )}
       <div className="flex h-7 shrink-0 items-center gap-1.5 text-xs">
         <button type="button" className="inline-flex shrink-0 items-center gap-1 font-semibold text-slate-900 hover:text-emerald-700" aria-expanded={profileOpen} onClick={() => setProfileOpen(!profileOpen)}
           title={coarsePointer ? 'Pinch with two fingers to zoom' : 'Drag across the graph to zoom · Ctrl + scroll zooms · Shift + scroll moves'}>
@@ -4523,7 +4547,7 @@ export default function TrailAnalyzer() {
       <main className={`relative flex min-h-0 flex-1 ${wide ? '' : 'flex-col'}`}>
         {wide && panel}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <div className="relative min-h-0 flex-1">
+          <div className="relative flex-1" style={{ minHeight: LEAST_MAP }}>
             <PlanHike
             key={session.key ?? session.id}
             session={session}

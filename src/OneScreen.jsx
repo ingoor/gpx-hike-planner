@@ -79,3 +79,26 @@ export function Panel({ title, wide, big, onBig, onClose, panelKey, children }) 
     </section>
   );
 }
+
+// The line between the map and the elevation profile: drag it to share out the height. Double-click: the usual height.
+// height: of the profile now, in px. turned: the app is drawn turned by 90 degrees, so up on it is right on the screen
+export function HeightHandle({ height, max, turned, onHeight, onReset }) {
+  const from = useRef(null);
+  const set = (h) => onHeight(Math.round(Math.min(max, h)));
+  return (
+    <div role="separator" aria-orientation="horizontal" aria-label="Height of the elevation profile" aria-valuenow={Math.round(height)} aria-valuemin={0} aria-valuemax={Math.round(max)} tabIndex={0}
+      title="Drag to make the map or the elevation profile larger. Double-click for the usual size"
+      className="group absolute inset-x-0 -top-1 z-10 flex h-2 cursor-row-resize touch-none select-none items-center justify-center outline-none"
+      onPointerDown={(e) => { from.current = { at: turned ? -e.clientX : e.clientY, height }; e.currentTarget.setPointerCapture(e.pointerId); }}
+      onPointerMove={(e) => { if (from.current) set(from.current.height + from.current.at - (turned ? -e.clientX : e.clientY)); }}
+      onPointerUp={() => { from.current = null; }} onPointerCancel={() => { from.current = null; }}
+      // Otherwise the mouse selects text on the way, and the next drag moves that text instead
+      onMouseDown={(e) => { e.preventDefault(); e.currentTarget.focus({ focusVisible: false }); }} onDragStart={(e) => e.preventDefault()}
+      onDoubleClick={onReset}
+      onKeyDown={(e) => { const by = { ArrowUp: 20, ArrowDown: -20 }[e.key]; if (by) { e.preventDefault(); set(height + by); } }}>
+      {/* A larger place for the finger in the middle only, so the map credits stay clickable */}
+      <span className="absolute left-1/2 top-1/2 h-6 w-24 -translate-x-1/2 -translate-y-1/2 touch-none" aria-hidden="true" />
+      <span className="pointer-events-none relative h-1.5 w-14 rounded-full border border-white bg-slate-400 shadow group-hover:bg-emerald-600 group-focus-visible:bg-emerald-600 group-active:bg-emerald-600" aria-hidden="true" />
+    </div>
+  );
+}
