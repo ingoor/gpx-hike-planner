@@ -2935,8 +2935,8 @@ export default function TrailAnalyzer() {
   );
 
   // GPX of the plan with waypoints (#44), for Garmin, Komoot, OsmAnd and other map apps
-  const exportGpx = (fileName) => {
-    const gpx = buildPlanGpx({
+  const planGpx = () => {
+    return buildPlanGpx({
       name: `${trailName}${reversed ? ' (reversed)' : ''}`,
       points: data,
       days: weatherDays.map((d, i) => ({ ...d, finish: daylight[i]?.finish ?? null })),
@@ -2944,9 +2944,13 @@ export default function TrailAnalyzer() {
       water: waterPoints.status === 'ok' ? shownWaterPoints : [],
       fmt: { dateTime: formatDateTime },
     });
-    const base = safeFileName(fileName).replace(/\.gpx$/i, '');
-    downloadText(gpx, `${base}.gpx`);
   };
+  const gpxFileName = (fileName) => `${safeFileName(fileName).replace(/\.gpx$/i, '')}.gpx`;
+  const exportGpx = (fileName) => downloadText(planGpx(), gpxFileName(fileName));
+  // Straight to another app, where the device can hand over such a file
+  const canSendGpx = () => { try { return Boolean(navigator.canShare?.({ files: [new File(['x'], 'x.gpx', { type: 'application/gpx+xml' })] })); } catch { return false; } };
+  const sendGpx = (fileName) => navigator.share({ files: [new File([planGpx()], gpxFileName(fileName), { type: 'application/gpx+xml' })], title: trailName })
+    .catch((e) => { if (e.name !== 'AbortError') exportGpx(fileName); });
   // File name dialog for the exports (#63): null or { kind: 'gpx', name }
   const defaultExportName = `${safeFileName(trailName)} - plan${reversed ? ' (reversed)' : ''}`;
   const exportDialog = exportName && (
@@ -2954,7 +2958,7 @@ export default function TrailAnalyzer() {
       <form role="dialog" aria-modal="true" aria-labelledby="exportTitle" className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl shadow-xl p-4 sm:p-6"
         onClick={(e) => e.stopPropagation()}
         onSubmit={(e) => { e.preventDefault(); exportGpx(exportName.name || defaultExportName); setExportName(null); }}>
-        <h2 id="exportTitle" className="text-lg font-semibold mb-3">Export GPX</h2>
+        <h2 id="exportTitle" className="text-lg font-semibold mb-3">Share as GPX</h2>
         <label className={LABEL} htmlFor="exportFileName">File name</label>
         <div className="flex items-center gap-1">
           <input id="exportFileName" autoFocus className={INPUT} value={exportName.name} onChange={(e) => setExportName({ ...exportName, name: e.target.value })} onFocus={(e) => e.target.select()} />
@@ -2963,6 +2967,7 @@ export default function TrailAnalyzer() {
         <p className={HINT}>The trail with one segment per day, and waypoints for day starts and ends, key climbs and descents, and water points.</p>
         <div className="mt-4 flex justify-end gap-2">
           <button type="button" className={BTN_SECONDARY} onClick={() => setExportName(null)}>Cancel</button>
+          {canSendGpx() && <button type="button" className={BTN_SECONDARY} onClick={() => { sendGpx(exportName.name || defaultExportName); setExportName(null); }}>Send</button>}
           <button type="submit" className={BTN_PRIMARY}>Download</button>
         </div>
       </form>
@@ -4526,11 +4531,9 @@ export default function TrailAnalyzer() {
                   )}
                   {has && (
                     <>
-                      <MenuItem icon="share" onClick={() => { setMenuOpen(false); openShare(); }} title="Send this plan to another device or a hiking partner">Share</MenuItem>
-                      <MenuItem icon="gpx" onClick={() => { setMenuOpen(false); setExportName({ kind: 'gpx', name: defaultExportName }); }}
-                        title="Trail with one segment per day, and waypoints for day starts and ends, key climbs and descents, and water points">Export GPX</MenuItem>
-                      <MenuItem icon="pdf" onClick={() => { setMenuOpen(false); setShowReport(new Date()); }}>Export PDF</MenuItem>
-                      {ready && shownPlan && <OfflineButton plan={shownPlan} offline={offline} online={online} onDrop={dropOffline} onUpdate={refreshData} className="px-3 py-2" />}
+                      <ShareEntries choose={(go) => { setMenuOpen(false); go(); }} onPlan={openShare}
+                        onGpx={() => setExportName({ kind: 'gpx', name: defaultExportName })} onPdf={() => setShowReport(new Date())} />
+                      {ready && shownPlan && <OfflineButton plan={shownPlan} offline={offline} online={online} onDrop={dropOffline} onUpdate={refreshData} menuRow={MENU_ROW} icon={<MenuIcon name="offline" />} className="px-3 py-2" />}
                     </>
                   )}
                   <div className="my-1 border-t border-slate-200" role="separator" />
@@ -4654,10 +4657,47 @@ const MENU_ICONS = {
   share: <><circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4" /></>,
   gpx: <><path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z" /><circle cx="12" cy="9.5" r="2.5" /></>,
   pdf: <><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" /><path d="M14 3v6h6M12 12v6M9 15l3 3 3-3" /></>,
+  user: <><circle cx="9" cy="8" r="3.5" /><path d="M2.5 20a6.5 6.5 0 0 1 13 0M19 8v6M16 11h6" /></>,
+  offline: <path d="M12 3v11M7.5 10l4.5 4.5 4.5-4.5M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />,
   data: <><ellipse cx="12" cy="5.5" rx="8" ry="3" /><path d="M4 5.5v13c0 1.7 3.6 3 8 3s8-1.3 8-3v-13M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" /></>,
   landscape: <><rect x="2" y="6" width="20" height="12" rx="2" /><path d="M18 10v4" /></>,
   dark: <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />,
 };
+
+const MENU_ROW = 'w-full flex items-center gap-3 px-3 py-2.5 text-left text-slate-800 hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-transparent';
+function MenuIcon({ name }) {
+  return (
+    <svg viewBox="0 0 24 24" className="w-5 h-5 shrink-0 text-slate-500" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {MENU_ICONS[name]}
+    </svg>
+  );
+}
+
+// "Share" in the menu: opens its three ways below it, folded again each time the menu opens
+function ShareEntries({ choose, onPlan, onGpx, onPdf }) {
+  const [open, setOpen] = useState(false);
+  const ways = [
+    ['user', 'With another hiker', 'Link or file that opens the whole plan in this app', onPlan],
+    ['gpx', 'As GPX', 'The trail for a watch or another map app', onGpx],
+    ['pdf', 'As PDF', 'The plan to read or print', onPdf],
+  ];
+  return (
+    <>
+      <button type="button" role="menuitem" aria-haspopup="true" aria-expanded={open} className={MENU_ROW} onClick={() => setOpen(!open)}>
+        <MenuIcon name="share" />
+        <span className="flex-1">Share</span>
+        <svg viewBox="0 0 16 16" className={`h-4 w-4 text-slate-500 transition-transform ${open ? '' : '-rotate-90'}`} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
+      </button>
+      {open && (
+        <div role="group" aria-label="Share" className="mb-1 ml-5 border-l-2 border-slate-200">
+          {ways.map(([icon, label, hint, go]) => (
+            <MenuItem key={icon} icon={icon} onClick={() => choose(go)}>{label}<span className="block text-xs text-slate-500">{hint}</span></MenuItem>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
 
 // One line of the menu at the top right; `checked` (true or false) shows a switch for a setting
 function MenuItem({ icon, checked, disabled = false, title, onClick, children }) {
@@ -4665,10 +4705,8 @@ function MenuItem({ icon, checked, disabled = false, title, onClick, children })
   return (
     <button type="button" role={isSwitch ? 'menuitemcheckbox' : 'menuitem'} aria-checked={isSwitch ? checked : undefined}
       disabled={disabled} onClick={onClick} title={title}
-      className="w-full flex items-center gap-3 px-3 py-2.5 text-left text-slate-800 hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-transparent">
-      <svg viewBox="0 0 24 24" className="w-5 h-5 shrink-0 text-slate-500" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        {MENU_ICONS[icon]}
-      </svg>
+      className={MENU_ROW}>
+      <MenuIcon name={icon} />
       <span className="flex-1">{children}</span>
       {isSwitch && (
         <span className={`w-9 h-5 rounded-full p-0.5 transition-colors ${checked ? 'bg-emerald-600' : 'bg-slate-300'}`} aria-hidden="true">
