@@ -1,4 +1,5 @@
-// The online storage behind "Sync between devices" of Hike Planner: a Cloudflare Worker with Durable Objects.
+// The online storage behind "Sync between devices" and the short sharing links of Hike Planner: a Cloudflare Worker
+// with Durable Objects.
 //
 // Devices that are paired share one Pairing object. It holds plans that the app has encrypted: nothing here can be read
 // without the pairing code, and the code never comes here. The app sends a pairing id and a password, both derived from
@@ -10,17 +11,23 @@
 //   PUT    /v1/:pairing/:item?base=REV     store an item that was at REV (0: new) → { rev }, or 409 when it has changed
 //   DELETE /v1/:pairing                    end the pairing and delete everything in it
 //
-// 404: no such pairing. 410: it was ended. 401: wrong password. 413: item too large. 429: too often. 507: full.
+// A shared plan is encrypted too, with a key that is only in the link. It has an object of its own (Share):
+//
+//   PUT    /v1/share/:share                store a plan (once: it cannot be changed)
+//   GET    /v1/share/:share                the encrypted plan
+//
+// 404: no such pairing or plan. 410: it was ended. 401: wrong password. 413: item too large. 429: too often. 507: full.
 import { DurableObject } from 'cloudflare:workers';
 
 const MAX_ITEM_BYTES = 4_000_000;
 const MAX_PAIRING_BYTES = 30_000_000;
 const MAX_ITEMS = 500; // deleted plans leave a small item behind
 const MAX_REQUESTS_PER_MINUTE = 1200; // per pairing
-const NEW_PAIRINGS_PER_DAY = 100;
-const NEW_PAIRINGS_PER_ADDRESS = 10; // per day; people on one mobile network can share an address
+// New ones per day: of all, and from one internet address (people on one mobile network can share an address)
+const PAIRINGS_A_DAY = [100, 10];
+const SHARES_A_DAY = [300, 50];
 const DAY = 86_400_000;
-const UNUSED_DAYS = 365; // a pairing nobody used for this long is deleted
+const UNUSED_DAYS = 365; // a pairing or a shared plan that nobody opened for this long is deleted
 
 const hex = (buffer) => [...new Uint8Array(buffer)].map((b) => b.toString(16).padStart(2, '0')).join('');
 const sha256 = async (text) => hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
@@ -50,8 +57,28 @@ export default {
   },
 };
 
+const mayStart = (request, env, name, limits) => env.GATE.get(env.GATE.idFromName(name)).mayStart(request.headers.get('CF-Connecting-IP') ?? '', limits);
+
+// The data of a PUT request: { data } or { status }
+async function received(request) {
+  if (Number(request.headers.get('Content-Length') ?? 0) > MAX_ITEM_BYTES) return { status: 413 };
+  const data = await request.arrayBuffer();
+  if (data.byteLength > MAX_ITEM_BYTES) return { status: 413 };
+  return data.byteLength ? { data } : { status: 400 };
+}
+
 async function answer(request, env) {
   const url = new URL(request.url);
+  const shareId = url.pathname.match(/^\/v1\/share\/([0-9a-f]{32})$/)?.[1];
+  if (shareId) {
+    const share = env.SHARES.get(env.SHARES.idFromName(shareId));
+    if (request.method === 'GET') return share.read();
+    if (request.method !== 'PUT') return { status: 405 };
+    const { status, data } = await received(request);
+    if (status) return { status };
+    if (await share.exists()) return { status: 200 };
+    return await mayStart(request, env, 'shares', SHARES_A_DAY) ? share.store(data) : { status: 429 };
+  }
   const [, pairingId, itemId] = url.pathname.match(/^\/v1\/([0-9a-f]{32})(?:\/([0-9a-f]{32}))?$/) ?? [];
   const password = request.headers.get('Authorization')?.match(/^Bearer ([0-9a-f]{64})$/)?.[1];
   if (!pairingId) return { status: 400 };
@@ -65,16 +92,13 @@ async function answer(request, env) {
   if (request.method === 'DELETE' && !itemId) return pairing.end(key);
   if (request.method === 'PUT' && itemId) {
     if (number('base') === null) return { status: 400 };
-    if (Number(request.headers.get('Content-Length') ?? 0) > MAX_ITEM_BYTES) return { status: 413 };
-    const data = await request.arrayBuffer();
-    if (data.byteLength > MAX_ITEM_BYTES) return { status: 413 };
-    return data.byteLength ? pairing.write(key, itemId, number('base'), data) : { status: 400 };
+    const { status, data } = await received(request);
+    return status ? { status } : pairing.write(key, itemId, number('base'), data);
   }
   if (request.method === 'PUT') {
     const found = await pairing.changes(key, 0);
     if (found.status !== 404) return { status: found.status };
-    const gate = env.GATE.get(env.GATE.idFromName('gate'));
-    if (!await gate.mayStart(request.headers.get('CF-Connecting-IP') ?? '')) return { status: 429 };
+    if (!await mayStart(request, env, 'gate', PAIRINGS_A_DAY)) return { status: 429 };
     return pairing.start(key);
   }
   return { status: 405 };
@@ -175,7 +199,48 @@ export class Pairing extends DurableObject {
   }
 }
 
-// Counts new pairings, because anyone can reach this address. Internet addresses are held in memory only.
+// One shared plan. Its table is made when it is stored, so that asking for an unknown plan stores nothing.
+export class Share extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+  }
+
+  exists() {
+    return this.sql.exec("SELECT name FROM sqlite_master WHERE name = 'share'").toArray().length > 0;
+  }
+
+  async store(data) {
+    if (this.exists()) return { status: 200 };
+    try {
+      this.ctx.storage.transactionSync(() => {
+        this.sql.exec('CREATE TABLE share (data BLOB, used INTEGER)');
+        this.sql.exec('INSERT INTO share VALUES (?, ?)', data, Date.now());
+      });
+    } catch (e) {
+      if (/SQLITE_FULL|full/i.test(e.message)) return { status: 507 };
+      throw e;
+    }
+    await this.ctx.storage.setAlarm(Date.now() + UNUSED_DAYS * DAY);
+    return { status: 201 };
+  }
+
+  read() {
+    if (!this.exists()) return { status: 404 };
+    const { data, used } = this.sql.exec('SELECT data, used FROM share').one();
+    // Noted at most once a day, to write little
+    if (Date.now() - used > DAY) this.sql.exec('UPDATE share SET used = ?', Date.now());
+    return { status: 200, body: data };
+  }
+
+  async alarm() {
+    const until = this.exists() ? this.sql.exec('SELECT used FROM share').one().used + UNUSED_DAYS * DAY : 0;
+    if (Date.now() < until - DAY) await this.ctx.storage.setAlarm(until);
+    else await this.ctx.storage.deleteAll();
+  }
+}
+
+// Counts new pairings and new shared plans, in an object each, because anyone can reach this address. Internet addresses are held in memory only.
 export class Gate extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
@@ -184,13 +249,13 @@ export class Gate extends DurableObject {
     this.addresses = new Map();
   }
 
-  mayStart(address) {
+  mayStart(address, [perDay, perAddress]) {
     const { sql } = this.ctx.storage;
     const day = Math.floor(Date.now() / DAY);
     if (day !== this.day) { this.day = day; this.addresses.clear(); }
     const mine = this.addresses.get(address) ?? 0;
     const today = sql.exec('SELECT started FROM days WHERE day = ?', day).toArray()[0]?.started ?? 0;
-    if (mine >= NEW_PAIRINGS_PER_ADDRESS || today >= NEW_PAIRINGS_PER_DAY) return false;
+    if (mine >= perAddress || today >= perDay) return false;
     this.addresses.set(address, mine + 1);
     sql.exec('DELETE FROM days WHERE day < ?', day);
     sql.exec('INSERT OR REPLACE INTO days VALUES (?, ?)', day, today + 1);

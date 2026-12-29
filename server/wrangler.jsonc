@@ -6,11 +6,13 @@
   "durable_objects": {
     "bindings": [
       { "name": "PAIRINGS", "class_name": "Pairing" },
+      { "name": "SHARES", "class_name": "Share" },
       { "name": "GATE", "class_name": "Gate" }
     ]
   },
   "exports": {
     "Pairing": { "type": "durable-object", "storage": "sqlite" },
+    "Share": { "type": "durable-object", "storage": "sqlite" },
     "Gate": { "type": "durable-object", "storage": "sqlite" }
   },
   "vars": {
