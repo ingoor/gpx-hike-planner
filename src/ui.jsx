@@ -1,5 +1,5 @@
 // Layout building blocks shared by the screens (#28)
-import React from 'react';
+import React, { useState } from 'react';
 import { useSectionOpen, setSectionOpen } from './viewState.js';
 
 export const INPUT = 'border border-slate-300 rounded-lg w-full py-2 px-3 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:bg-slate-100';
@@ -48,6 +48,22 @@ export function Note({ children, className = '' }) {
       <summary className="cursor-pointer select-none font-medium text-slate-500 hover:text-emerald-700">About these numbers</summary>
       <p className="mt-1">{children}</p>
     </details>
+  );
+}
+
+// Settings in a panel: always folded at first, whatever was open before. now: what is set, shown beside the title
+export function SettingsFold({ title, now, children }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="min-w-0 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
+      <h3>
+        <button type="button" className="flex w-full items-center gap-2 text-left hover:text-emerald-700" aria-expanded={open} title={open ? 'Fold these settings' : 'Change these settings'} onClick={() => setOpen(!open)}>
+          <span className="min-w-0 flex-1 font-semibold">{title} {now && <span className="font-normal text-slate-600">{now}</span>}</span>
+          <svg viewBox="0 0 16 16" className={`h-4 w-4 shrink-0 text-slate-500 transition-transform ${open ? '' : '-rotate-90'}`} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
+        </button>
+      </h3>
+      {open && <div className="mt-3">{children}</div>}
+    </div>
   );
 }
 

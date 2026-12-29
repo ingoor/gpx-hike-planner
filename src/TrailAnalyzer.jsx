@@ -21,7 +21,7 @@ import { useSecondRoute } from './useSecondRoute.js';
 import { RATING_RULE, effortText, rateTrip } from './difficulty.js';
 import { CompareIcon, PlanSettings } from './ComparePlans.jsx';
 import { planItem } from './planItems.js';
-import { HINT, INPUT, LABEL, BTN_PRIMARY, BTN_SECONDARY, CARD, Section, Card, Note, Stat, DifficultyBadge } from './ui.jsx';
+import { HINT, INPUT, LABEL, BTN_PRIMARY, BTN_SECONDARY, CARD, Section, Card, Note, SettingsFold, Stat, DifficultyBadge } from './ui.jsx';
 import { listPlans, savePlan, deletePlans, listBin, planId, restorePlans, setPlanSaved, addPlans, protectStorage } from './savedPlans.js';
 import { isBackupFile, readBackup } from './planBackup.js';
 import PlanLists, { Bookmark } from './PlanLists.jsx';
@@ -551,7 +551,7 @@ function DarknessBadges({ dl, short = false }) {
 function SectionChips({ items, onOpen }) {
   if (items.length === 0) return <span className="text-slate-400">–</span>;
   return (
-    <span className="inline-flex gap-1">
+    <span className="inline-flex flex-wrap gap-1">
       {items.map((x) => (
         <button
           key={x.id}
@@ -3546,12 +3546,11 @@ export default function TrailAnalyzer() {
       </div>
     </div>
   );
-  const settingsBox = (title, group) => (
-    <details className="rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
-      <summary className="cursor-pointer font-semibold text-slate-900">{title}</summary>
-      {/* Not twice in the page: the sheet with all parameters has the same fields */}
-      {!showParams && <fieldset disabled={readOnly} className="mt-3 min-w-0 space-y-4">{group}</fieldset>}
-    </details>
+  // Not twice in the page: the sheet with all parameters has the same fields
+  const settingsBox = (title, now, group) => (
+    <SettingsFold title={title} now={now}>
+      {!showParams && <fieldset disabled={readOnly} className="min-w-0 space-y-4">{group}</fieldset>}
+    </SettingsFold>
   );
   const box1 = 'rounded-2xl border border-slate-200 bg-white p-3 shadow-sm';
   const timePanel = (
@@ -3631,7 +3630,7 @@ export default function TrailAnalyzer() {
           <Stat label="Total time" value={formatDuration(timing.minutes)} />
         </dl>
       </Card> : noRoute}
-      {settingsBox('Speed, breaks and pack', <>{speedGroup}{weightGroup}</>)}
+      {settingsBox('Speed, breaks and pack', `${movingSpeed.toFixed(1)} km/h, ${packWeight} kg`, <>{speedGroup}{weightGroup}</>)}
       <div className={box1}>
         <div className="">
           <label className="block font-semibold mb-1" htmlFor="paramSetPlan">Parameter set</label>
@@ -3667,9 +3666,9 @@ export default function TrailAnalyzer() {
   );
   const daysPanel = (
     <div className="grid gap-3">
-      <fieldset disabled={readOnly} className={`${box1} min-w-0 disabled:opacity-80`}>
-        <fieldset className="">
-          <legend className="font-semibold mb-2">How long is a day?</legend>
+      <SettingsFold title="How long is a day?" now={{ km: `Max ${maxDayKm} km`, hours: `Max ${maxDayHours} hours`, daylight: 'All daylight' }[planMode]}>
+        <fieldset disabled={readOnly} className="min-w-0 disabled:opacity-80">
+          <legend className="sr-only">How long is a day?</legend>
           <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1 text-center text-sm">
             {planModes.map(([id, label]) => (
               <label key={id} title={label} className={`flex cursor-pointer items-center justify-center rounded-lg px-1 py-2 leading-tight focus-within:ring-2 focus-within:ring-emerald-500 ${planMode === id ? 'bg-emerald-600 font-semibold text-white' : 'text-slate-700 hover:bg-white'}`}>
@@ -3710,7 +3709,7 @@ export default function TrailAnalyzer() {
             </div>
           ))}
         </fieldset>
-      </fieldset>
+      </SettingsFold>
       {has ? daysTab : noRoute}
     </div>
   );
@@ -3803,7 +3802,7 @@ export default function TrailAnalyzer() {
   const waterPanel = (
     <div className="grid gap-3">
       {has ? waterTab : noRoute}
-      {settingsBox('People and water settings', waterGroup)}
+      {settingsBox('People and water settings', `${groupSize} ${solo ? 'person' : 'people'}`, waterGroup)}
       {has && (
         <>
       <Section title="Water Points Along the Trail" className={`${CARD} mt-4`}>
