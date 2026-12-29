@@ -125,9 +125,9 @@ export function loadPlanWeather(legs, cacheRef, gen, signal) {
   }));
 }
 
-// Water rate and amounts. Each hiking day uses the mean temperature of its own hiking hours (#87); a day
+// Water rate and amounts, for one person. Each hiking day uses the mean temperature of its own hiking hours (#87); a day
 // without a temperature takes the mean of the other days, or the fallback rate.
-export function planWater(analysis, timing, legs, dayWeather, { lphOverride, overnightLitres, ascentMl, groupSize }) {
+export function planWater(analysis, timing, legs, dayWeather, { lphOverride, overnightLitres, ascentMl }) {
   const days = Math.max(1, legs.length);
   const dayTemps = legs.map((d) => {
     const w = dayWeather.days.find((x) => x.day === d.day && !x.error && x.start.getTime() === d.start.getTime() && x.hours === d.hours && x.lat === d.lat && x.lon === d.lon);
@@ -156,7 +156,7 @@ export function planWater(analysis, timing, legs, dayWeather, { lphOverride, ove
     const ascent = ascentWater(analysis.stats.totalAscent, ascentMl);
     const overnight = nights * overnightLitres;
     const perPerson = hiking + ascent + overnight;
-    water = { hiking, ascent, nights, overnight, perPerson, group: perPerson * groupSize };
+    water = { hiking, ascent, nights, overnight, perPerson };
   }
   return { dayTemps, knownTemps, dayLphFromTemp, lphFromTemp, litresPerHour, dayWater, water };
 }

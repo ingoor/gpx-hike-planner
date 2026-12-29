@@ -225,8 +225,8 @@ export function compareRows(sums, shared) {
       num('Warnings', wx((w) => w.warnings.length), String, { dir: -1, min: 1 }),
     ]],
     ['Water and food', [
-      num('Water needed per person', (s) => s.water?.perPerson ?? null, waterL, { dir: -1, min: 0.5, round: roundUpHalf }),
-      some((s) => s.days > 1) ? num('Most on one day, per person', (s) => s.maxDayWater, waterL, { dir: -1, min: 0.5, round: roundUpHalf }) : null,
+      num('Water needed', (s) => s.water?.perPerson ?? null, waterL, { dir: -1, min: 0.5, round: roundUpHalf }),
+      some((s) => s.days > 1) ? num('Most water on one day', (s) => s.maxDayWater, waterL, { dir: -1, min: 0.5, round: roundUpHalf }) : null,
       ...pts('Water points', 'waterPoints', 'a water point'),
       ...pts('Resupply points', 'resupply', 'resupply'),
     ]],
