@@ -1,8 +1,9 @@
 // Small elevation preview of a route in the Route step, coloured by slope like the map in the analysis.
 // onHover gets the point under the mouse or finger, or null.
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { useConnection } from './useConnection.js';
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { PROFILE_TOUCH, oneFinger, useProfileRelease } from './profileTouch.js';
 import { buildSlopeGradientStops, computeSegmentSlopes } from './trail.js';
 
 const POINTS_MAX = 400; // more cannot be told apart at this size
@@ -31,14 +32,17 @@ export function RouteProfile({ points, slopes = null, up, down, title, onHover, 
       low, high, ticks,
     };
   }, [points, slopes]);
+  const [chartEl, setChartEl] = useState(null);
+  useProfileRelease(chartEl, points);
+  const showPoint = (e) => onHover(e?.isTooltipActive ? data[Number(e.activeTooltipIndex)] ?? null : null);
   if (up === null) return <p className="mt-2 text-sm text-slate-600">No heights are known for this route, so there is no elevation preview.{!online && ' Looking them up needs the internet.'}</p>;
   return (
     <div className={`flex flex-col ${className}`}>
       <p className="text-xs text-slate-600 mb-1"><strong className="text-slate-900">{title}</strong> · ↑ {Math.round(up)} m · ↓ {Math.round(down)} m · lowest {Math.round(low)} m · highest {Math.round(high)} m</p>
-      <div className="flex-1 min-h-0 select-none" style={{ touchAction: 'pan-y' }}>
+      <div ref={setChartEl} className={`flex-1 min-h-0 select-none ${PROFILE_TOUCH}`} style={{ touchAction: 'pan-y' }}>
         <ResponsiveContainer width="100%" height="100%">
           <AreaChart data={data} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}
-            onMouseMove={(e) => onHover(e?.isTooltipActive ? data[Number(e.activeTooltipIndex)] ?? null : null)} onMouseLeave={() => onHover(null)}>
+            onMouseMove={showPoint} onTouchMove={oneFinger(showPoint)} onMouseLeave={() => onHover(null)}>
             <defs>
               <linearGradient id="plannedSlopes" x1="0" y1="0" x2="1" y2="0">
                 {stops.map((s, i) => <stop key={i} offset={s.offset} stopColor={s.color} />)}

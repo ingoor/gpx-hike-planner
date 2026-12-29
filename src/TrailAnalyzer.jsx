@@ -62,6 +62,7 @@ import {
 import { findKeySections } from './climbs.js';
 import { describeCode, trailProfile } from './weather.js';
 import { loadDark, applyDark, enterLandscape, leaveLandscape } from './theme.js';
+import { PROFILE_TOUCH, oneFinger, useProfileRelease } from './profileTouch.js';
 import { clampRange, zoomAround, panRange, elevationDomain, zoomTicks } from './profileZoom.js';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceDot, ReferenceArea, ComposedChart, Bar, BarChart, Cell, Legend } from 'recharts';
 
@@ -1569,6 +1570,7 @@ export default function TrailAnalyzer() {
   useEffect(() => { zoomRef.current = { range: profZoom, total: s?.totalDistance ?? 0, analysis }; });
   const setProfZoom = useCallback((range) => setProfZoomState({ for: zoomRef.current.analysis, range }), []);
   const [profileEl, setProfileEl] = useState(null);
+  useProfileRelease(profileEl, analysis);
   const [dragSel, setDragSel] = useState(null);
   const suppressClickRef = useRef(false);
   useEffect(() => {
@@ -2892,7 +2894,7 @@ export default function TrailAnalyzer() {
       {/* Map and elevation graph. When maximised they fill the window: map on top, slightly smaller graph below */}
           <div className={maximized ? 'fixed inset-0 z-[2000] bg-white p-3 flex flex-col gap-2' : ''}>
           {/* Elevation profile */}
-          <Section title={PROFILE_SECTION} force={maximized} gap="mb-2" className={maximized ? 'order-2 flex-[1] min-h-[140px] flex flex-col' : 'mb-6'}>
+          <Section title={PROFILE_SECTION} force={maximized} gap="mb-2" className={maximized ? 'order-2 flex-[1] min-h-[140px] portrait:min-h-fit flex flex-col' : 'mb-6'}>
             {multiDay && (
               <div className="flex gap-1 overflow-x-auto pb-2 text-sm" role="group" aria-label="Show a hiking day">
                 {weatherDays.map((d) => (
@@ -2940,12 +2942,13 @@ export default function TrailAnalyzer() {
               )}
             </div>
             <div ref={setProfileEl} style={{ touchAction: 'pan-y' }} onDoubleClick={() => profZoom && setProfZoom(null)}
-              className={`select-none ${maximized ? 'flex-1 min-h-0 w-full' : 'h-64 w-full'}`}>
+              className={`select-none ${PROFILE_TOUCH} ${maximized ? 'flex-1 min-h-0 portrait:min-h-36 w-full' : 'h-64 w-full'}`}>
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart
                   data={data}
                   margin={{ top: 5, right: 20, left: 10, bottom: 5 }}
                   onMouseMove={handleChartHover}
+                  onTouchMove={oneFinger(handleChartHover)}
                   onMouseLeave={() => setHover((prev) => (prev?.source === 'chart' ? null : prev))}
                   onClick={handleChartClick}
                   style={{ cursor: 'pointer' }}
