@@ -7,9 +7,12 @@
 // Do not rename the databases: existing plans would disappear.
 
 import { markGone } from './syncStore.js';
+import { planHash } from './syncCode.js';
 
 const RECENT_DB = 'gpx-hike-planner';
 const SAVED_DB = 'gpx-hike-planner-saved';
+const BIN_DB = 'gpx-hike-planner-bin';
+export const BIN_DAYS = 30;
 const STORE = 'plans';
 export const MAX_RECENT_PLANS = 20;
 
@@ -135,15 +138,67 @@ export function setPlanSaved(id, saved) {
   });
 }
 
-export function deletePlan(id) {
+// The bin: deleted saved plans, { id, deletedAt, plan }, kept on this device only. A plan deleted twice is in it twice.
+const toBin = (plans, deletedAt = Date.now()) => {
+  const entries = plans.map((plan) => ({ id: `${plan.id} ${deletedAt}`, deletedAt, plan }));
+  return (entries.length ? put(BIN_DB, entries) : Promise.resolve()).then(() => entries.map((x) => x.id));
+};
+
+// Deletes plans of either list. Saved ones go to the bin, and are then also deleted on paired devices.
+// Returns their ids in the bin, or null when they could not be put there: then nothing is deleted.
+export function deletePlans(ids) {
   return inTurn(async () => {
-    // ignore errors: nothing to delete
-    if ((await all(SAVED_DB).catch(() => [])).some((p) => p.id === id)) await markGone(id, 'deleted');
-    await remove(SAVED_DB, [id]).catch(() => {});
-    await remove(RECENT_DB, [id]).catch(() => {});
-    changed();
+    try {
+      const saved = (await all(SAVED_DB).catch(() => [])).filter((p) => ids.includes(p.id));
+      const inBin = await toBin(saved);
+      for (const { id } of saved) await markGone(id, 'deleted');
+      if (saved.length) await remove(SAVED_DB, saved.map((p) => p.id));
+      await remove(RECENT_DB, ids);
+      changed();
+      return inBin;
+    } catch {
+      return null;
+    }
   });
 }
+
+// What is in the bin, newest first. Deletes what is older than BIN_DAYS.
+export function listBin() {
+  return inTurn(async () => {
+    try {
+      const entries = await all(BIN_DB);
+      const isOld = (x) => Date.now() - x.deletedAt > BIN_DAYS * 86400000;
+      const old = entries.filter(isOld);
+      if (old.length) await remove(BIN_DB, old.map((x) => x.id));
+      return entries.filter((x) => !isOld(x)).sort((a, b) => b.deletedAt - a.deletedAt);
+    } catch {
+      return [];
+    }
+  });
+}
+
+// Puts plans of the bin back in the saved list, also on paired devices. A plan that is there in its place by now goes to
+// the bin. Returns whether it worked.
+export function restorePlans(binIds) {
+  return inTurn(async () => {
+    try {
+      const back = (await all(BIN_DB)).filter((x) => binIds.includes(x.id)).sort((a, b) => a.deletedAt - b.deletedAt);
+      for (const { id, plan } of back) {
+        const { saved, recent } = await readBoth();
+        await toBin([...saved, ...recent].filter((p) => p.id === plan.id));
+        await put(SAVED_DB, [{ ...plan, saved: true, savedAt: Date.now() }]);
+        await remove(RECENT_DB, [plan.id]);
+        await remove(BIN_DB, [id]);
+      }
+      changed();
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+export const emptyBin = () => inTurn(() => run(BIN_DB, 'readwrite', (store) => { store.clear(); }).catch(() => {}));
 
 // Adds the plans of a backup. Nothing on this device is lost: of two versions of a plan the newer one stays, and
 // recent plans that do not fit beside the ones here go to the saved list. Throws when they cannot be stored.
@@ -179,6 +234,14 @@ export function addPlans(plans) {
 // For sync.js: both lists, or an error when they cannot be read (an empty list must mean that there are no plans)
 export const readPlans = () => inTurn(readBoth);
 
+// Another device has restored this plan: it is not a deleted one here any more
+async function leaveBin(plan) {
+  const same = (await all(BIN_DB)).filter((x) => x.plan.id === plan.id);
+  if (!same.length) return;
+  const hash = await planHash(plan);
+  for (const x of same) if (await planHash(x.plan) === hash) await remove(BIN_DB, [x.id]);
+}
+
 // For sync.js: a change from another device. change: { put: plan } for the saved list, or { gone: 'deleted' | 'unsaved' },
 // and copies: plans to add. Does nothing and returns false when plan `id` is not the version saved at `seen` any more
 // (null: not here).
@@ -192,7 +255,10 @@ export function applySynced(id, seen, { put: plan = null, gone = null, copies = 
     if (plan) {
       await put(SAVED_DB, [{ ...plan, saved: true }]);
       await remove(RECENT_DB, [id]);
+      await leaveBin(plan).catch(() => {});
     } else if (gone) {
+      // A full storage must not stop the sync: the bin of the device where it was deleted has it as well
+      if (gone === 'deleted' && mine) await toBin([mine]).catch(() => {});
       if (gone === 'unsaved' && mine) await put(RECENT_DB, [{ ...mine, saved: false }]);
       await remove(SAVED_DB, [id]);
     }

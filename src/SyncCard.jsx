@@ -1,5 +1,5 @@
-// "Sync between devices" in Start: pair two devices with a QR code or a typed code, and see how the sync is doing
-import { useEffect, useRef, useState } from 'react';
+// "Sync between devices": pair two devices with a QR code or a typed code, and see how the sync is doing
+import { useEffect, useState } from 'react';
 import { PAIR_PREFIX, pairLink, readCode, showCode } from './syncCode.js';
 import { endPairing, joinPairing, leavePairing, renewPairing, startPairing, syncNow, useSync } from './syncControl.js';
 import { useConnection } from './useConnection.js';
@@ -52,7 +52,7 @@ function ShowCode({ code, onClose }) {
     <div className="mt-3 rounded-xl bg-slate-50 p-3">
       <p className="text-sm text-slate-700">Scan this with the camera of the other device, then press Connect there.</p>
       <div className="mt-2 flex justify-center"><QrCode text={pairLink(code)} /></div>
-      <p className="mt-2 text-sm text-slate-700">No camera, or the app is on the Home Screen of an iPhone? Open the app there, press “Enter a code” and type:</p>
+      <p className="mt-2 text-sm text-slate-700">No camera, or the app is on the Home Screen of an iPhone? Open the app there, choose “Your data” in the menu, press “Enter a code” and type:</p>
       <p className="mt-1 select-all break-words text-center font-mono text-base font-semibold text-slate-900">{showCode(code)}</p>
       <p className="mt-2 text-xs text-slate-500">This code is the key to your saved plans. Do not share it, and keep a copy in a safe place: nobody can recover it.</p>
       <div className="mt-2 flex flex-wrap gap-2">
@@ -85,7 +85,6 @@ export default function SyncCard({ savedCount, pairText, onPairDone }) {
   const open = !code && ['code', 'renew', 'leave', 'end'].includes(asked) ? null : asked; // ended elsewhere meanwhile
   const [typed, setTyped] = useState('');
   const [problem, setProblem] = useState(null);
-  const ref = useRef(null);
 
   const check = async (text) => {
     const found = await readCode(text);
@@ -98,10 +97,6 @@ export default function SyncCard({ savedCount, pairText, onPairDone }) {
     onPairDone();
   }, [pairText, sync.ready]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // The app was opened by scanning a code: the question is below the lists, which can still be loading
-  const joining = Boolean(open?.join);
-  useEffect(() => { if (joining) ref.current?.scrollIntoView({ block: 'center' }); }, [joining, savedCount]);
-
   // Does a pairing action. Its error is kept here, because a failed one changes nothing
   const act = async (fn, next = null) => {
     setProblem(null);
@@ -111,8 +106,7 @@ export default function SyncCard({ savedCount, pairText, onPairDone }) {
   if (!sync.ready) return null;
 
   return (
-    <div ref={ref} className="mt-6 rounded-2xl border border-slate-200 bg-white px-4 py-3">
-      <h3 className="font-semibold text-slate-900">Sync between devices</h3>
+    <div>
       <p className="text-xs text-slate-500 mt-0.5">
         {code
           ? 'The Saved list is the same on all paired devices. Recent plans stay on this device.'
@@ -136,7 +130,7 @@ export default function SyncCard({ savedCount, pairText, onPairDone }) {
               <button type="button" className={BUTTON} disabled={busy} onClick={() => { setProblem(null); syncNow(); }}>Sync now</button>
               <button type="button" className={BUTTON} onClick={() => setOpen('code')}>Add a device</button>
               <button type="button" className={BUTTON} disabled={busy} onClick={() => setOpen('renew')}>Lost a device</button>
-              <button type="button" className={BUTTON} disabled={busy} onClick={() => setOpen('leave')}>Stop</button>
+              <button type="button" className={BUTTON} disabled={busy} onClick={() => setOpen('leave')}>Stop syncing</button>
             </>
           ) : (
             <>
@@ -170,9 +164,9 @@ export default function SyncCard({ savedCount, pairText, onPairDone }) {
       )}
       {open === 'leave' && (
         <>
-          <Ask busy={busy} className={MAIN} action="Stop on this device" onNo={() => setOpen(null)} onYes={() => act(leavePairing)}
+          <Ask busy={busy} className={MAIN} action="Stop syncing on this device" onNo={() => setOpen(null)} onYes={() => act(leavePairing)}
             text="Stop the sync on this device only? Its plans stay here, and the other devices go on." />
-          <button type="button" className="mt-2 text-sm text-red-600 underline disabled:opacity-40" disabled={busy} onClick={() => setOpen('end')}>Stop on all devices and delete the online copy</button>
+          <button type="button" className="mt-2 text-sm text-red-600 underline disabled:opacity-40" disabled={busy} onClick={() => setOpen('end')}>Stop syncing on all devices and delete the online copy</button>
         </>
       )}
       {open === 'end' && (

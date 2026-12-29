@@ -144,6 +144,16 @@ export const joinPairing = (code) => shown(async () => {
   await local.setPairing(fresh(code));
   await pass();
 });
+// The person has read that another device ended the sync
+export async function forgetEnded() {
+  if (view.code || !view.ended) return;
+  await alone(async () => { if (!await local.loadState()) await local.setPairing(null); }).catch(() => {});
+  show(await readView().catch(() => ({})));
+}
+// Whether something needs the person: plans are not reaching the other devices. Being offline has its own sign
+export const syncProblem = (sync, online) => (sync.code
+  ? Boolean((sync.error && (online || sync.error !== 'unreachable')) || sync.full || sync.tooLarge.length)
+  : sync.ended);
 // Only this device stops; its plans stay
 export const leavePairing = () => shown(() => local.setPairing(null));
 // All devices stop, and the online copy is deleted. The plans stay on every device
