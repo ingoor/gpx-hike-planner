@@ -29,8 +29,8 @@ const esc = (v) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
 export function buildPlanFile({ name, points, plan }) {
   const out = [];
   out.push('<?xml version="1.0" encoding="UTF-8"?>');
-  out.push(`<gpx version="1.1" creator="GPX Hike Planner" xmlns="http://www.topografix.com/GPX/1/1" xmlns:hp="${PLAN_NS}">`);
-  out.push(`  <metadata><name>${esc(name)}</name><desc>Hike plan from GPX Hike Planner. Open this file there to see the whole plan.</desc>`);
+  out.push(`<gpx version="1.1" creator="Hike Planner" xmlns="http://www.topografix.com/GPX/1/1" xmlns:hp="${PLAN_NS}">`);
+  out.push(`  <metadata><name>${esc(name)}</name><desc>Hike plan from Hike Planner. Open this file there to see the whole plan.</desc>`);
   out.push(`    <extensions><hp:plan>${esc(JSON.stringify(plan))}</hp:plan></extensions></metadata>`);
   out.push(`  <trk><name>${esc(name)}</name>`);
   let seg = null;

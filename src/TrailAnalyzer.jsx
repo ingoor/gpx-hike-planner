@@ -3709,7 +3709,7 @@ export default function TrailAnalyzer() {
       <article id="plan-report" className="report max-w-[210mm] mx-auto bg-white shadow print:shadow-none p-[10mm] print:p-[12mm] my-4 print:my-0 text-[12px] leading-snug text-slate-800">
         <header className="flex items-start justify-between gap-4 border-b-2 border-emerald-600 pb-3">
           <div>
-            <p className="text-emerald-700 font-semibold text-sm">GPX Hike Planner · Hike plan</p>
+            <p className="text-emerald-700 font-semibold text-sm">Hike Planner · Hike plan</p>
             <h1 className="text-2xl font-bold text-slate-900">{trailName}</h1>
             <p className="text-slate-600">
               {timing.start ? formatDateTime(timing.start) : ''}{finishAt && ` → ${formatDateTime(finishAt)}`}
@@ -3993,7 +3993,7 @@ export default function TrailAnalyzer() {
         </section>
 
         <footer className="mt-6 pt-2 border-t text-[10px] text-slate-500">
-          Made with GPX Hike Planner. Times, water and weather are estimates; check conditions and water sources locally before you go.
+          Made with Hike Planner. Times, water and weather are estimates; check conditions and water sources locally before you go.
         </footer>
       </article>
     </div>
@@ -4009,7 +4009,7 @@ export default function TrailAnalyzer() {
             <svg viewBox="0 0 24 24" className="w-6 h-6 text-emerald-600" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M3 20l6-11 4 6 3-4 5 9z" />
             </svg>
-            <span className="hidden sm:inline">GPX Hike Planner</span>
+            <span className="hidden sm:inline">Hike Planner</span>
           </h1>
           <ol className="flex items-center gap-1 text-sm">
             {STEP_NAMES.map(([n, label]) => {
