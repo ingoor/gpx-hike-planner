@@ -492,7 +492,7 @@ export default function PlanHike({ session, current, currentName, recorded, heig
   const outdated = Boolean(result?.req) && JSON.stringify(result.req) !== JSON.stringify(req);
   const sameType = result?.type === type;
   useEffect(() => { onShown(route ?? null); }, [route, onShown]);
-  const roadsEverywhere = result?.type === 'loop' && Boolean(result.req) && !outdated && !(result.req.startWithin > 0) && result.routes.every((r) => r.overRoadM > 0);
+  const roadsEverywhere = result?.type === 'loop' && Boolean(result.req) && !result.req.inOrder && !outdated && !(result.req.startWithin > 0) && result.routes.every((r) => r.overRoadM > 0);
   // Even the shortest loop through the waypoints is over the length or the time: say how long it is
   const tooFar = result?.shortest && ((result.req.limit.km && result.shortest.km > result.req.limit.km && `${result.shortest.km.toFixed(1)} km`)
     || (result.req.limit.hours && result.shortest.hours > result.req.limit.hours && hm(result.shortest.hours)));
