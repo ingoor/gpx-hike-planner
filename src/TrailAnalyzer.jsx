@@ -40,7 +40,7 @@ import { useConnection, useRetryKey } from './useConnection.js';
 import { OfflineSign } from './OfflineSign.jsx';
 import PlanHike, { HandMarks, forgetDraft } from './PlanHike.jsx';
 import { answerTestPlans, testPlansMissing } from './testPlans.js';
-import { HeightHandle, Panel, Tile, useBoxSize } from './OneScreen.jsx';
+import { HeightHandle, LEAST_PANEL, Panel, Tile, useBoxSize } from './OneScreen.jsx';
 import { findHeights, hasHeights, putHeights } from './trailHeights.js';
 import { trackRoute } from './trackEdit.js';
 import { fetchResupply, RESUPPLY_LIST_VERSION, RESUPPLY_GROUPS, RESUPPLY_COLOR, RESUPPLY_MAX_M, PLACE_MAX_M } from './resupply.js';
@@ -2334,10 +2334,10 @@ export default function TrailAnalyzer() {
   const calDialog = showCal && (
     <div className="fixed inset-0 z-[3100] bg-black/40 flex items-end sm:items-center justify-center" onClick={() => setShowCal(false)}>
       <div role="dialog" aria-modal="true" aria-labelledby="calTitle"
-        className="bg-white w-full sm:max-w-3xl max-h-[92vh] max-h-[92dvh] flex flex-col rounded-t-2xl sm:rounded-2xl shadow-xl" onClick={(e) => e.stopPropagation()}>
+        className="bg-white w-full sm:max-w-3xl max-h-[92%] flex flex-col rounded-t-2xl sm:rounded-2xl shadow-xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between px-4 sm:px-6 py-3 border-b">
           <h2 id="calTitle" className="text-lg font-semibold">Calibrate from my hikes</h2>
-          <button type="button" className="text-2xl leading-none px-2 text-slate-500" aria-label="Close" onClick={() => setShowCal(false)}>×</button>
+          <button type="button" className="-my-2 -mr-2 flex h-11 w-11 shrink-0 items-center justify-center text-3xl leading-none text-slate-700" aria-label="Close" onClick={() => setShowCal(false)}>×</button>
         </div>
         <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-4 space-y-4 text-sm">
           <p className="text-slate-600">
@@ -2496,12 +2496,12 @@ export default function TrailAnalyzer() {
         role="dialog"
         aria-modal="true"
         aria-labelledby="paramsTitle"
-        className="bg-white w-full sm:max-w-2xl max-h-[92vh] max-h-[92dvh] flex flex-col rounded-t-2xl sm:rounded-2xl shadow-xl"
+        className="bg-white w-full sm:max-w-2xl max-h-[92%] flex flex-col rounded-t-2xl sm:rounded-2xl shadow-xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between px-4 sm:px-6 py-3 border-b">
           <h2 id="paramsTitle" className="text-lg font-semibold">Hike Plan Parameters</h2>
-          <button type="button" className="text-2xl leading-none px-2 text-slate-500" aria-label="Close" onClick={closeParams}>×</button>
+          <button type="button" className="-my-2 -mr-2 flex h-11 w-11 shrink-0 items-center justify-center text-3xl leading-none text-slate-700" aria-label="Close" onClick={closeParams}>×</button>
         </div>
         {/* The fields scroll inside the sheet (#72); the fieldset inside locks them for a shared plan */}
         <div className="@container flex-1 min-h-0 overflow-y-auto overscroll-contain">
@@ -3038,12 +3038,12 @@ export default function TrailAnalyzer() {
   const shareDialog = share && (
     <div className="fixed inset-0 z-[3000] bg-black/40 flex items-end sm:items-center justify-center" onClick={() => setShare(null)}>
       <div role="dialog" aria-modal="true" aria-labelledby="shareTitle"
-        className="bg-white w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl shadow-xl" onClick={(e) => e.stopPropagation()}>
+        className="bg-white w-full sm:max-w-lg max-h-[92%] flex flex-col rounded-t-2xl sm:rounded-2xl shadow-xl" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between px-4 sm:px-6 py-3 border-b">
           <h2 id="shareTitle" className="text-lg font-semibold">Share this plan</h2>
-          <button type="button" className="text-2xl leading-none px-2 text-slate-500" aria-label="Close" onClick={() => setShare(null)}>×</button>
+          <button type="button" className="-my-2 -mr-2 flex h-11 w-11 shrink-0 items-center justify-center text-3xl leading-none text-slate-700" aria-label="Close" onClick={() => setShare(null)}>×</button>
         </div>
-        <div className="px-4 sm:px-6 py-4 space-y-5 text-sm">
+        <div className="min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 py-4 space-y-5 text-sm">
           <p className="text-slate-600">The trail and every setting (start, days, pace, pack, water) open the same way on another device, except your body weight: only the slowdown by the pack is shared. Others can look at the plan, or make their own copy of it to change. Your plan stays as it is.</p>
           <div>
             <h3 className="font-semibold mb-1">Link</h3>
@@ -3458,7 +3458,9 @@ export default function TrailAnalyzer() {
   const kind = wide ? 'wide' : 'narrow';
   const usualHeight = Math.max(118, Math.min(230, Math.round(box.h * (wide ? 0.25 : 0.19))));
   const profileShown = profileOpen && heightsKnown;
-  const profileHeight = profileShown ? Math.max(LEAST_PROFILE, Math.round(profileShares[kind] ? profileShares[kind] * box.h : usualHeight)) : 36;
+  // On a phone an open panel gives way to the graph, down to LEAST_PANEL of the height below the top bar
+  const mostProfile = box.h - (full ? 0 : wide ? 64 : 108) - LEAST_MAP - (!wide && tile ? Math.ceil((box.h - 108) * LEAST_PANEL) : 0);
+  const profileHeight = profileShown ? Math.max(LEAST_PROFILE, Math.min(mostProfile, Math.round(profileShares[kind] ? profileShares[kind] * box.h : usualHeight))) : 36;
   const keepShare = (share) => {
     const next = { ...profileShares, [kind]: share };
     setProfileShares(next);
@@ -3466,6 +3468,7 @@ export default function TrailAnalyzer() {
   };
   // Pulled down to almost nothing it folds, pulled up from there it opens again
   const setProfileHeight = (h) => {
+    if (!wide && tile && bigPanel) setBigPanel(false); // the large panel leaves no room to share out
     if (h < LEAST_PROFILE - 24) { setProfileOpen(false); return; }
     setProfileOpen(true);
     keepShare(Math.max(LEAST_PROFILE, h) / box.h);
@@ -3473,11 +3476,8 @@ export default function TrailAnalyzer() {
   const profileStrip = has && (wide ? !(box.h < 520 && tile) : !tile || tile === 'climbs') && (
     <section aria-label="Elevation profile" className={`relative z-[900] flex min-h-9 flex-col border-t border-slate-200 bg-white px-2 pt-1 ${profileShown ? '' : 'shrink-0'} ${ready ? '' : 'opacity-60'}`}
       style={{ height: profileShown ? profileHeight : undefined }}>
-      {heightsKnown && (
-        <HeightHandle height={profileHeight} max={box.h - (full ? 0 : wide ? 64 : 108) - LEAST_MAP} turned={landscape === 'rotated'}
-          onHeight={setProfileHeight} onReset={() => { setProfileOpen(true); keepShare(undefined); }} />
-      )}
-      <div className="flex h-7 shrink-0 items-center gap-1.5 text-xs">
+      <HeightHandle active={heightsKnown} height={profileHeight} max={mostProfile} turned={landscape === 'rotated'}
+        onHeight={setProfileHeight} onReset={() => { setProfileOpen(true); keepShare(undefined); }}>
         <button type="button" className="inline-flex shrink-0 items-center gap-1 font-semibold text-slate-900 hover:text-emerald-700" aria-expanded={profileOpen} onClick={() => setProfileOpen(!profileOpen)}
           title={coarsePointer ? 'Pinch with two fingers to zoom' : 'Drag across the graph to zoom · Ctrl + scroll zooms · Shift + scroll moves'}>
           Elevation
@@ -3485,7 +3485,7 @@ export default function TrailAnalyzer() {
         </button>
         <div className="min-w-0 flex-1">
           {multiDay && (
-            <div className="flex gap-1 overflow-x-auto min-w-0 text-xs" role="group" aria-label="Show a hiking day">
+            <div className={`flex gap-1 overflow-x-auto min-w-0 text-xs ${landscape === 'rotated' ? 'touch-pan-y' : 'touch-pan-x'}`} role="group" aria-label="Show a hiking day">
                 {weatherDays.map((d) => (
                   <button
                     key={d.day}
@@ -3505,7 +3505,7 @@ export default function TrailAnalyzer() {
           {!multiDay && <span className="block truncate text-slate-600">↑ {Math.round(s.totalAscent)} m · ↓ {Math.round(s.totalDescent)} m · highest {Math.round(s.maxElevation)} m</span>}
         </div>
         {profileOpen && profZoom && wide && <span className="shrink-0 text-slate-500">{profZoom[0].toFixed(1)} to {profZoom[1].toFixed(1)} of {s.totalDistance.toFixed(1)} km</span>}
-      </div>
+      </HeightHandle>
       {!heightsKnown && <p className="pb-1.5 text-sm text-slate-600">No heights are known for this route.{!online && ' Looking them up needs the internet.'}</p>}
       {profileOpen && heightsKnown && (
             <div ref={setProfileEl} style={{ touchAction: 'pan-y' }} onDoubleClick={showWhole}
@@ -4515,7 +4515,7 @@ export default function TrailAnalyzer() {
                 {syncAlert && <span className="absolute right-1 top-1 h-3 w-3 rounded-full border-2 border-white bg-amber-500" aria-hidden="true" />}
               </button>
               {menuOpen && (
-                <div role="menu" className="absolute right-0 top-full mt-1 w-64 max-h-[80vh] overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg py-1 text-sm z-[1600]">
+                <div role="menu" className="absolute right-0 top-full mt-1 w-64 overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg py-1 text-sm z-[1600]" style={{ maxHeight: box.h - (wide ? 76 : 60) }}>
                   <MenuItem icon="params" disabled={!analysis} onClick={() => { setMenuOpen(false); setShowParams(true); }}>Hike Plan Parameters</MenuItem>
                   {has && (
                     <>
@@ -4552,7 +4552,7 @@ export default function TrailAnalyzer() {
       )}
       <main className={`relative flex min-h-0 flex-1 ${wide ? '' : 'flex-col'}`}>
         {wide && panel}
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col" style={!wide && panel && profileStrip && !bigPanel ? { minHeight: LEAST_MAP + profileHeight } : undefined}>
           <div className="relative flex-1" style={{ minHeight: LEAST_MAP }}>
             <PlanHike
             key={session.key ?? session.id}

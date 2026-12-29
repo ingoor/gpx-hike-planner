@@ -193,10 +193,10 @@ export default function YourData({ plans, busy, note, setNote, onRestore, ownSet
   return (
     <div className="fixed inset-0 z-[3000] bg-black/40 flex items-end sm:items-center justify-center" onClick={close}>
       <div ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="yourDataTitle"
-        className="bg-white w-full sm:max-w-lg max-h-[92vh] max-h-[92dvh] flex flex-col rounded-t-2xl sm:rounded-2xl shadow-xl outline-none" onClick={(e) => e.stopPropagation()}>
+        className="bg-white w-full sm:max-w-lg max-h-[92%] flex flex-col rounded-t-2xl sm:rounded-2xl shadow-xl outline-none" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between px-4 sm:px-6 py-3 border-b">
           <h2 id="yourDataTitle" className="text-lg font-semibold">Your data</h2>
-          <button type="button" className="text-2xl leading-none px-2 text-slate-500" aria-label="Close" onClick={close}>×</button>
+          <button type="button" className="-my-2 -mr-2 flex h-11 w-11 shrink-0 items-center justify-center text-3xl leading-none text-slate-700" aria-label="Close" onClick={close}>×</button>
         </div>
         <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 sm:px-6 py-4 space-y-4">
           {SYNC_ADDRESS && (
