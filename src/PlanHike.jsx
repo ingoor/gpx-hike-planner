@@ -376,6 +376,7 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
 
   const route = result?.routes[chosen];
   const outdated = Boolean(result) && JSON.stringify(result.req) !== JSON.stringify(req);
+  const sameType = result?.type === type;
   const roadsEverywhere = result?.type === 'loop' && !outdated && !(result.req.startWithin > 0) && result.routes.every((r) => r.overRoadM > 0);
   const moveStart = () => { change({ startWithin: 3 }); run({ ...req, startWithin: 3 }); };
   const autoName = route ? `${{ loop: 'Loop', direct: 'Route', back: 'Out and back' }[result.type]} ${route.km.toFixed(1)} km${placeName ? ` ${placeName}` : ''}` : '';
@@ -420,10 +421,14 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
           <div className="h-[45vh] lg:h-[70vh] rounded-2xl overflow-hidden border border-slate-200 relative z-0">
             <MapContainer center={firstView.center} zoom={firstView.zoom} className="h-full w-full" scrollWheelZoom>
               <LayersControl position="topright"><BaseLayers shown={baseLayer} /></LayersControl>
-              {lines.map((positions, i) => i !== chosen && (
+              {/* After a change to another type of route, a tap on an old line sets a point like anywhere else on the map */}
+              {!sameType && lines.map((positions, i) => (
+                <Polyline key={`o${i}`} positions={positions} pathOptions={{ color: ROUTE_COLORS[i], weight: 4, opacity: 0.4 }} interactive={false} />
+              ))}
+              {sameType && lines.map((positions, i) => i !== chosen && (
                 <Polyline key={`r${i}`} positions={positions} pathOptions={{ color: ROUTE_COLORS[i], weight: 4, opacity: 0.55 }} bubblingMouseEvents={false} eventHandlers={{ click: () => setChosen(i) }} />
               ))}
-              {route && <EditableRoute key={`c${chosen}`} route={route} positions={lines[chosen]} color={ROUTE_COLORS[chosen]} busy={editing || Boolean(progress)} edits={edits} onEdit={edit} />}
+              {route && sameType && <EditableRoute key={`c${chosen}`} route={route} positions={lines[chosen]} color={ROUTE_COLORS[chosen]} busy={editing || Boolean(progress)} edits={edits} onEdit={edit} />}
               {start && form.startWithin > 0 && <Circle center={start} radius={form.startWithin * 1000} interactive={false} pathOptions={{ color: '#059669', weight: 2, fillOpacity: 0.05, dashArray: '6 6' }} />}
               {start && <Marker position={start} icon={pinIcon(type === 'loop' ? 'S' : 'A', '#059669')} draggable title="Start" eventHandlers={{ dragend: (e) => { const p = e.target.getLatLng(); setPlaceName(''); change({ start: [p.lat, p.lng] }); } }} />}
               {type !== 'loop' && finish && <Marker position={finish} icon={pinIcon('B', '#1e293b')} draggable title="Finish" eventHandlers={{ dragend: (e) => { const p = e.target.getLatLng(); change({ finish: [p.lat, p.lng] }); } }} />}
