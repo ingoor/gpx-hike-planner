@@ -1,6 +1,8 @@
 // On-trail mode (#55): where the hiker is on the planned trail, how that compares with the plan,
 // and the map tiles along the trail for offline use.
 
+import { checkConnection, netFetch } from './connection.js';
+
 const R_KM = 6371;
 const toRad = (d) => (d * Math.PI) / 180;
 const distKm = (aLat, aLon, bLat, bLon) => {
@@ -107,19 +109,21 @@ export const tileUrl = (template, { z, x, y }) => template
   .replace('{s}', 'abc'[Math.abs(x + y) % 3]).replace('{z}', z).replace('{x}', x).replace('{y}', y);
 
 // Downloads tiles two at a time, so the tile server is not flooded; the service worker keeps them.
-// onProgress(done, total, failed); stops when signal aborts.
+// onProgress(done, total, failed); stops when signal aborts or the connection is lost.
 export async function downloadTiles(tiles, template, onProgress, signal) {
   let done = 0;
   let failed = 0;
   let next = 0;
+  let offline = false;
   const worker = async () => {
-    while (next < tiles.length && !signal?.aborted) {
+    while (next < tiles.length && !signal?.aborted && !offline) {
       const tile = tiles[next++];
       try {
-        const res = await fetch(tileUrl(template, tile), { mode: 'cors', signal });
+        const res = await netFetch(tileUrl(template, tile), { mode: 'cors', signal });
         if (!res.ok) failed++;
       } catch (e) {
         if (e.name === 'AbortError') return;
+        if (e.name === 'OfflineError' || !(await checkConnection())) { offline = true; return; }
         failed++;
       }
       done++;
@@ -127,7 +131,7 @@ export async function downloadTiles(tiles, template, onProgress, signal) {
     }
   };
   await Promise.all([worker(), worker()]);
-  return { done, failed, stopped: Boolean(signal?.aborted) };
+  return { done, failed, stopped: offline || Boolean(signal?.aborted), offline };
 }
 
 // ---------- Removing a deleted trail's map tiles (#101) ----------

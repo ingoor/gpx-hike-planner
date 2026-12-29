@@ -1,6 +1,7 @@
 // Heights for planned routes (#107). Source: Terrain Tiles on AWS (open data, no key), about 30 m resolution;
 // Open-Meteo's elevation API (90 m) when those cannot be loaded. Runs in the planner's worker.
 
+import { netFetch } from './connection.js';
 import { computeSegmentSlopes } from './trail.js';
 import { movingProfile, packBreakHours } from './pack.js';
 import { estimateTiming } from './timing.js';
@@ -18,7 +19,7 @@ const yOf = (lat) => {
 };
 
 async function loadTile(key, signal) {
-  const res = await fetch(`https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${ZOOM}/${key}.png`, { signal });
+  const res = await netFetch(`https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${ZOOM}/${key}.png`, { signal });
   if (!res.ok) throw new Error(`Height tile ${key}: status ${res.status}`);
   // Heights are stored in the colours, so the picture must be read without any colour correction
   const picture = await createImageBitmap(await res.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
@@ -77,7 +78,7 @@ export async function onlineHeights(points, signal) {
   const out = [];
   for (let i = 0; i < points.length; i += 100) {
     const c = points.slice(i, i + 100);
-    const res = await fetch(`https://api.open-meteo.com/v1/elevation?latitude=${c.map((p) => p.lat.toFixed(5))}&longitude=${c.map((p) => p.lon.toFixed(5))}`, { signal });
+    const res = await netFetch(`https://api.open-meteo.com/v1/elevation?latitude=${c.map((p) => p.lat.toFixed(5))}&longitude=${c.map((p) => p.lon.toFixed(5))}`, { signal });
     if (!res.ok) throw new Error(`Heights: status ${res.status}`);
     out.push(...(await res.json()).elevation);
   }

@@ -1,6 +1,7 @@
 // Small elevation preview of a route in the Route step, coloured by slope like the map in the analysis.
 // onHover gets the point under the mouse or finger, or null.
 import { useMemo } from 'react';
+import { useConnection } from './useConnection.js';
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { buildSlopeGradientStops, computeSegmentSlopes } from './trail.js';
 
@@ -14,6 +15,7 @@ function ProfileLabel({ active, payload }) {
 
 // up, down: metres; up is null when the heights are not known. slopes: of each stretch, null in a gap
 export function RouteProfile({ points, slopes = null, up, down, title, onHover, className = '' }) {
+  const online = useConnection() === 'online';
   const { data, stops, low, high, ticks } = useMemo(() => {
     const step = Math.max(1, points.length / POINTS_MAX);
     const picked = Array.from({ length: Math.ceil(points.length / step) }, (_, i) => points[Math.floor(i * step)]);
@@ -29,7 +31,7 @@ export function RouteProfile({ points, slopes = null, up, down, title, onHover, 
       low, high, ticks,
     };
   }, [points, slopes]);
-  if (up === null) return <p className="mt-2 text-sm text-slate-600">No heights are known for this route, so there is no elevation preview.</p>;
+  if (up === null) return <p className="mt-2 text-sm text-slate-600">No heights are known for this route, so there is no elevation preview.{!online && ' Looking them up needs the internet.'}</p>;
   return (
     <div className={`flex flex-col ${className}`}>
       <p className="text-xs text-slate-600 mb-1"><strong className="text-slate-900">{title}</strong> · ↑ {Math.round(up)} m · ↓ {Math.round(down)} m · lowest {Math.round(low)} m · highest {Math.round(high)} m</p>
