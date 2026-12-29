@@ -109,28 +109,38 @@ export const tileUrl = (template, { z, x, y }) => template
   .replace('{s}', 'abc'[Math.abs(x + y) % 3]).replace('{z}', z).replace('{x}', x).replace('{y}', y);
 
 // Downloads tiles two at a time, so the tile server is not flooded; the service worker keeps them.
-// onProgress(done, total, failed); stops when signal aborts or the connection is lost.
+// Failed ones are tried again at the end. onProgress(done, total, failed); stops when signal aborts or the connection is lost.
 export async function downloadTiles(tiles, template, onProgress, signal) {
   let done = 0;
   let failed = 0;
   let next = 0;
   let offline = false;
+  const AGAIN_AFTER_MS = [2000, 5000];
+  let list = tiles;
+  let missed = [];
   const worker = async () => {
-    while (next < tiles.length && !signal?.aborted && !offline) {
-      const tile = tiles[next++];
+    while (next < list.length && !signal?.aborted && !offline) {
+      const tile = list[next++];
       try {
         const res = await netFetch(tileUrl(template, tile), { mode: 'cors', signal });
-        if (!res.ok) failed++;
+        if (!res.ok) missed.push(tile); else if (list !== tiles) failed--;
       } catch (e) {
         if (e.name === 'AbortError') return;
         if (e.name === 'OfflineError' || !(await checkConnection())) { offline = true; return; }
-        failed++;
+        missed.push(tile);
       }
-      done++;
+      if (list === tiles) done++;
       onProgress(done, tiles.length, failed);
     }
   };
   await Promise.all([worker(), worker()]);
+  failed = missed.length;
+  for (const ms of AGAIN_AFTER_MS) {
+    if (!missed.length || signal?.aborted || offline) break;
+    await new Promise((resolve) => { setTimeout(resolve, ms); });
+    list = missed; missed = []; next = 0;
+    await Promise.all([worker(), worker()]);
+  }
   return { done, failed, stopped: offline || Boolean(signal?.aborted), offline };
 }
 

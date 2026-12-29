@@ -2,7 +2,7 @@
 // and the map along the trail are stored on this device together. One plan at a time.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { listPlans, savePlan, setPlanSaved } from './savedPlans.js';
-import { connectionState, onConnection } from './connection.js';
+import { connectionState, isOnline, onConnection } from './connection.js';
 import { cellsAlong } from './routeData.js';
 import { AREA_KM, dropArea, listAreas, storeArea } from './offlineArea.js';
 import { downloadTiles, tilesAlongTrail } from './onTrail.js';
@@ -37,7 +37,7 @@ function storePaths(cells, again, signal, onProgress) {
 }
 
 // The online data a plan is saved with, as the Results load it. Returns { changes to the plan, missing: [what could not be loaded] }
-async function loadOnlineData(plan, item, again, signal) {
+async function loadOnlineData(plan, item, again, signal, onWait) {
   const missing = [];
   const changes = {};
   const part = async (name, load) => {
@@ -53,9 +53,18 @@ async function loadOnlineData(plan, item, again, signal) {
   }
   const net = { current: { weather: again ? {} : { ...plan.net?.weather }, countries: { ...plan.net?.countries } } };
   const { legs } = planRoute(analysis, { pace: item.rules.pace, dayRules: item.rules.dayRules, dayEnds: item.dayEnds }).dayPlan;
-  const days = await loadPlanWeather(legs, net, 0, signal);
+  let days = await loadPlanWeather(legs, net, 0, signal);
+  // The weather service counts requests by the minute: the days that failed are asked for again after a while
+  for (const seconds of [20, 45]) {
+    if (!days.some((d) => d.error) || !isOnline()) break;
+    onWait();
+    await new Promise((resolve) => { setTimeout(resolve, seconds * 1000); });
+    signal.throwIfAborted();
+    days = await loadPlanWeather(legs, net, 0, signal);
+  }
   if (days.some((d) => d.error)) {
-    missing.push('weather');
+    const failed = days.filter((d) => d.error).map((d) => d.day);
+    missing.push(failed.length === days.length ? 'weather' : `weather of day ${failed.join(', ')}`);
     net.current.weather = { ...plan.net?.weather, ...net.current.weather };
   }
   const { points } = analysis;
@@ -103,7 +112,7 @@ export function useOfflinePlans({ readPoints, readItem, layer, canKeepMap, onPla
       // From here on the route can be changed offline, also when the rest is stopped
       await storeArea({ ...before, id, at: before?.at ?? Date.now(), done: Boolean(before?.done), paths: true, cells: paths.cells, heights: paths.heights, bytes: paths.bytes });
       say('Saving water points and weather…');
-      const { changes, missing } = await loadOnlineData(plan, await readItem(plan), again, signal);
+      const { changes, missing } = await loadOnlineData(plan, await readItem(plan), again, signal, () => say('The weather service is busy. Trying again in a moment…'));
       signal.throwIfAborted();
       const now = (await listPlans()).find((p) => p.id === id);
       if (!now) throw Object.assign(new Error('Plan deleted'), { code: 'plan' });
