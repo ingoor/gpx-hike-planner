@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef, useEffectEvent } from 'react';
 import { CONFIDENCE, CONFIDENCE_LABEL, ISRAEL_WATER_TYPES, loadIsraelWater, trailInIsrael } from './israelWater.js';
 import { MapContainer, TileLayer, LayersControl, LayerGroup, Pane, Polyline, ScaleControl, CircleMarker, Circle, Marker, Tooltip as MapTooltip, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
@@ -25,6 +25,8 @@ import { HINT, INPUT, LABEL, BTN_PRIMARY, BTN_SECONDARY, CARD, Section, Card, St
 import { listPlans, savePlan, deletePlan, planId, setPlanSaved, addPlans, protectStorage } from './savedPlans.js';
 import { isBackupFile, readBackup } from './planBackup.js';
 import PlanLists, { Bookmark } from './PlanLists.jsx';
+import { SYNC_ADDRESS, onPlansReceived, setOpenPlan, syncNow, useSync } from './syncControl.js';
+import { PAIR_PREFIX } from './syncCode.js';
 import OfflineButton from './OfflineButton.jsx';
 import { areaCells, useOfflinePlans } from './offlinePlans.js';
 import { fetchCountries } from './countries.js';
@@ -1154,6 +1156,15 @@ export default function TrailAnalyzer() {
   const [loadedFile, setLoadedFile] = useState(null);
   const [savedPlans, setSavedPlans] = useState([]);
   useEffect(() => { listPlans().then(setSavedPlans); }, []);
+  // Sync between devices: a newer version of the open plan waits until the person takes it (openNewer)
+  const sync = useSync();
+  const loadedId = loadedFile ? planId(loadedFile.name, loadedFile.size) : null;
+  useEffect(() => { setOpenPlan(loadedId); }, [loadedId]);
+  // The code of a pairing link (the QR code), to be confirmed in Start; it is removed from the address at once
+  const [pairText, setPairText] = useState(() => (SYNC_ADDRESS && window.location.hash.startsWith(PAIR_PREFIX) ? window.location.hash : null));
+  useEffect(() => {
+    if (window.location.hash.startsWith(PAIR_PREFIX)) window.history.replaceState(null, '', window.location.pathname + window.location.search);
+  }, []);
   const [sharedFile, setSharedFile] = useState(null);
   // Compare tab: the second trail, { file, plan (the saved plan it came from, or null), name, analysis, reversed,
   // water, resupply } or null. Kept until another trail is opened; not saved with the plan.
@@ -1421,16 +1432,41 @@ export default function TrailAnalyzer() {
     }
   };
   const removeSavedPlan = async (id) => {
-    const gone = savedPlans.find((p) => p.id === id);
+    const gone = savedPlans.filter((p) => p.id === id);
     await deletePlan(id);
+    await showPlansWithout(gone);
+  };
+  const showPlansWithout = async (gone) => {
     const rest = await listPlans();
     setSavedPlans(rest);
-    if (gone) {
-      const keep = await Promise.all(rest.map(planPoints));
-      await deleteTrailTiles(await planPoints(gone), keep).catch(() => 0);
+    if (!gone.length) return;
+    const keep = await Promise.all(rest.map(planPoints));
+    for (const plan of gone) {
+      await deleteTrailTiles(await planPoints(plan), keep).catch(() => 0);
       // A plan made from this one, by changing its route on the trail, still needs the paths around it
-      if (offline.areas[id]) await offline.drop(id, keep.flatMap((pts) => areaCells(pts)));
+      if (offline.areas[plan.id]) await offline.drop(plan.id, keep.flatMap((pts) => areaCells(pts)));
     }
+  };
+  // Plans came from another device, or were deleted there
+  const receive = useEffectEvent(({ removed }) => showPlansWithout(removed));
+  useEffect(() => onPlansReceived((x) => receive(x)), []);
+  // The open plan was changed on another device: takes that version and opens it. Changes made here as well are kept
+  // as a plan of their own (see sync.js)
+  const openNewer = async () => {
+    const id = loadedId;
+    setOpenPlan(null);
+    const failed = await syncNow();
+    const plans = await listPlans();
+    setSavedPlans(plans);
+    if (failed) { setOpenPlan(id); return; }
+    const plan = plans.find((p) => p.id === id);
+    if (plan) { await openSavedPlan(plan); setOpenPlan(id); return; }
+    setLoadedFile(null);
+    setAnalysis(null);
+    setCurrent(null);
+    setSession(NEW_HIKE);
+    setStep(STEP.start);
+    setBackupNote({ text: `“${trailName}” was deleted on another device.` });
   };
   // "Make available offline"
   const offlineLayer = TILE_LAYERS[baseLayer] ? baseLayer : 'OpenStreetMap';
@@ -2049,7 +2085,7 @@ export default function TrailAnalyzer() {
       )}
       <PlanLists plans={savedPlans} busy={loading} note={backupNote} setNote={setBackupNote}
         onOpen={openSavedPlan} onKeep={keepPlan} onDelete={removeSavedPlan} onRestore={restoreBackup} offline={offline} online={online} onDropOffline={dropOffline}
-        ticked={ticked.map((p) => p.id)} onTick={toggleTick} onClearTicks={() => setTicks([])} />
+        ticked={ticked.map((p) => p.id)} onTick={toggleTick} onClearTicks={() => setTicks([])} pairText={pairText} onPairDone={() => setPairText(null)} />
     </section>
   );
 
@@ -4341,6 +4377,12 @@ export default function TrailAnalyzer() {
         </div>
       </header>
       <main className="max-w-6xl mx-auto px-3 sm:px-4 py-4 sm:py-6">
+        {sync.waiting.includes(loadedId) && (
+          <div role="status" className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-sm text-sky-900">
+            <span className="flex-1 min-w-48 break-words">“{trailName}” was changed on another device.</span>
+            <button type="button" className="px-3 py-1.5 rounded-lg border border-sky-300 bg-white font-medium text-sky-900 hover:bg-sky-100 disabled:opacity-40" disabled={sync.busy || loading} onClick={openNewer}>Open the newer version</button>
+          </div>
+        )}
         {step === STEP.start && stepStart}
         {step === STEP.route && (
           <PlanHike

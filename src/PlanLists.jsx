@@ -5,6 +5,8 @@ import { backupFileName, buildBackup } from './planBackup.js';
 import { downloadBlob } from './gpxExport.js';
 import { formatDateTime } from './trail.js';
 import { PlanTick, TickHint } from './ComparePlans.jsx';
+import SyncCard from './SyncCard.jsx';
+import { SYNC_ADDRESS, useSync } from './syncControl.js';
 import OfflineButton from './OfflineButton.jsx';
 
 const ICON = { viewBox: '0 0 24 24', className: 'w-5 h-5', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true };
@@ -64,7 +66,8 @@ function PlanList({ title, hint, plans, ...actions }) {
   );
 }
 
-export default function PlanLists({ plans, busy, note, setNote, onOpen, onKeep, onDelete, onRestore, ticked, onTick, onClearTicks, offline, online, onDropOffline }) {
+export default function PlanLists({ plans, busy, note, setNote, onOpen, onKeep, onDelete, onRestore, ticked, onTick, onClearTicks, offline, online, onDropOffline, pairText, onPairDone }) {
+  const paired = Boolean(useSync().code);
   const [making, setMaking] = useState(false);
   const [safe, setSafe] = useState(null); // whether the browser promised to keep the plans; null: not known
   useEffect(() => {
@@ -105,11 +108,12 @@ export default function PlanLists({ plans, busy, note, setNote, onOpen, onKeep, 
           )}
         </>
       )}
+      {SYNC_ADDRESS && <SyncCard savedCount={saved.length} pairText={pairText} onPairDone={onPairDone} />}
       <div className="mt-6 rounded-2xl border border-slate-200 bg-white px-4 py-3">
         <h3 className="font-semibold text-slate-900">Backup</h3>
         <p className="text-xs text-slate-500 mt-0.5">
           {plans.length > 0
-            ? `Your plans are only in this browser on this device. ${safe ? 'The browser has agreed to keep them when storage runs low, but clearing the browser data deletes them.' : 'Clearing the browser data deletes them, and the browser may remove them when storage runs low.'} One backup file holds them all, also for another device.`
+            ? `${paired ? 'Recent plans are' : 'Your plans are'} only in this browser on this device. ${safe ? 'The browser has agreed to keep them when storage runs low, but clearing the browser data deletes them.' : 'Clearing the browser data deletes them, and the browser may remove them when storage runs low.'} One backup file holds them all, also for another device.`
             : 'Open a backup file to bring your plans from another device.'}
         </p>
         <div className="mt-2 flex flex-wrap gap-2">

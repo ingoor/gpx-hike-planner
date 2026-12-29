@@ -1,0 +1,20 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "hike-planner-sync",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "durable_objects": {
+    "bindings": [
+      { "name": "PAIRINGS", "class_name": "Pairing" },
+      { "name": "GATE", "class_name": "Gate" }
+    ]
+  },
+  "exports": {
+    "Pairing": { "type": "durable-object", "storage": "sqlite" },
+    "Gate": { "type": "durable-object", "storage": "sqlite" }
+  },
+  "vars": {
+    // The websites that may use this storage, separated by spaces
+    "ALLOWED_ORIGINS": "https://ingoor.github.io"
+  }
+}
