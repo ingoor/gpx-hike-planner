@@ -218,4 +218,4 @@
 .planner-map:not(.is-editing) .leaflet-interactive { cursor: pointer; }
 
 /* Mountain bike trails (extraLayers.jsx): the same colours as the marked trails, turned to teal to tell them apart */
-.mtb-trails { filter: grayscale(1) brightness(0.6) sepia(1) hue-rotate(140deg) saturate(5); }
+.mtb-trails { filter: grayscale(1) brightness(0.85) sepia(1) hue-rotate(140deg) saturate(5); }

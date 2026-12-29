@@ -14,7 +14,7 @@ const trails = (kind) => ({
   maxNativeZoom: 18,
   zIndex: 10,
   crossOrigin: 'anonymous',
-  attribution: `Trails: &copy; <a href="https://${kind}.waymarkedtrails.org">Waymarked Trails</a> (<a href="https://creativecommons.org/licenses/by-sa/3.0/de/deed.en">CC-BY-SA</a>)`,
+  attribution: 'Trails: &copy; <a href="https://waymarkedtrails.org">Waymarked Trails</a> (<a href="https://creativecommons.org/licenses/by-sa/3.0/de/deed.en">CC-BY-SA</a>)',
 });
 
 // Inside a LayersControl. on(key): whether that layer is switched on
@@ -43,7 +43,7 @@ export function ExtraSwitches({ on, show, light }) {
   return (
     <div className="mt-1" role="group" aria-label="Map overlays">
       {row('hiking', <div className="grid grid-cols-2 gap-x-2">{TRAIL_COLORS.map(([color, label]) => <Line key={label} color={color}>{label}</Line>)}</div>)}
-      {row('mtb', <Line color="#0d7f86">Marked for bikes</Line>)}
+      {row('mtb', <Line color="#0d7f86">Marked for bikes; zoom in to see all</Line>)}
       {row('light', light)}
     </div>
   );
