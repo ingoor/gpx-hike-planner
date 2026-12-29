@@ -197,20 +197,22 @@ export function metres(aLat, aLon, bLat, bLon) {
 
 // ---------- Costs ----------
 
-// What the choices on the planner screen mean for the route
-export const SURFACES = {
-  any: {},
-  track: { track: 1, path: 4 },
-  path: { path: 1, track: 2 },
-  marked: { marked: 0.7 },
-  markedOnly: { marked: 1, unmarked: 6 },
+// The kinds of path a person can ask for, any number of them. With none, every unpaved path is as good as another;
+// otherwise paths of no chosen kind are used only if needed.
+const KINDS = {
+  track: (w) => w.tags.highway === 'track',
+  path: (w) => w.tags.highway !== 'track',
+  marked: (w) => Boolean(w.trails),
 };
+const NOT_CHOSEN = 5;
+export const isWanted = (w, kinds) => w.c === 'T' && (!kinds.length || kinds.some((k) => KINDS[k](w)));
+
 export const DIFFICULTIES = { any: 0, noDifficult: 1, easy: 2 };
 
 function factor(w, o) {
   const t = w.tags;
   let f;
-  if (w.c === 'T') f = (t.highway === 'track' ? o.track || 1 : o.path || 1) * (w.trails ? o.marked || 0.9 : o.unmarked || 1);
+  if (w.c === 'T') f = (isWanted(w, o.kinds) ? 1 : NOT_CHOSEN) * (!w.trails ? 1 : o.kinds.includes('marked') ? 0.8 : 0.9);
   else if (w.c === 'U') f = Math.min(o.road, 3);
   else if (w.c === 'B') f = o.big;
   else f = o.road;
@@ -454,6 +456,31 @@ export function trimSpurs(pieces) {
   return out;
 }
 
+// Takes a walk from the start back to the start apart into real loops, where no place is passed twice. Branches walked
+// in and back out, with or without a small ring at the end, fall away. Returns [{ pieces, stem }], stem: the pieces
+// from the start to the loop when the start is not on it; they are walked both ways.
+export function realLoops(g, pieces) {
+  const vertexAt = (e, p) => (p === g.eA[e] ? g.v1[e] : p === g.eB[e] ? g.v2[e] : -1);
+  const start = vertexAt(pieces[0].e, pieces[0].from);
+  const walk = []; // the walk so far without the parts taken out
+  const places = [start];
+  const at = new Map([[start, 0]]);
+  const loops = [];
+  pieces.forEach((x, i) => {
+    walk.push(x);
+    const v = i === pieces.length - 1 ? start : vertexAt(x.e, x.to);
+    const back = at.get(v);
+    if (back === undefined) { at.set(v, places.length); places.push(v); return; }
+    const ring = walk.splice(back);
+    places.splice(back + 1).forEach((y) => at.delete(y));
+    const [a, b] = ring;
+    if (ring.length === 2 && a.e === b.e && a.from === b.to && a.to === b.from) return; // out and straight back
+    const stem = walk.slice();
+    loops.push({ pieces: [...stem, ...ring, ...reversePieces(stem)], stem });
+  });
+  return loops;
+}
+
 // ---------- Editing a route ----------
 
 // Pieces named by way and position. Unlike edges they stay the same when more of the map is loaded.
@@ -605,6 +632,35 @@ export function measure(g, pieces) {
   }
   flush();
   return m;
+}
+
+// Metres of a line that run right beside another part of it, such as out on a road and back on the pavement next to it
+const BESIDE_M = 25;
+const BESIDE_APART_M = 300; // parts nearer than this along the route are bends, not a way back
+export function besideItself(line) {
+  const STEP = 20;
+  const total = line[line.length - 1].m;
+  const cos = Math.cos(line[0].lat * RAD);
+  const pts = [];
+  for (let k = 1, m = 0; m < total; m += STEP) {
+    while (line[k].m < m) k++;
+    const a = line[k - 1]; const b = line[k];
+    const f = (m - a.m) / (b.m - a.m || 1);
+    pts.push([(a.lon + f * (b.lon - a.lon)) * cos * M_PER_DEG, (a.lat + f * (b.lat - a.lat)) * M_PER_DEG]);
+  }
+  const cell = ([x, y], i = 0, j = 0) => `${Math.floor(x / BESIDE_M) + i},${Math.floor(y / BESIDE_M) + j}`;
+  const grid = new Map();
+  pts.forEach((p, i) => { const c = cell(p); if (grid.has(c)) grid.get(c).push(i); else grid.set(c, [i]); });
+  const near = (p, i) => {
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
+      for (const j of grid.get(cell(p, a, b)) ?? []) {
+        const apart = Math.abs(i - j) * STEP;
+        if (Math.min(apart, total - apart) > BESIDE_APART_M && Math.hypot(p[0] - pts[j][0], p[1] - pts[j][1]) < BESIDE_M) return true;
+      }
+    }
+    return false;
+  };
+  return pts.filter(near).length * STEP;
 }
 
 // Metres of route a that route b walks too
