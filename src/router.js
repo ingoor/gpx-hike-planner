@@ -207,21 +207,28 @@ const KINDS = {
 const NOT_CHOSEN = 5;
 export const isWanted = (w, kinds) => w.c === 'T' && (!kinds.length || kinds.some((k) => KINDS[k](w)));
 
-export const DIFFICULTIES = { any: 0, noDifficult: 1, easy: 2 };
+// Footpaths: everything unpaved that is not a track for vehicles
+export const isFootpath = (w) => w.c === 'T' && w.tags.highway !== 'track';
+const FOOTPATH = 0.45; // with footpaths preferred: how much a footpath costs of a dirt track
+
+// Difficulty on the hiking scale of OpenStreetMap (sac_scale): 1 (T1) to 6 (T6), 0 = not rated
+const SAC = ['hiking', 'mountain_hiking', 'demanding_mountain_hiking', 'alpine_hiking', 'demanding_alpine_hiking', 'difficult_alpine_hiking'];
+export const sacOf = (w) => (w.tags.sac_scale === 'strolling' ? 1 : SAC.indexOf(w.tags.sac_scale) + 1);
+// The most difficult grade allowed. Harder ways, and hardly visible ones, are used only if there is nothing else.
+// Ways without a grade count as easy.
+export const DIFFICULTIES = { any: 0, demanding: 3, noDifficult: 2, easy: 1 };
+const TOO_HARD = 20;
+
+export const isTooHard = (w, hardest) => hardest > 0
+  && (sacOf(w) > hardest || /bad|horrible|no/.test(w.tags.trail_visibility || '') || (hardest === 1 && w.tags.highway === 'steps'));
 
 function factor(w, o) {
-  const t = w.tags;
   let f;
-  if (w.c === 'T') f = (isWanted(w, o.kinds) ? 1 : NOT_CHOSEN) * (!w.trails ? 1 : o.kinds.includes('marked') ? 0.8 : 0.9);
+  if (w.c === 'T') f = (isWanted(w, o.kinds) ? 1 : NOT_CHOSEN) * (!w.trails ? 1 : o.kinds.includes('marked') ? 0.8 : 0.9) * (o.footpaths && isFootpath(w) ? FOOTPATH : 1);
   else if (w.c === 'U') f = Math.min(o.road, 3);
   else if (w.c === 'B') f = o.big;
   else f = o.road;
-  if (o.easy) {
-    const sac = t.sac_scale || '';
-    const seen = t.trail_visibility || '';
-    if (/alpine|demanding/.test(sac) || /bad|horrible|no/.test(seen)
-      || (o.easy === 2 && (sac === 'mountain_hiking' || t.highway === 'steps'))) f *= 20;
-  }
+  if (isTooHard(w, o.hardest)) f *= TOO_HARD;
   return f;
 }
 
@@ -855,7 +862,7 @@ export const pieceLength = (g, x) => Math.abs(along(g, x.e, x.to) - along(g, x.e
 
 // Metres by kind. Runs of road up to CROSSING_M count as crossings.
 export function measure(g, pieces) {
-  const m = { length: 0, road: 0, crossing: 0, big: 0, path: 0, marked: 0, unknown: 0, repeat: 0 };
+  const m = { length: 0, road: 0, crossing: 0, big: 0, path: 0, ungraded: 0, hardest: 0, marked: 0, unknown: 0, repeat: 0 };
   let run = 0;
   const flush = () => { if (run > CROSSING_M) m.road += run; else m.crossing += run; run = 0; };
   const walked = new Map();
@@ -865,7 +872,8 @@ export function measure(g, pieces) {
     m.length += l;
     if (w.c === 'T') flush(); else run += l;
     if (w.c === 'B') m.big += l;
-    if (w.tags.highway === 'path') m.path += l;
+    if (isFootpath(w)) { m.path += l; if (!sacOf(w)) m.ungraded += l; }
+    m.hardest = Math.max(m.hardest, sacOf(w));
     if (w.trails) m.marked += l;
     if (!w.tags.surface) m.unknown += l;
     const a = along(g, x.e, Math.min(x.from, x.to));

@@ -2,7 +2,7 @@
 // length or the time available. Pure calculation, so it can be tested without a browser.
 
 import {
-  DIFFICULTIES, besideItself, createWalked, edgeClimbs, edgeCosts, editRoute, fromTrack, isWanted, loopParts, measure, metres, pieceLength, placeOnLoops, pointAt, realLoops, reversePieces, roundTrips, route, routeLine, routeNotes, sharedLength, snap, tidyLoop, toTrack, trailheads, trimSpurs, vertexPlace, wayToLoops,
+  DIFFICULTIES, besideItself, createWalked, edgeClimbs, edgeCosts, editRoute, fromTrack, isFootpath, isTooHard, isWanted, loopParts, measure, metres, pieceLength, placeOnLoops, pointAt, realLoops, reversePieces, roundTrips, route, routeLine, routeNotes, sharedLength, snap, tidyLoop, toTrack, trailheads, trimSpurs, vertexPlace, wayToLoops,
 } from './router.js';
 import { profile, samplePlaces } from './elevation.js';
 
@@ -23,12 +23,15 @@ const LOOP_SHAPES = [1.05, 0.7, 1.5]; // angle (rad) between the loop's two far 
 // limit: { km, hours, up (metres of climb) }, each of them optional. Loops use up the length or the time as far as
 // they can; the climb is only a maximum. Share of the limit reached first (1 = all of it), 0 without limits.
 const used = (r, { km, hours, up }) => Math.max(km ? r.km / km : 0, hours ? r.hours / hours : 0, up && r.up !== null ? r.up / up : 0);
+// With footpaths preferred, a route on footpaths may be up to this much longer than one on dirt tracks
+const FOOTPATH_GAIN = 0.5;
+const comfort = (r, req) => (req.footpaths ? 1 - FOOTPATH_GAIN * (r.path / r.length) : 1);
 const hasAim = (req) => Boolean(req.limit.km || req.limit.hours);
 
 // Costs of all ways. road: how much dearer a road is than a trail. With a maximum climb, going up costs extra;
 // ways of routes the person has seen already cost more, when they ask for others.
 function costsOf(g, req, ctx, road, big = road * 2, hilly = 1) {
-  const costs = edgeCosts(g, { kinds: req.kinds, easy: DIFFICULTIES[req.difficulty], road, big });
+  const costs = edgeCosts(g, { kinds: req.kinds, hardest: DIFFICULTIES[req.difficulty], footpaths: req.footpaths, road, big });
   if (req.limit.up && ctx.heightAt) {
     ctx.climbs ??= edgeClimbs(g, ctx.heightAt);
     for (let e = 0; e < g.nE; e++) costs.cost[e] += ctx.climbs[e] * CLIMB_COST * hilly;
@@ -96,7 +99,8 @@ const finish = (g, pieces, ctx) => {
   if (line.length < 2) return null;
   const places = samplePlaces(line);
   const heights = ctx.heightAt ? places.map((p) => ctx.heightAt(p.lat, p.lon)) : null;
-  return { pieces, line, ...measure(g, pieces), ...profile(line, places, heights?.includes(null) ? null : heights, ctx.pace) };
+  const tooHard = pieces.reduce((m, x) => m + (isTooHard(g.ways[g.eWay[x.e]], ctx.hardest) ? pieceLength(g, x) : 0), 0);
+  return { pieces, line, tooHard, ...measure(g, pieces), ...profile(line, places, heights?.includes(null) ? null : heights, ctx.pace) };
 };
 
 // Metres on roads above what the person allows (roads: metres, or null = roads do not matter)
@@ -142,6 +146,7 @@ function startsFor(g, req, ctx, minLen) {
 // A to B, or out and back to B (type 'back': the same way both times), through all waypoints.
 // ctx: { heightAt, pace, parking, seen (routes not to show again), tick (async, lets a cancel through), onProgress }
 export async function findDirect(g, req, ctx) {
+  ctx.hardest = DIFFICULTIES[req.difficulty];
   const all = [];
   let ends = null;
   const flexible = req.startWithin > 0;
@@ -195,9 +200,9 @@ export async function findDirect(g, req, ctx) {
     all.push(...mine);
   }
   if (!all.length) throw new PlanError('noRoute');
-  const size = (r) => (req.limit.hours ? r.hours : r.km);
+  const size = (r) => (req.limit.hours ? r.hours : r.km) * comfort(r, req);
   const over = (r) => Math.max(0, used(r, req.limit) - 1);
-  const list = unseen(g, all, ctx).sort((a, b) => overRoad(a, req) - overRoad(b, req) || over(a) - over(b) || size(a) - size(b));
+  const list = unseen(g, all, ctx).sort((a, b) => overRoad(a, req) + a.tooHard - overRoad(b, req) - b.tooHard || over(a) - over(b) || size(a) - size(b));
   // Also show a clearly shorter way that goes over the road limit, so the person can weigh it
   const shortest = Math.min(...list.map(size));
   const routes = distinct(g, list, [
@@ -217,6 +222,7 @@ function movedPoints(req, places) {
 // Loops from the start through all waypoints. With a length or time they come close to it, without they are
 // as short as the waypoints allow.
 export async function findLoops(g, req, ctx) {
+  ctx.hardest = DIFFICULTIES[req.difficulty];
   const aim = hasAim(req);
   // Metres to aim for; by time only a first guess. Without an aim: the straight lines between the points
   const round = [req.start, ...bestOrders(req.start, req.waypoints, req.start, 1)[0].map((i) => req.waypoints[i]), req.start];
@@ -237,15 +243,17 @@ export async function findLoops(g, req, ctx) {
   if (!all.length) {
     throw new PlanError(g.militaryShare > 0.3 ? 'noLoopMilitary' : ctx.deadEnd ? 'deadEnd' : ctx.lost !== undefined ? 'waypoint' : 'noLoop', ctx.lost);
   }
+  const answer = (routes) => ({ routes, moved: movedPoints(req, [starts[0].place, ...routes[0].touched]) });
   let list = unseen(g, all, ctx);
-  // With waypoints even the shortest loop may be over a limit. Such loops only if there is no other
+  // With waypoints there may be no loop that keeps every limit
   const within = list.filter((r) => used(r, req.limit) <= 1);
-  if (within.length) list = within;
-  // The same for loops that go a stretch both ways
+  const keeps = (r) => used(r, req.limit) <= 1 && overRoad(r, req) === 0 && r.tooHard === 0;
+  if (within.some(keeps)) list = within;
   const least = Math.min(...list.map((r) => r.repeat - r.stems));
   if (req.waypoints.length) list = list.filter((r) => r.repeat - r.stems <= Math.max(TWICE_M, least * 1.3));
+  if (req.waypoints.length && !list.some(keeps)) return answer(nearest(g, list, req));
   rate(list, req);
-  const fits = (r) => overRoad(r, req) === 0 && overClimb(r, req) === 0;
+  const fits = (r) => overRoad(r, req) === 0 && overClimb(r, req) === 0 && r.tooHard === 0;
   const full = (r) => !aim || used(r, req.limit) > LOOP_FULL;
   // Close to the wanted length first. One shorter loop only if it alone keeps the road limit, more only if there is nothing else
   let routes = distinct(g, list, [
@@ -254,15 +262,34 @@ export async function findLoops(g, req, ctx) {
     { share: 0.6, only: full }, { share: 0.75, only: full }, { share: 0.85, only: full },
   ]);
   if (!routes.some(full)) routes = distinct(g, list.sort((a, b) => used(b, req.limit) - used(a, req.limit)), [{ share: 0.6 }]);
-  return { routes, moved: movedPoints(req, [starts[0].place, ...routes[0].touched]) };
+  return answer(routes);
 }
+
+// No loop keeps all limits: the best compromise, the one nearest to the length, time and climb allowed, and the
+// one with the least road, so the person can weigh them.
+function nearest(g, list, req) {
+  const shortest = Math.min(...list.map((r) => r.length * comfort(r, req)));
+  const aim = hasAim(req) || Boolean(req.limit.up);
+  const over = (r) => (aim ? Math.max(0, used(r, req.limit) - 1) : (r.length * comfort(r, req)) / shortest - 1);
+  const road = (r) => (overRoad(r, req) + r.tooHard * 2 + (req.roads === null ? 0 : r.big)) / ROAD_WEIGHT;
+  const twice = (r) => ((r.repeat + 2 * r.beside) / r.length) * 2;
+  const by = (value) => [...list].sort((a, b) => value(a) - value(b));
+  const tracks = (r) => (aim ? comfort(r, req) : 0);
+  const score = (weight) => (r) => over(r) * weight + road(r) + twice(r) + tracks(r);
+  const best = by(score(2));
+  const picks = [best[0], by(score(20))[0], by(score(0.2))[0]];
+  return distinct(g, [...picks, ...best], [
+    { share: 0.85, only: (r) => picks.includes(r) }, { share: 0.6 }, { share: 0.75 }, { share: 0.85 },
+  ]);
+}
+const ROAD_WEIGHT = 1500; // this many metres on roads too many count as much as a loop half as long again as allowed
 
 // Best loops first
 function rate(list, req) {
-  const shortest = Math.min(...list.map((r) => r.length));
+  const shortest = Math.min(...list.map((r) => r.length * comfort(r, req)));
   for (const r of list) {
-    const over = overRoad(r, req) + (req.roads === null ? 0 : r.big);
-    const size = hasAim(req) ? Math.abs(1 - used(r, req.limit)) : r.length / shortest - 1;
+    const over = overRoad(r, req) + r.tooHard + (req.roads === null ? 0 : r.big);
+    const size = hasAim(req) ? Math.abs(1 - used(r, req.limit)) + comfort(r, req) : (r.length * comfort(r, req)) / shortest - 1;
     r.score = size * 1.2 + ((r.repeat + 2 * r.beside) / r.length) * 2 + over / 150 + overClimb(r, req) / 40;
   }
   list.sort((a, b) => a.score - b.score);
@@ -274,6 +301,8 @@ function rate(list, req) {
 async function loopsFrom(g, req, ctx, from, target, ms, enough, all) {
   const aim = hasAim(req);
   const roadCosts = roadFactors(req).map((road, i) => costsOf(g, req, ctx, road, road * 2, i ? 2.5 : 1));
+  // Among waypoints the only short round may be along roads: that one is looked for as well
+  const stopCosts = req.roads === null || !req.waypoints.length ? roadCosts : [...roadCosts, costsOf(g, req, ctx, 2, 12)];
   // From a dead end, the way to the nearest loops is walked both ways. All corners must lie on those loops
   const entry = wayToLoops(g, from.place, target / 2, roadCosts[0]);
   if (!entry) return;
@@ -304,7 +333,7 @@ async function loopsFrom(g, req, ctx, from, target, ms, enough, all) {
       if (g.eShut[e]) continue;
       const w = g.ways[g.eWay[e]];
       if (w.c === 'T') trail = true;
-      if (isWanted(w, req.kinds)) chosen = true;
+      if (isWanted(w, req.kinds) && (!req.footpaths || isFootpath(w))) chosen = true;
     }
     const i = g.vNode[v];
     if (!trail || area.every((p) => metres(g.lat[i], g.lon[i], ...p) >= target / 2)) continue;
@@ -341,7 +370,7 @@ async function loopsFrom(g, req, ctx, from, target, ms, enough, all) {
     if (!stops.length && r.beside > Math.max(100, 0.02 * r.length)) return share;
     Object.assign(r, { from, stems, vias: marks.map((m) => ({ m: m + stemLen, lo: m + stemLen, hi: m + stemLen, fixed: true })), touched: stops.map((x) => ({ m: x.m })) });
     all.push(r);
-    if (share <= 1 && (!aim || share > 0.85) && twice <= TWICE_M && overRoad(r, req) + (req.roads === null ? 0 : r.big) === 0) good++;
+    if (share <= 1 && (!aim || share > 0.85) && twice <= TWICE_M && r.tooHard === 0 && overRoad(r, req) + (req.roads === null ? 0 : r.big) === 0) good++;
     return share;
   };
   // Adds the loops in a walk with corners only. Returns how much of the limits the longest one uses
@@ -395,7 +424,7 @@ async function loopsFrom(g, req, ctx, from, target, ms, enough, all) {
   if (stops.length) {
     // The shortest rounds; each time again with the ways found before made dearer, so the next ones differ
     for (const order of bestOrders(home, stops.map((x) => x.point), home, 4)) {
-      for (const first of roadCosts) {
+      for (const first of stopCosts) {
         let costs = first;
         for (let k = 0; k < 4; k++) {
           if (Date.now() > begin + ms * 0.5) break;
@@ -458,6 +487,7 @@ async function loopsFrom(g, req, ctx, from, target, ms, enough, all) {
 // One change to a route made by hand (#108): a point dragged off the line, moved or removed.
 // edit: { track, vias, at, index, to }, see editRoute
 export function changeRoute(g, req, edit, ctx) {
+  ctx.hardest = DIFFICULTIES[req.difficulty];
   const pieces = fromTrack(g, edit.track);
   if (!pieces?.length) throw new PlanError('noEdit');
   const [road] = roadFactors(req);
@@ -476,8 +506,8 @@ export function describe(g, r, req) {
   const { notes, trails } = routeNotes(g, r.pieces);
   return {
     points: r.points, km: r.km, up: r.up, down: r.down, hours: r.hours,
-    roadM: r.road, crossingM: r.crossing, bigRoadM: r.big, pathM: r.path, markedM: r.marked, unknownM: r.unknown, repeatM: r.repeat,
-    overRoadM: overRoad(r, req), overUpM: overClimb(r, req),
+    roadM: r.road, crossingM: r.crossing, bigRoadM: r.big, pathM: r.path, ungradedM: r.ungraded, hardest: r.hardest, markedM: r.marked, unknownM: r.unknown, repeatM: r.repeat,
+    overRoadM: overRoad(r, req), overUpM: overClimb(r, req), tooHardM: r.tooHard,
     overKm: Boolean(req.limit.km && r.km > req.limit.km * 1.0001), overTime: Boolean(req.limit.hours && r.hours > req.limit.hours * 1.0001),
     short: req.type === 'loop' && hasAim(req) && used(r, req.limit) <= LOOP_FULL, stemM: r.stems ?? 0, notes, trails,
     track: toTrack(g, r.half ?? r.pieces), vias: r.vias ?? [],

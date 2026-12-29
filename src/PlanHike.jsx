@@ -22,13 +22,13 @@ const ROADS = [
   [0, 'Only cross roads'], [250, 'Up to 250 m'], [500, 'Up to 500 m'], [1000, 'Up to 1 km'], [2000, 'Up to 2 km'], [5000, 'Up to 5 km'],
   [null, 'Roads do not matter'],
 ];
-const KINDS = [['track', 'Dirt tracks'], ['path', 'Single-track paths'], ['marked', 'Marked trails']];
-const DIFFICULTY_CHOICES = [['any', 'Any trail'], ['noDifficult', 'No difficult or exposed trails'], ['easy', 'Easy paths only']];
+const KINDS = [['track', 'Dirt tracks'], ['path', 'Footpaths (single track)'], ['marked', 'Marked trails']];
+const DIFFICULTY_CHOICES = [['any', 'No limit'], ['easy', 'T1: easy paths, no steps'], ['noDifficult', 'T2: mountain hiking'], ['demanding', 'T3: demanding mountain hiking']];
 
 const WAYPOINT_COLOR = '#c2410c';
 
 // until: '' (no time limit), 'sunset' or 'HH:MM'. km, up, until: limits that can be left empty
-const DEFAULTS = { type: 'loop', km: '', up: '', until: '', roads: 500, kinds: [], difficulty: 'any', startWithin: 0, waypoints: [] };
+const DEFAULTS = { type: 'loop', km: '', up: '', until: '', roads: 500, kinds: [], footpaths: false, difficulty: 'any', startWithin: 0, waypoints: [] };
 
 const ERRORS = {
   noPaths: 'No paths found near the start. Choose a start nearer to a trail or road.',
@@ -209,6 +209,7 @@ function RouteCard({ route, index, chosen, onChoose, type, mixed, byTime, start,
   const untouched = route.vias.every((v) => v.fixed); // not changed by hand
   const over = [
     route.overRoadM > 0 && `${metresText(route.overRoadM)} more on roads than your limit`, route.overUpM >= 1 && `${Math.round(route.overUpM)} m more ascent than your limit`,
+    route.tooHardM > 0 && `${metresText(Math.max(10, route.tooHardM))} harder than your maximum or hardly visible`,
     route.overKm && 'longer than your limit', route.overTime && 'takes longer than your time',
   ].filter(Boolean);
   const color = ROUTE_COLORS[index];
@@ -245,8 +246,12 @@ function RouteDetails({ route }) {
   return (
     <div className="mt-3 text-sm text-slate-700">
       <p>
-        Single track {share(route.pathM)} · marked trails {share(route.markedM)} · surface not mapped {share(route.unknownM)}
+        Footpaths {share(route.pathM)} · marked trails {share(route.markedM)} · surface not mapped {share(route.unknownM)}
         {route.repeatM > 100 && ` · walked twice ${metresText(route.repeatM)}`}
+      </p>
+      <p className="mt-1">
+        <strong>Difficulty:</strong> {route.hardest ? `up to T${route.hardest}` : 'no graded trail'}
+        {route.ungradedM > 0 && `; ${metresText(route.ungradedM)} of footpaths have no grade on the map, so they can be harder than expected`}
       </p>
       {route.trails.length > 0 && <p className="mt-1"><strong>Marked trails:</strong> {route.trails.map((t) => `${t.name} (${t.km.toFixed(1)} km)`).join(', ')}</p>}
       {kinds.map(([kind, title]) => {
@@ -346,9 +351,10 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
   const flatKm = hours > 0 ? hours / (1 / pace.movingSpeed + pace.breakPerKm / 60) : null;
   const maxKm = km && flatKm ? Math.min(km, flatKm) : km ?? flatKm;
   const limit = { ...(km && { km }), ...(byTime && { hours }), ...(up && { up }) };
+  const onlyTracks = form.kinds.join() === 'track';
   const req = {
     type, start, finish: type === 'loop' ? null : finish, waypoints, limit, startWithin: form.startWithin, maxKm,
-    roads: form.roads, kinds: form.kinds, difficulty: form.difficulty, pace,
+    roads: form.roads, kinds: form.kinds, footpaths: form.footpaths && !onlyTracks, difficulty: form.difficulty, pace,
   };
   const limitsOk = !byTime || hours >= 0.25;
   const planable = type === 'loop' ? Boolean(maxKm) || waypoints.length > 0 : Boolean(finish); // something says where to go or how far
@@ -621,7 +627,7 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
               <p className={HINT + ' col-span-2 !mt-0'}>
                 {type !== 'loop' ? `All three can be left empty.${type === 'back' ? ' They count for out and back together.' : ''}`
                   : maxKm ? 'The loop comes as close to the length or time as the paths and the ascent allow.'
-                    : 'Without a length or time, the loop is planned around the waypoints, as short as they allow.'}
+                    : 'Without a length or time, the loop is planned around the waypoints, as short as they and the road limit allow.'}
               </p>
             </div>
 
@@ -638,8 +644,20 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
                 ))}
               </div>
               <p className={HINT}>{form.kinds.length ? 'Other paths are used only if needed.' : 'Nothing chosen: any unpaved path.'}</p>
+              <label className={`mt-3 flex items-center gap-2 text-sm ${onlyTracks ? 'text-slate-400' : 'text-slate-800 cursor-pointer'}`}>
+                <input type="checkbox" role="switch" className="accent-emerald-600" checked={form.footpaths && !onlyTracks} disabled={onlyTracks} onChange={(e) => change({ footpaths: e.target.checked })} />
+                Prefer footpaths over dirt tracks
+              </label>
+              <p className={HINT}>{onlyTracks ? 'Not possible while only dirt tracks are chosen.' : 'Dirt tracks still connect the footpaths. Routes can become longer.'}</p>
             </div>
-            <Select id="planDifficulty" label="Trail difficulty" options={DIFFICULTY_CHOICES} value={form.difficulty} onChange={(difficulty) => change({ difficulty })} />
+            <div>
+              <Select id="planDifficulty" label="Maximum trail difficulty" options={DIFFICULTY_CHOICES} value={form.difficulty} onChange={(difficulty) => change({ difficulty })} />
+              <p className={HINT}>
+                {form.difficulty === 'any' ? 'Grades of the hiking scale, T1 (easy) to T6 (difficult alpine).' : 'Harder or hardly visible trails are used only if there is no other way.'}
+                {' '}Many paths have no grade on the map: they count as easy, and each route shows how much of it has none.
+                {' '}Dots on OpenTopoMap: evenly spaced = T1, T2 or no grade, groups of three = T3 or T4, groups of two = T5 or T6.
+              </p>
+            </div>
 
             {large && !progress && <p className="text-sm text-amber-800">This is a large area. Loading its map can take several minutes, and may be too much for a phone. The smallest streets are left out.</p>}
             {!online && <p className="text-sm text-amber-800">Planning a route needs the internet.</p>}
@@ -660,9 +678,12 @@ export default function PlanHike({ pace, startDateTime, onStartDateTime, stopBef
               {result.type === 'loop' && result.routes.every((r) => r.short) && (
                 <p className="mb-2 text-sm text-amber-800">No loop close to {[result.req.limit.km && `${result.req.limit.km} km`, result.byTime && 'the time you have'].filter(Boolean).join(' or ')} was found. These are the longest.</p>
               )}
+              {result.type === 'loop' && result.req.waypoints.length > 0 && !roadsEverywhere && result.routes.every((r) => r.vias.every((v) => v.fixed) && (r.overRoadM > 0 || r.overUpM >= 1 || r.tooHardM > 0 || r.overKm || r.overTime)) && (
+                <p className="mb-2 text-sm text-amber-800">No loop through these waypoints keeps all your limits. These come nearest.</p>
+              )}
               {roadsEverywhere && (
-                <div className="mb-3 flex items-center gap-3 text-sm text-amber-800">
-                  <span className="flex-1">Every loop from this start needs more road than you allow.</span>
+                <div className="mb-3 grid justify-items-start gap-2 text-sm text-amber-800">
+                  <span>Every loop from this start needs more road than you allow.</span>
                   <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3 shrink-0'} disabled={!ready || Boolean(progress)} onClick={moveStart}>Find a better start within 3 km</button>
                 </div>
               )}
