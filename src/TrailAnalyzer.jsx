@@ -2711,8 +2711,20 @@ export default function TrailAnalyzer() {
     : null;
   // One person: one amount everywhere, no per-person and group columns
   const solo = groupSize === 1;
+  // Water points on a day: their number, with the km of the first four
+  const dayWaterPoints = (d, i) => {
+    if (waterPoints.status !== 'ok') return waterPoints.status === 'loading' ? '…' : '–';
+    const pts = waterPointsOnDay(d, i);
+    if (pts.length === 0) return <span className="text-red-700">0</span>;
+    return (
+      <span title={pts.map((wp) => `km ${wp.atKm.toFixed(1)} ${wp.type}`).join(', ')}>{pts.length}<span className="text-xs text-slate-500"> (km {pts.slice(0, 4).map((wp) => wp.atKm.toFixed(1)).join(', ')}{pts.length > 4 ? ', …' : ''})</span></span>
+    );
+  };
+  const dayTemp = (w) => (w.temp === null ? '–' : `${w.temp.toFixed(1)} °C`);
+  const daysWater = dayWater.reduce((t, w) => t + w.perPerson, 0);
+  // grid-cols-1 keeps the cards as wide as the screen; without it they grow with their widest table
   const waterTab = s && water && (
-    <div className="grid gap-4">
+    <div className="grid grid-cols-1 gap-4">
       <Card title="Water Needed">
         <dl className="grid grid-cols-2 @lg:grid-cols-4 gap-3">
           <Stat label="Number of people" value={String(groupSize)} note="Set below" />
@@ -2721,7 +2733,7 @@ export default function TrailAnalyzer() {
           <Stat label="Water per hour" value={`${litresPerHour.toFixed(2)} L/h`} note={lphOverride !== null ? 'Set below' : tempText ? `${ratesDiffer ? 'Average, at' : 'At'} ${tempText} while hiking` : 'Default until a temperature is loaded'} />
         </dl>
         <div className="overflow-x-auto mt-4">
-          <table className="w-full text-sm whitespace-nowrap [&_td]:px-2 [&_th]:px-2 [&_td]:py-1">
+          <table className="w-full text-sm [&_td]:px-2 [&_th]:px-2 [&_td]:py-1">
             <thead>
               <tr className="text-left text-slate-500">
                 <th className="font-medium">What</th>
@@ -2741,14 +2753,14 @@ export default function TrailAnalyzer() {
               ].map(([what, how, v]) => (
                 <tr key={what} className="border-t">
                   <td className="whitespace-normal">{what} <span className="text-xs text-slate-500">{how}</span></td>
-                  <td className="text-right">{waterL(v)}</td>
-                  {!solo && <td className="text-right">{waterL(v * groupSize)}</td>}
+                  <td className="text-right whitespace-nowrap">{waterL(v)}</td>
+                  {!solo && <td className="text-right whitespace-nowrap">{waterL(v * groupSize)}</td>}
                 </tr>
               ))}
               <tr className="border-t font-semibold">
                 <td>Total</td>
-                <td className="text-right">{waterL(water.perPerson)}</td>
-                {!solo && <td className="text-right">{waterL(water.group)}</td>}
+                <td className="text-right whitespace-nowrap">{waterL(water.perPerson)}</td>
+                {!solo && <td className="text-right whitespace-nowrap">{waterL(water.group)}</td>}
               </tr>
             </tbody>
           </table>
@@ -2758,7 +2770,8 @@ export default function TrailAnalyzer() {
       {/* Water per day (#32) */}
       {dayWater.length > 0 && (
         <Card title="Water per Day">
-          <div className="overflow-x-auto">
+          {/* Wide screens: one table */}
+          <div className="hidden @3xl:block overflow-x-auto">
             <table className="w-full text-sm whitespace-nowrap [&_td]:px-2 [&_th]:px-2 [&_td]:py-1">
               <thead>
                 <tr className="text-left text-slate-500">
@@ -2776,13 +2789,8 @@ export default function TrailAnalyzer() {
                   <tr key={d.day} className="border-t">
                     <td>{d.start.toLocaleDateString(undefined, { weekday: 'long' })} <span className="text-slate-500">(day {d.day})</span></td>
                     <td>{d.start.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}</td>
-                    <td className="text-right">{waterPoints.status === 'ok' ? (() => {
-                      const pts = waterPointsOnDay(d, i);
-                      return pts.length === 0 ? <span className="text-red-700">0</span> : (
-                        <span title={pts.map((wp) => `km ${wp.atKm.toFixed(1)} ${wp.type}`).join(', ')}>{pts.length}<span className="text-xs text-slate-500"> (km {pts.slice(0, 4).map((wp) => wp.atKm.toFixed(1)).join(', ')}{pts.length > 4 ? ', …' : ''})</span></span>
-                      );
-                    })() : waterPoints.status === 'loading' ? '…' : '–'}</td>
-                    <td className="text-right">{dayWater[i].temp === null ? '–' : `${dayWater[i].temp.toFixed(1)} °C`}</td>
+                    <td className="text-right">{dayWaterPoints(d, i)}</td>
+                    <td className="text-right">{dayTemp(dayWater[i])}</td>
                     <td className="text-right">{dayWater[i].lph.toFixed(2)} L/h</td>
                     <td className="text-right">{waterL(dayWater[i].perPerson)}</td>
                     {!solo && <td className="text-right">{waterL(dayWater[i].perPerson * groupSize)}</td>}
@@ -2792,11 +2800,27 @@ export default function TrailAnalyzer() {
                   <td colSpan={2}>Total</td>
                   <td className="text-right">{waterPoints.status === 'ok' ? shownWaterPoints.length : '–'}</td>
                   <td colSpan={2} />
-                  <td className="text-right">{waterL(dayWater.reduce((t, w) => t + w.perPerson, 0))}</td>
-                  {!solo && <td className="text-right">{waterL(dayWater.reduce((t, w) => t + w.perPerson, 0) * groupSize)}</td>}
+                  <td className="text-right">{waterL(daysWater)}</td>
+                  {!solo && <td className="text-right">{waterL(daysWater * groupSize)}</td>}
                 </tr>
               </tbody>
             </table>
+          </div>
+          {/* Phones: a block per day, so nothing is wider than the screen */}
+          <div className="@3xl:hidden text-sm">
+            {weatherDays.map((d, i) => dayWater[i] && (
+              <div key={d.day} className="border-t py-1.5 first:border-t-0 first:pt-0">
+                <p className="font-medium">Day {d.day} <span className="font-normal text-slate-500">{d.start.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'short', year: 'numeric' })}</span></p>
+                <p className="flex flex-wrap gap-x-3 text-slate-700">
+                  <strong className="text-slate-900">{waterL(dayWater[i].perPerson)}{!solo && ` each, ${waterL(dayWater[i].perPerson * groupSize)} for ${groupSize}`}</strong>
+                  <span>{dayWaterPoints(d, i)} water points</span>
+                  <span>{dayWater[i].lph.toFixed(2)} L/h at {dayTemp(dayWater[i])}</span>
+                </p>
+              </div>
+            ))}
+            <p className="border-t pt-3 font-semibold">
+              Total: {waterL(daysWater)}{!solo && ` per person, ${waterL(daysWater * groupSize)} for ${groupSize} people`}{waterPoints.status === 'ok' && ` · ${shownWaterPoints.length} water ${shownWaterPoints.length === 1 ? 'point' : 'points'}`}
+            </p>
           </div>
           <Note>Each day: hiking + ascent that day + the night after it (not after the last day). Temperature: the average of that day&apos;s hiking hours, which sets its water per hour. Water points: those shown under Water Points Along the Trail (same filters), by the km where they meet the trail.</Note>
         </Card>
