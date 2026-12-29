@@ -409,6 +409,8 @@ export default function PlanHike({ session, current, currentName, recorded, heig
   const onTrail = Boolean(result?.loaded) && result.type === type;
   const point = wanted === 'via' && !onTrail ? nextPoint(form) : wanted;
   const mapRef = useRef(null);
+  // The panel beside the map: what to look for, or the routes found. A trail that is loaded opens on its route
+  const [panel, setPanel] = useState(first.result ? 'routes' : 'find');
   const [others, setOthers] = useState(false); // the search is for other routes than those shown
   // others: look for routes unlike all those shown so far with these settings
   const run = async ({ wish = req, more = false } = {}) => {
@@ -419,7 +421,7 @@ export default function PlanHike({ session, current, currentName, recorded, heig
     while (trail && !trail.loaded) trail = trail.before;
     setError(null);
     setOthers(more);
-    if (!more) { forgetRoutes(); setResult(trail); setChosen(0); setName(null); }
+    if (!more) { forgetRoutes(); setResult(trail); setChosen(0); setName(null); setPanel('find'); }
     setProgress({ stage: 'start' });
     try {
       const { routes, moved, shortest, detours } = await planRoutes(wish, setProgress, { seen: shown.map((r) => r.track).filter(Boolean) });
@@ -427,6 +429,7 @@ export default function PlanHike({ session, current, currentName, recorded, heig
       forgetRoutes();
       setName(null);
       setChosen(0);
+      setPanel('routes');
       setTarget({ bounds: boundsOf(routes) });
       // The map with the routes right below or beside it
       if (!maximized) setTimeout(() => mapRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
@@ -455,7 +458,7 @@ export default function PlanHike({ session, current, currentName, recorded, heig
       remember({ i: chosen, route: old });
       putRoute({ ...changed, from: old.from });
     } catch (e) {
-      if (e.code !== 'cancelled') setEditError(errorText(e));
+      if (e.code !== 'cancelled') { setEditError(errorText(e)); setPanel('routes'); }
     }
     setEdits((n) => n + 1);
     setEditing(null);
@@ -489,6 +492,12 @@ export default function PlanHike({ session, current, currentName, recorded, heig
   const paceKey = JSON.stringify(pace);
   const trailHours = useMemo(() => (result?.loaded ? result.routes.map((r) => hikeHours(r.points, r.km, r.up ?? 0, JSON.parse(paceKey), r.slopes)) : null), [result, paceKey]);
   const route = result?.routes[chosen];
+  const shownPanel = route ? panel : 'find';
+  // On a phone the panel is below the map: bring it up
+  const openPanel = (id, bar) => {
+    setPanel(id);
+    if (bar.getBoundingClientRect().top > window.innerHeight * 0.5) setTimeout(() => bar.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+  };
   const outdated = Boolean(result?.req) && JSON.stringify(result.req) !== JSON.stringify(req);
   const sameType = result?.type === type;
   const roadsEverywhere = result?.type === 'loop' && Boolean(result.req) && !result.req.inOrder && !outdated && !(result.req.startWithin > 0) && result.routes.every((r) => r.overRoadM > 0);
@@ -531,11 +540,13 @@ export default function PlanHike({ session, current, currentName, recorded, heig
     setCleared({ form, result, chosen, name, place: placeName, history });
     setProgress(null);
     setForm({ ...freshForm(), view: form.view });
+    setPanel('find');
     setResult(null); setChosen(0); setName(null); setPlaceName(''); setError(null); setEditError(''); setHistory({ past: [], future: [] });
     setPicking('start');
   };
   const bringBack = () => {
     setForm({ ...cleared.form, view: form.view });
+    setPanel(cleared.result ? 'routes' : 'find');
     setResult(cleared.result); setChosen(cleared.chosen); setName(cleared.name); setPlaceName(cleared.place); setHistory(cleared.history);
     setPicking(nextPoint(cleared.form, Boolean(cleared.result?.loaded)));
     setCleared(null);
@@ -705,8 +716,17 @@ export default function PlanHike({ session, current, currentName, recorded, heig
           {route && <RouteProfile points={route.points} up={route.up} down={route.down} slopes={route.slopes} title={result.loaded ? 'Elevation' : `Route ${chosen + 1}`} onHover={setHover} className="mt-2 h-36 shrink-0" />}
         </div>
 
-        <div className="grid gap-4 self-start">
-          <div className={CARD + ' grid gap-4'}>
+        <div className="self-start min-w-0">
+          <div className="mb-3 flex gap-1 scroll-mt-16" role="tablist" aria-label="Find a route, or see the routes">
+            {[['find', 'Find'], ['routes', result?.loaded ? 'Your trail' : `Routes${result?.routes.length > 1 ? ` (${result.routes.length})` : ''}`]].map(([id, label]) => (
+              <button key={id} type="button" role="tab" id={`tab-${id}`} aria-selected={shownPanel === id} aria-controls="planPanel" disabled={id === 'routes' && !route} onClick={(e) => openPanel(id, e.currentTarget.parentElement)}
+                className={`flex-1 rounded-full px-3 py-2 text-sm font-medium disabled:opacity-40 disabled:cursor-not-allowed ${shownPanel === id ? 'bg-emerald-600 text-white' : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'}`}>{label}</button>
+            ))}
+          </div>
+          <div id="planPanel" role="tabpanel" aria-labelledby={`tab-${shownPanel}`}>
+          {shownPanel === 'find' && (
+          <div className={CARD}>
+          <div className="grid gap-4">
             <Choice name="Route type" options={TYPES} value={type} onChange={(v) => { change({ type: v }); setPicking(point === 'via' ? 'via' : nextPoint({ ...form, type: v })); }} />
             <div className="flex flex-wrap items-center gap-2 text-sm">
               <span className="text-slate-600">Set on the map:</span>
@@ -804,12 +824,17 @@ export default function PlanHike({ session, current, currentName, recorded, heig
             {large && !progress && <p className="text-sm text-amber-800">This is a large area. Loading its map can take several minutes, and may be too much for a phone. The smallest streets are left out.</p>}
             {!online && <p className="text-sm text-amber-800">Planning a route needs the internet.</p>}
             {start && !planable && type === 'loop' && <p className={`text-sm ${result?.loaded ? 'text-slate-600' : 'text-amber-800'}`}>{result?.loaded ? 'To find other loops from this start, add' : 'Add'} at least one waypoint on the map, or enter a length or time.</p>}
-            {progress && !others ? progressBox : <button type="button" className={BTN_PRIMARY} disabled={!ready || Boolean(progress)} onClick={() => run()}>Find routes</button>}
-            {!others && errorBox}
           </div>
+          {/* Always in view, however long the settings are */}
+          <div className="sticky bottom-0 z-10 mt-4 -mx-4 -mb-4 sm:-mx-5 sm:-mb-5 grid gap-2 rounded-b-2xl border-t border-slate-200 bg-white px-4 py-3 sm:px-5">
+            {!others && errorBox}
+            {progress && !others ? progressBox : <button type="button" className={BTN_PRIMARY} disabled={!ready || Boolean(progress)} onClick={() => run()}>Find routes</button>}
+          </div>
+          </div>
+          )}
 
-          {result && route && (
-            <div className={CARD + ' order-first'}>
+          {shownPanel === 'routes' && (
+            <div className={CARD}>
               <h3 className="font-semibold text-slate-900 mb-2">{result.loaded ? (route.vias.length || !unchanged ? 'Your trail, changed' : 'Your trail') : result.routes.length === 1 ? 'One route found' : `${result.routes.length} routes to compare`}</h3>
               {outdated && (
                 <div className="mb-3 flex items-center gap-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
@@ -856,7 +881,7 @@ export default function PlanHike({ session, current, currentName, recorded, heig
               <div className="mt-3 flex items-center gap-3 text-sm text-slate-600">
                 {editing && <Hiker className="h-10 w-10" />}
                 <p className="flex-1" aria-live="polite">
-                  {editing ? textOf(editing.progress) || 'Changing the route…' : result.loaded ? 'Change the trail: tap the map where it should pass, or drag its line. For a different route, set waypoints and limits below, then press Find routes.' : 'Change the chosen route: drag its line on the map. On a phone, tap the line first, then drag the white dot.'}
+                  {editing ? textOf(editing.progress) || 'Changing the route…' : result.loaded ? 'Change the trail: tap the map where it should pass, or drag its line. For a different route, set waypoints and limits under Find.' : 'Change the chosen route: drag its line on the map. On a phone, tap the line first, then drag the white dot.'}
                 </p>
                 {past[past.length - 1]?.route && !editing && <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3 shrink-0'} onClick={undo}>Undo route change</button>}
               </div>
@@ -873,6 +898,7 @@ export default function PlanHike({ session, current, currentName, recorded, heig
               {!(result.loaded && unchanged && !route.vias.length) && <p className={HINT + ' !mt-3'}>{result.loaded ? 'The changed parts are from' : 'From'} OpenStreetMap, not checked on the ground. A new fence, a locked gate or a closed firing zone may not be on the map: check locally before you go. Heights: Terrain Tiles (Mapzen, SRTM) or Open-Meteo.</p>}
             </div>
           )}
+          </div>
         </div>
       </div>
       <button type="button" className="mt-3 text-sm text-slate-600 underline" onClick={onBack}>← Back to the start</button>
