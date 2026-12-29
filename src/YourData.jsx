@@ -153,10 +153,10 @@ function DeleteSection({ plans, ownSets, busy, paired, actions, backUp }) {
   );
 }
 
-// pairText, onPairDone: see SyncCard. note: { text } or { error }, the outcome of the backup. ownSets: the person's
+// pairText, onPairDone, onGarmin: see SyncCard. note: { text } or { error }, the outcome of the backup. ownSets: the person's
 // parameter sets, without Default. actions: { deletePlans(plans, onlyHere), deleteSets(), restorePlan(id in the
 // bin, plan) }, each returns { text, undo } or { error }
-export default function YourData({ plans, busy, note, setNote, onRestore, ownSets, actions, pairText, onPairDone, onClose }) {
+export default function YourData({ plans, busy, note, setNote, onRestore, ownSets, actions, pairText, onPairDone, onGarmin, onClose }) {
   const paired = Boolean(useSync().code);
   const garminKey = useGarminKey();
   const [making, setMaking] = useState(false);
@@ -201,7 +201,7 @@ export default function YourData({ plans, busy, note, setNote, onRestore, ownSet
         <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 sm:px-6 py-4 space-y-4">
           {SYNC_ADDRESS && (
             <Section title="Sync between devices">
-              <SyncCard savedCount={plans.filter((p) => p.saved).length} pairText={pairText} onPairDone={onPairDone} />
+              <SyncCard savedCount={plans.filter((p) => p.saved).length} pairText={pairText} onPairDone={onPairDone} onGarmin={onGarmin} />
             </Section>
           )}
           {garminKey && <Section title="My Garmin"><GarminCard garminKey={garminKey} button={BUTTON} /></Section>}

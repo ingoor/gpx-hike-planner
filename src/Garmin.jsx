@@ -117,7 +117,13 @@ export function SendToGarmin({ trailName, points, days, water, resupply, loading
   );
 }
 
-// text: the link the app was opened with
+function CopyLink({ link, className }) {
+  const [copied, setCopied] = useState(false);
+  const copy = () => navigator.clipboard.writeText(link).then(() => setCopied(true)).catch(() => {});
+  return <button type="button" className={className} onClick={copy}>{copied ? 'Copied' : 'Copy the link'}</button>;
+}
+
+// text: the link the app was opened with, or that was entered in "Your data"
 export function ConnectGarmin({ text, onClose }) {
   const connection = useConnection();
   const [state, setState] = useState({ busy: true });
@@ -134,8 +140,10 @@ export function ConnectGarmin({ text, onClose }) {
     <Dialog title="Connect to my Garmin" onClose={onClose}>
       {state.busy && <p role="status" className="text-sm text-slate-700">Connecting this device…</p>}
       {state.done && <p role="status" className="text-sm text-emerald-700">This device is connected. Open a plan and choose Share, then “Send to my Garmin”. To connect another device, open “Your data” in the menu.</p>}
+      {state.done && <p className="mt-2 text-sm text-slate-700">Only this browser is connected. If your plans are not here, you use Hike Planner in another browser: copy the link, open Hike Planner there, choose “Your data” in the menu, press “Enter a code” and paste it.</p>}
       {state.error && <p role="alert" className="text-sm text-red-700">{state.error}</p>}
       <div className="mt-4 flex justify-end gap-2">
+        {state.done && <CopyLink link={garminLink(readKey(text))} className={BTN_SECONDARY} />}
         {state.again && <button type="button" className={BTN_SECONDARY} onClick={connect}>Try again</button>}
         <button type="button" className={BTN_PRIMARY} onClick={onClose}>Close</button>
       </div>
@@ -153,6 +161,8 @@ export function GarminCard({ garminKey, button }) {
         <div className="mt-3 rounded-xl bg-slate-50 p-3">
           <p className="text-sm text-slate-700">Scan this with the camera of your other device. Do not share it: whoever has it can add courses to your Garmin account.</p>
           <div className="mt-2 flex justify-center"><QrCode text={garminLink(garminKey)} label="QR code for connecting to Garmin" /></div>
+          <p className="mt-2 text-sm text-slate-700">Does the camera open another browser than the one with your plans? Copy the link there, open Hike Planner where your plans are, choose “Your data”, press “Enter a code” and paste it.</p>
+          <div className="mt-2"><CopyLink link={garminLink(garminKey)} className={button} /></div>
         </div>
       )}
       <div className="mt-2 flex flex-wrap gap-2">

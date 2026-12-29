@@ -25,6 +25,8 @@ function setKey(key) {
   try { if (key) localStorage.setItem(STORED, key); else localStorage.removeItem(STORED); } catch { /* only until the app is closed */ }
   viewers.forEach((v) => v());
 }
+// Connected or disconnected in another tab, or in the installed app of the same browser
+globalThis.addEventListener?.('storage', (e) => { if (e.key === STORED || e.key === null) { current = load(); viewers.forEach((v) => v()); } });
 // The key of this device, or null when it is not connected
 export const useGarminKey = () => useSyncExternalStore(watch, () => current);
 export const disconnectGarmin = () => setKey(null);

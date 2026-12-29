@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import QrCode from './QrCode.jsx';
 import { PAIR_PREFIX, pairLink, readCode, showCode } from './syncCode.js';
 import { endPairing, joinPairing, leavePairing, renewPairing, startPairing, syncNow, useSync } from './syncControl.js';
+import { GARMIN_PREFIX, readKey, useGarminKey } from './garmin.js';
 import { useConnection } from './useConnection.js';
 import { formatDateTime } from './trail.js';
 
@@ -22,14 +23,18 @@ const errorText = (kind, online) => ({
   failed: 'The plans could not be read or stored on this device. The storage of this browser may be full.',
 }[kind] ?? 'The sync did not work.');
 
+// In a pairing link, before the Garmin key of a device that has one: one code then connects both
+const AND_GARMIN = '&garmin=';
+
 function ShowCode({ code, onClose }) {
+  const garminKey = useGarminKey();
   const [copied, setCopied] = useState(false);
   const copy = () => navigator.clipboard.writeText(showCode(code)).then(() => setCopied(true)).catch(() => {});
   return (
     <div className="mt-3 rounded-xl bg-slate-50 p-3">
-      <p className="text-sm text-slate-700">Scan this with the camera of the other device, then press Connect there.</p>
-      <div className="mt-2 flex justify-center"><QrCode text={pairLink(code)} label="QR code for pairing" /></div>
-      <p className="mt-2 text-sm text-slate-700">No camera, or the app is on the Home Screen of an iPhone? Open the app there, choose “Your data” in the menu, press “Enter a code” and type:</p>
+      <p className="text-sm text-slate-700">Scan this with the camera of the other device, then press Connect there.{garminKey && ' It also connects that device to your Garmin.'}</p>
+      <div className="mt-2 flex justify-center"><QrCode text={pairLink(code) + (garminKey ? AND_GARMIN + garminKey : '')} label="QR code for pairing" /></div>
+      <p className="mt-2 text-sm text-slate-700">No camera, or the app is on the Home Screen of an iPhone? Open the app there, choose “Your data” in the menu, press “Enter a code” and type:{garminKey && ' (this code is only for the sync; for Garmin, copy the link under “My Garmin”)'}</p>
       <p className="mt-1 select-all break-words text-center font-mono text-base font-semibold text-slate-900">{showCode(code)}</p>
       <p className="mt-2 text-xs text-slate-500">This code is the key to your saved plans. Do not share it, and keep a copy in a safe place: nobody can recover it.</p>
       <div className="mt-2 flex flex-wrap gap-2">
@@ -53,20 +58,22 @@ function Ask({ text, action, className = RED, busy, onYes, onNo }) {
   );
 }
 
-// pairText: the link the app was opened with, or null
-export default function SyncCard({ savedCount, pairText, onPairDone }) {
+// pairText: the link the app was opened with, or null. onGarmin(text): a link of "Send to my Garmin" was entered
+export default function SyncCard({ savedCount, pairText, onPairDone, onGarmin }) {
   const sync = useSync();
   const online = useConnection() === 'online';
   const { code, busy } = sync;
-  const [asked, setOpen] = useState(null); // 'code' | 'type' | 'renew' | 'leave' | 'end' | { join: code }
+  const [asked, setOpen] = useState(null); // 'code' | 'type' | 'renew' | 'leave' | 'end' | { join: code, garmin: key or null }
   const open = !code && ['code', 'renew', 'leave', 'end'].includes(asked) ? null : asked; // ended elsewhere meanwhile
   const [typed, setTyped] = useState('');
   const [problem, setProblem] = useState(null);
 
   const check = async (text) => {
-    const found = await readCode(text);
+    if (readKey(text)) { onGarmin(text); return; }
+    const [pairing, garmin] = text.split(AND_GARMIN);
+    const found = await readCode(pairing);
     setProblem(found ? null : text.includes(PAIR_PREFIX) ? 'This pairing link is incomplete. Scan the QR code again.' : 'This code is not complete, or it has a typing mistake.');
-    if (found) setOpen({ join: found });
+    if (found) setOpen({ join: found, garmin: readKey(garmin ?? '') });
   };
   useEffect(() => {
     if (!pairText || !sync.ready) return;
@@ -106,6 +113,7 @@ export default function SyncCard({ savedCount, pairText, onPairDone }) {
             <>
               <button type="button" className={BUTTON} disabled={busy} onClick={() => { setProblem(null); syncNow(); }}>Sync now</button>
               <button type="button" className={BUTTON} onClick={() => setOpen('code')}>Add a device</button>
+              <button type="button" className={BUTTON} disabled={busy} onClick={() => setOpen('type')}>Enter a code</button>
               <button type="button" className={BUTTON} disabled={busy} onClick={() => setOpen('renew')}>Lost a device</button>
               <button type="button" className={BUTTON} disabled={busy} onClick={() => setOpen('leave')}>Stop syncing</button>
             </>
@@ -121,7 +129,7 @@ export default function SyncCard({ savedCount, pairText, onPairDone }) {
       {open === 'type' && (
         <form className="mt-3 rounded-xl bg-slate-50 p-3" onSubmit={(e) => { e.preventDefault(); check(typed); }}>
           <label className="block text-sm text-slate-700">
-            The code that the other device shows
+            The code that the other device shows, or a link that you copied
             <input className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-slate-900" value={typed} onChange={(e) => setTyped(e.target.value)}
               autoCapitalize="characters" autoComplete="off" autoCorrect="off" spellCheck={false} />
           </label>
@@ -132,8 +140,12 @@ export default function SyncCard({ savedCount, pairText, onPairDone }) {
         </form>
       )}
       {open?.join && (
-        <Ask busy={busy} className={MAIN} action={busy ? 'Connecting…' : 'Connect'} onNo={() => { setOpen(null); setProblem(null); }} onYes={() => act(() => joinPairing(open.join))}
-          text={`Connect this device? Both devices then have the saved plans of both${savedCount ? `, including the ${plansText(savedCount)} on this one` : ''}. Continue only if the code comes from your own device.${code && code !== open.join ? ' This replaces the present pairing of this device.' : ''}`} />
+        <Ask busy={busy} className={MAIN} action={busy ? 'Connecting…' : 'Connect'} onNo={() => { setOpen(null); setProblem(null); }} onYes={() => act(async () => {
+            const error = await joinPairing(open.join);
+            if (!error && open.garmin) onGarmin(GARMIN_PREFIX + open.garmin);
+            return error;
+          })}
+          text={`Connect this device? Both devices then have the saved plans of both${savedCount ? `, including the ${plansText(savedCount)} on this one` : ''}. ${open.garmin ? 'This device can then also send trails to the same Garmin account. ' : ''}Continue only if the code comes from your own device.${code && code !== open.join ? ' This replaces the present pairing of this device.' : ''}`} />
       )}
       {open === 'renew' && (
         <Ask busy={busy} action="Make a new code" onNo={() => setOpen(null)} onYes={() => act(renewPairing, 'code')}
