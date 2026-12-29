@@ -1,0 +1,128 @@
+// Background worker of the hike planner (#107): loads the map data, builds the network and searches routes,
+// so the screen stays usable. Messages in: { type: 'plan', id, req },
+// with `edit` to change one route by hand (#108; without `edit.track` it is the trail of a loaded file), or `seen` (tracks) to get other routes than those, and { type: 'cancel' }.
+// Messages out: { id, type: 'progress' | 'result' | 'error', ... }.
+
+import { addElements, buildGraph, createStore, fromTrack, inMilitaryArea } from './router.js';
+import { boxesOf, cellsAlong, cellsFor, loadCells, loadParking } from './routeData.js';
+import { heightAt, loadHeights, onlineHeights, profile, samplePlaces } from './elevation.js';
+import { editStretch, trackPoint } from './trackEdit.js';
+import { PlanError, changeRoute, changeTrack, describe, findDirect, findInOrder, findLoops } from './routeSearch.js';
+
+const KEEP_NODES = 1500000; // with more map points than this in memory, a new area starts with an empty map
+
+let store = createStore();
+let have = new Map();
+let graph = null;
+let unfinished = false; // loading stopped halfway: the parts that came in are kept for the next try
+let current = null; // { id, stop: AbortController }
+
+const pause = () => new Promise((resolve) => { setTimeout(resolve, 0); });
+
+// Loads what is missing of the map and heights for these cells, and gets the network ready
+async function prepare(cells, req, signal, onProgress) {
+  const tick = async () => { await pause(); signal.throwIfAborted(); };
+  if (!unfinished && store.lat.length > KEEP_NODES && [...cells.keys()].some((k) => !have.has(k))) { store = createStore(); have = new Map(); graph = null; }
+  unfinished = true;
+  await loadCells(cells, have, (els) => { addElements(store, els); graph = null; }, signal, onProgress);
+  unfinished = false;
+  onProgress({ stage: 'heights' });
+  const heights = await loadHeights(boxesOf(cells), signal);
+  if (!graph) { onProgress({ stage: 'network' }); await tick(); graph = buildGraph(store); }
+  if (graph.nE === 0) throw new PlanError('noPaths');
+  return { heightAt: heights ? heightAt : null, pace: req.pace, tick, onProgress };
+}
+
+// Without height tiles the climb comes from Open-Meteo, for finished routes only
+async function addClimb(routes, req, signal, onProgress) {
+  onProgress({ stage: 'heights' });
+  for (const r of routes) {
+    const places = samplePlaces(r.line, 100);
+    const h = await onlineHeights(places, signal).catch((e) => { if (signal.aborted) throw e; return null; });
+    Object.assign(r, profile(r.line, places, h, req.pace));
+  }
+}
+
+async function change(id, req, edit, signal) {
+  const onProgress = (p) => postMessage({ id, type: 'progress', ...p });
+  const ctx = await prepare(cellsAlong(edit.points, [edit.to, edit.hold].filter(Boolean), have), req, signal, onProgress);
+  const r = changeRoute(graph, req, edit, ctx);
+  if (!ctx.heightAt) await addClimb([r], req, signal, onProgress);
+  return { route: describe(graph, r, req) };
+}
+
+// The same for the trail of a loaded file: only the paths around the changed stretch are needed
+async function changeLoaded(id, req, edit, signal) {
+  const onProgress = (p) => postMessage({ id, type: 'progress', ...p });
+  const { lo, hi, hold } = editStretch(edit.points, edit.vias, edit);
+  const near = edit.points.filter((p) => p.distance * 1000 > lo - 500 && p.distance * 1000 < hi + 500).map((p) => [p.lat, p.lon]);
+  const at = trackPoint(edit.points, hold);
+  const ctx = await prepare(cellsAlong(near, [edit.to, [at.lat, at.lon]].filter(Boolean), have, 1000), req, signal, onProgress);
+  const heightsAt = async (places) => {
+    if (ctx.heightAt) return places.map((p) => ctx.heightAt(p.lat, p.lon));
+    return onlineHeights(places, signal).catch((e) => { if (signal.aborted) throw e; return null; });
+  };
+  return { route: await changeTrack(graph, req, edit, ctx, heightsAt) };
+}
+
+async function plan(id, req, seen, signal) {
+  const onProgress = (p) => postMessage({ id, type: 'progress', ...p });
+  let parking = [];
+  if (req.startWithin > 0) {
+    onProgress({ stage: 'parking' });
+    // Without them the starts are only less good
+    parking = await loadParking(req.start, req.startWithin * 1000, signal).catch((e) => { if (signal.aborted) throw e; return []; });
+  }
+  const search = async (widen) => {
+    const ctx = { ...await prepare(cellsFor(req, widen), req, signal, onProgress), parking };
+    // Routes shown before that the person wants others than
+    ctx.seen = seen.map((track) => fromTrack(graph, track)).filter((x) => x?.length);
+    onProgress({ stage: 'search', found: 0 });
+    const find = req.inOrder ? findInOrder : req.type === 'loop' ? findLoops : findDirect;
+    let found = await find(graph, req, ctx);
+    if (!ctx.heightAt) {
+      await addClimb(found.routes, req, signal, onProgress);
+      // The search counted flat ground only: when the climbs make every loop too long for the time, search shorter ones
+      const fastest = Math.min(...found.routes.map((r) => r.hours));
+      if (req.type === 'loop' && !req.inOrder && req.limit.hours && fastest > req.limit.hours) {
+        const less = (0.95 * req.limit.hours) / fastest;
+        found = await find(graph, { ...req, limit: { ...req.limit, hours: req.limit.hours * less }, maxKm: req.maxKm * less }, ctx);
+        await addClimb(found.routes, req, signal, onProgress);
+      }
+    }
+    return found;
+  };
+  let found;
+  try {
+    found = await search(1);
+  } catch (e) {
+    // Perhaps the way round needs a wider area
+    if (!(e instanceof PlanError) || e.code !== 'noRoute') throw e;
+    found = await search(2);
+  }
+  return {
+    routes: found.routes.map((r) => describe(graph, r, req)),
+    shortest: found.shortest ?? null, // { km, hours } of the shortest loop found
+    detours: found.detours ?? [], // [{ from, to (points; to null = the end), m, line }] where the map has no direct way
+    // How far the points were moved to reach a path that may be walked, and whether that is because of a military area
+    moved: found.moved.map(({ what, n, at, m }) => ({ what, n, m, military: inMilitaryArea(store, ...at) })),
+  };
+}
+
+onmessage = async ({ data }) => {
+  if (data.type === 'cancel') { current?.stop.abort(); return; }
+  current?.stop.abort();
+  const stop = new AbortController();
+  const { id, req, edit, seen } = data;
+  current = { id, stop };
+  try {
+    postMessage({ id, type: 'result', ...await (edit ? (edit.track ? change : changeLoaded)(id, req, edit, stop.signal) : plan(id, req, seen ?? [], stop.signal)) });
+  } catch (e) {
+    if (stop.signal.aborted) return;
+    let code = e instanceof PlanError ? e.code : 'load';
+    if (e instanceof PlanError && !edit && [req.start, req.finish, ...req.waypoints].some((p) => p && inMilitaryArea(store, ...p))) code = 'military';
+    postMessage({ id, type: 'error', code, n: e.n, detail: e.message, done: e.done, parts: e.parts });
+  } finally {
+    if (current?.id === id) current = null;
+  }
+};

@@ -1,4 +1,4 @@
-// Service worker of GPX Hike Planner (#55): the app works offline and keeps map tiles for the trail.
+// Service worker of Hike Planner (#55): the app works offline and keeps map tiles for the trail.
 // The build puts `const VERSION = ...` and `const ASSETS = [...]` (paths relative to this file) above this code.
 /* global VERSION, ASSETS */
 const APP_CACHE = `app-${VERSION}`;
