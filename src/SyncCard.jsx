@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import QrCode from './QrCode.jsx';
 import { PAIR_PREFIX, pairLink, readCode, showCode } from './syncCode.js';
 import { endPairing, joinPairing, leavePairing, renewPairing, startPairing, syncNow, useSync } from './syncControl.js';
+import { readKey } from './garmin.js';
 import { useConnection } from './useConnection.js';
 import { formatDateTime } from './trail.js';
 
@@ -53,8 +54,8 @@ function Ask({ text, action, className = RED, busy, onYes, onNo }) {
   );
 }
 
-// pairText: the link the app was opened with, or null
-export default function SyncCard({ savedCount, pairText, onPairDone }) {
+// pairText: the link the app was opened with, or null. onGarmin(text): a link of "Send to my Garmin" was entered
+export default function SyncCard({ savedCount, pairText, onPairDone, onGarmin }) {
   const sync = useSync();
   const online = useConnection() === 'online';
   const { code, busy } = sync;
@@ -64,6 +65,7 @@ export default function SyncCard({ savedCount, pairText, onPairDone }) {
   const [problem, setProblem] = useState(null);
 
   const check = async (text) => {
+    if (readKey(text)) { onGarmin(text); return; }
     const found = await readCode(text);
     setProblem(found ? null : text.includes(PAIR_PREFIX) ? 'This pairing link is incomplete. Scan the QR code again.' : 'This code is not complete, or it has a typing mistake.');
     if (found) setOpen({ join: found });
@@ -106,6 +108,7 @@ export default function SyncCard({ savedCount, pairText, onPairDone }) {
             <>
               <button type="button" className={BUTTON} disabled={busy} onClick={() => { setProblem(null); syncNow(); }}>Sync now</button>
               <button type="button" className={BUTTON} onClick={() => setOpen('code')}>Add a device</button>
+              <button type="button" className={BUTTON} disabled={busy} onClick={() => setOpen('type')}>Enter a code</button>
               <button type="button" className={BUTTON} disabled={busy} onClick={() => setOpen('renew')}>Lost a device</button>
               <button type="button" className={BUTTON} disabled={busy} onClick={() => setOpen('leave')}>Stop syncing</button>
             </>
@@ -121,7 +124,7 @@ export default function SyncCard({ savedCount, pairText, onPairDone }) {
       {open === 'type' && (
         <form className="mt-3 rounded-xl bg-slate-50 p-3" onSubmit={(e) => { e.preventDefault(); check(typed); }}>
           <label className="block text-sm text-slate-700">
-            The code that the other device shows
+            The code that the other device shows, or a link that you copied
             <input className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-slate-900" value={typed} onChange={(e) => setTyped(e.target.value)}
               autoCapitalize="characters" autoComplete="off" autoCorrect="off" spellCheck={false} />
           </label>

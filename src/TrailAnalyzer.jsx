@@ -1224,7 +1224,16 @@ export default function TrailAnalyzer() {
   const [garminSend, setGarminSend] = useState(false);
   const [showData, setShowData] = useState(pairText !== null); // "Your data", opened from the menu
   useEffect(() => {
-    if ([PAIR_PREFIX, GARMIN_PREFIX].some((p) => window.location.hash.startsWith(p))) window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    const clear = () => window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    if ([PAIR_PREFIX, GARMIN_PREFIX].some((p) => window.location.hash.startsWith(p))) clear();
+    // Such a link opened while the app is already open changes only the address, the page is not loaded again
+    const onHash = () => {
+      const { hash } = window.location;
+      if (hash.startsWith(GARMIN_PREFIX)) { clear(); setGarminText(hash); }
+      if (SYNC_ADDRESS && hash.startsWith(PAIR_PREFIX)) { clear(); setPairText(hash); setShowData(true); }
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
   }, []);
   const [sharedFile, setSharedFile] = useState(null);
   const takeTurn = useRef(0); // counts the routes and files opened, so that a slow one does not replace a later one
@@ -4635,11 +4644,11 @@ export default function TrailAnalyzer() {
           loading={[waterPoints, resupply].some((x) => x.status === 'loading')} onClose={() => setGarminSend(false)}
           onGpx={() => { setGarminSend(false); setExportName({ kind: 'gpx', name: defaultExportName }); }} />
       )}
-      {garminText && <ConnectGarmin text={garminText} onClose={() => setGarminText(null)} />}
+      {garminText && <ConnectGarmin key={garminText} text={garminText} onClose={() => setGarminText(null)} />}
       {showData && (
         <YourData plans={savedPlans} busy={loading} note={backupNote} setNote={setBackupNote} onRestore={restoreBackup}
           ownSets={setNames(paramSets).filter((n) => n !== DEFAULT_SET)} actions={{ deletePlans: clearPlans, deleteSets, restorePlan }}
-          pairText={pairText} onPairDone={() => setPairText(null)} onClose={() => openData(false)} />
+          pairText={pairText} onPairDone={() => setPairText(null)} onGarmin={(text) => { openData(false); setGarminText(text); }} onClose={() => openData(false)} />
       )}
     </div>
   );
