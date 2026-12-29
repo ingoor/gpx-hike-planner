@@ -4,7 +4,8 @@ import { calculateDistance, computeFinish, hoursToMinutes, parseDateTimeLocal } 
 import { estimateTiming } from './timing.js';
 import { movingProfile, packBreakHours } from './pack.js';
 import { daylightCheck, planDaylightDays } from './daylight.js';
-import { fetchDayWeather, summarizeDay, trailProfile } from './weather.js';
+import { isOnline } from './connection.js';
+import { fetchDayWeather, summarizeDay, trailProfile, weatherIsOld } from './weather.js';
 import { ascentWater, hikingWater, hourKeys, litresPerHourFromTemp, LPH_FALLBACK, meanTemperature } from './water.js';
 import { dayHeat, heatSuggestion } from './heat.js';
 import { findKeySections } from './climbs.js';
@@ -106,21 +107,35 @@ export function weatherNearby(weather, d) {
   return best?.w ?? null;
 }
 
-// Weather of each hiking day. cacheRef.current.weather keeps the answers by request; those older than
-// `gen` are loaded again, and stay in use when that fails.
-export function loadPlanWeather(legs, cacheRef, gen, signal) {
+const dayOfWeather = (d, w) => ({
+  ...d, weather: w, old: weatherIsOld(w, d.start, d.hours), summary: summarizeDay(w.hours, { maxElevation: d.maxElevation, gridElevation: w.gridElevation }),
+});
+const weatherKey = (d) => netKey(d.lat, d.lon, d.start, d.hours);
+
+// The saved weather of each hiking day, of any age, to show until the latest is there; null when a day has none
+export function savedPlanWeather(legs, cacheRef) {
+  const days = legs.map((d) => cacheRef.current.weather?.[weatherKey(d)] ?? weatherNearby(cacheRef.current.weather, d));
+  return days.every(Boolean) ? legs.map((d, i) => dayOfWeather(d, days[i])) : null;
+}
+
+// Weather of each hiking day. cacheRef.current.weather keeps the answers by request, with the time they were loaded (at).
+// Old ones, and those loaded before `since` (ms), are loaded again with a connection, and stay in use when that fails.
+export function loadPlanWeather(legs, cacheRef, since, signal) {
   return Promise.all(legs.map((d) => {
-    const key = netKey(d.lat, d.lon, d.start, d.hours);
+    const key = weatherKey(d);
     const cached = cacheRef.current.weather?.[key];
-    return (cached && (cached.gen ?? 0) >= gen ? Promise.resolve(cached) : fetchDayWeather(d.lat, d.lon, d.start, d.hours, signal).then((r) => {
-      cacheRef.current.weather = pruneCache({ ...cacheRef.current.weather, [key]: { ...r, gen } }, 30);
-      return r;
+    const good = cached && (!isOnline() || ((cached.at ?? 0) >= since && !weatherIsOld(cached, d.start, d.hours)));
+    return (good ? Promise.resolve(cached) : fetchDayWeather(d.lat, d.lon, d.start, d.hours, signal).then((r) => {
+      const w = { ...r, at: Date.now() };
+      const { [key]: _old, ...others } = cacheRef.current.weather ?? {};
+      cacheRef.current.weather = pruneCache({ ...others, [key]: w }, 30);
+      return w;
     }, (e) => {
       const known = cached ?? weatherNearby(cacheRef.current.weather, d);
       if (e.name === 'AbortError' || !known) throw e;
       return known;
     }))
-      .then((r) => ({ ...d, weather: r, summary: summarizeDay(r.hours, { maxElevation: d.maxElevation, gridElevation: r.gridElevation }) }))
+      .then((w) => dayOfWeather(d, w))
       .catch((e) => { if (e.name === 'AbortError') throw e; return { ...d, error: true }; });
   }));
 }

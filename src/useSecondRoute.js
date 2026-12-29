@@ -28,7 +28,7 @@ async function loadPoints({ points, saved, online, maxM, signal }) {
 // A plan with its own settings (planItems.js) also has rules, used instead of those of the open trail, dayEnds (typed
 // day ends) and netRef (its saved weather).
 export function useSecondRoute(second, shared) {
-  const { refreshKey } = shared;
+  const { refreshKey, weatherSince } = shared;
   const { pace, dayRules } = second?.rules ?? shared;
   const file = second?.analysis ?? null;
   const reversed = Boolean(second?.reversed);
@@ -46,12 +46,12 @@ export function useSecondRoute(second, shared) {
     const timer = setTimeout(() => {
       if (!dayPlan?.legs.length) { setDayWeather(NO_WEATHER); return; }
       setDayWeather((w) => ({ ...w, status: 'loading' }));
-      loadPlanWeather(dayPlan.legs, netRef, refreshKey, controller.signal)
+      loadPlanWeather(dayPlan.legs, netRef, weatherSince, controller.signal)
         .then((days) => setDayWeather({ status: 'ok', days }))
         .catch((e) => { if (e.name !== 'AbortError') setDayWeather({ status: 'error', days: [] }); });
     }, 800);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [dayPlan, refreshKey, netRef, weatherRetry]);
+  }, [dayPlan, weatherSince, netRef, weatherRetry]);
 
   const [waterPoints, setWaterPoints] = useState(IDLE);
   const [resupply, setResupply] = useState(IDLE);

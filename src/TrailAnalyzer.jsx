@@ -14,7 +14,7 @@ import {
   trimAnalysis, nearestOnTrail, nextQuarter, directionArrows, waterPointsAlongTrail,
 } from './trail.js';
 import {
-  NO_PLAN, pruneCache, netKey, planTiming, recordedMinutes, planDays, planDaylight, planFinish, loadPlanWeather, planWater, planHeat, isLoopTrail,
+  NO_PLAN, pruneCache, netKey, planTiming, recordedMinutes, planDays, planDaylight, planFinish, loadPlanWeather, savedPlanWeather, planWater, planHeat, isLoopTrail,
 } from './routePlan.js';
 import CompareTab from './CompareTab.jsx';
 import { FoundChoice, FoundPicker } from './FoundRoutes.jsx';
@@ -61,7 +61,7 @@ import {
   MAX_DAY_HOURS_DEFAULT, MAX_DAY_HOURS_MIN, MAX_DAY_HOURS_MAX, MAX_DAY_KM_DEFAULT, MAX_DAY_KM_MIN, MAX_DAY_KM_MAX,
 } from './daylight.js';
 import { findKeySections } from './climbs.js';
-import { describeCode, trailProfile } from './weather.js';
+import { describeCode, trailProfile, weatherIsOld } from './weather.js';
 import { loadDark, applyDark, enterLandscape, leaveLandscape } from './theme.js';
 import { PROFILE_TOUCH, oneFinger, useProfileRelease } from './profileTouch.js';
 import { clampRange, zoomAround, panRange, elevationDomain, rangeInBox, zoomTicks } from './profileZoom.js';
@@ -309,10 +309,10 @@ const FACTORY_PARAMS = {
 const nameOfFile = (fileName) => fileName.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' ');
 
 const NO_DAY_ENDS = [];
-// Saved points, unless they are older than WATER_CACHE_DAYS (#59)
-// Without a connection every age is good. A list of the older, shorter search is replaced when the online one answers
-const freshPoints = (cache, version) => (cache?.points && (!isOnline() || Date.now() - cache.fetchedAt < WATER_CACHE_DAYS * 86400000)
-  ? { ...cache, restored: true, gen: isOnline() && cache.version !== version ? -1 : 0 } : null);
+// Saved points; gen -1 has them loaded again, such as after WATER_CACHE_DAYS (#59)
+// Without a connection every age is good. With one, a list that is too old or of an older kind stays until the search answers
+const freshPoints = (cache, version) => (cache?.points
+  ? { ...cache, restored: true, gen: isOnline() && (cache.version !== version || Date.now() - cache.fetchedAt > WATER_CACHE_DAYS * 86400000) ? -1 : 0 } : null);
 // Body weight in kg from its typed text
 const bodyWeightOf = (text) => clampNumber(text === '' ? String(BODY_WEIGHT_DEFAULT_KG) : text, BODY_WEIGHT_MIN, BODY_WEIGHT_MAX);
 
@@ -906,7 +906,40 @@ function WeatherDetail({ d }) {
   );
 }
 
-function WeatherSection({ state }) {
+// When the weather was loaded, and a note when it could not be renewed. days: with weather
+const loadedText = (at) => {
+  const date = new Date(at);
+  const today = date.toDateString() === new Date().toDateString();
+  return `${today ? 'today' : `on ${date.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}`} at ${clock24(date)}`;
+};
+const oldestWeather = (days) => days.filter((d) => d.weather).reduce((least, d) => Math.min(least, d.weather.at ?? 0), Infinity);
+// The warning of the Weather tile when weather more than a day old could not be renewed
+function dayOldWeather({ days, renewing }) {
+  const at = oldestWeather(days);
+  if (renewing || !days.some((d) => d.old) || Date.now() - at < 86400000) return '';
+  return at ? `Weather loaded ${loadedText(at)}, not renewed yet` : 'Weather loaded some time ago, not renewed yet';
+}
+function WeatherAge({ days, renewing, onAgain }) {
+  const connection = useConnection();
+  const at = oldestWeather(days);
+  if (at === Infinity) return null;
+  const old = days.some((d) => d.old);
+  if (old && !renewing) {
+    const from = at ? `The weather below was loaded ${loadedText(at)}.` : 'The weather below was loaded some time ago.';
+    return (
+      <p className="mb-3 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 px-3 py-2 text-sm">
+        {connection === 'online' ? `The weather service did not answer. ${from} The app tries again by itself.` : `${offlineText(connection)} ${from} It is renewed when you are connected again.`}
+      </p>
+    );
+  }
+  return (
+    <p className="mb-3 text-xs text-slate-500">
+      {old ? 'Loading the latest weather…' : <>Loaded {loadedText(at)}.{connection === 'online' && !renewing && <>{' '}<button type="button" className="text-sky-700 underline" onClick={onAgain}>Load again</button></>}</>}
+    </p>
+  );
+}
+
+function WeatherSection({ state, onAgain }) {
   const [selected, setSelected] = useState(1);
   const days = state.status === 'ok' ? state.days : [];
   const current = days.find((d) => d.day === selected) ?? days[0];
@@ -917,6 +950,7 @@ function WeatherSection({ state }) {
       {state.status === 'error' && <WeatherMissing what="The weather" />}
       {state.status === 'ok' && (
         <>
+          <WeatherAge days={days} renewing={state.renewing} onAgain={onAgain} />
           <div className="grid grid-cols-2 @lg:grid-cols-3 @3xl:grid-cols-4 gap-3">
             {days.map((d) => <WeatherCard key={d.day} d={d} selected={current?.day === d.day} onSelect={() => setSelected(d.day)} />)}
           </div>
@@ -998,8 +1032,8 @@ export default function TrailAnalyzer() {
   const [waterPointsTry, setWaterPointsTry] = useState(0);
   // Online data (weather, hike temperature, countries) by request, saved with the plan (#63)
   const netCacheRef = useRef({ weather: {}, countries: {} });
-  const [planRestored, setPlanRestored] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [weatherSince, setWeatherSince] = useState(0); // weather loaded before this moment (ms) is loaded again
   const online = useConnection() === 'online';
   // Parameter sets (#63)
   const [paramSets, setParamSets] = useState(() => loadParamSets(FACTORY_PARAMS));
@@ -1321,7 +1355,6 @@ export default function TrailAnalyzer() {
       waterAlong.current = result ? waterLine(result.points) : null;
       resupplyAlong.current = waterAlong.current;
       netCacheRef.current = restore?.net ? { ...restore.net } : { weather: {}, countries: {} };
-      setPlanRestored(Boolean(restore));
       setRefreshKey(0);
       if (!restore) { setStartKm(0); setLocating(null); }
       openFilters(restore?.settings ?? {}, locked);
@@ -1419,7 +1452,7 @@ export default function TrailAnalyzer() {
     if (current && analysis) {
       keptRoutes.current.set(current.route, {
         fileAnalysis, loadedFile, fileName, trailName, readOnly, foundHeights, reversed, waterCache, resupplyCache,
-        planRestored, startKm, dayEndsState, planner: current.planner, net: netCacheRef.current, waterAlong: waterAlong.current, resupplyAlong: resupplyAlong.current,
+        startKm, dayEndsState, planner: current.planner, net: netCacheRef.current, waterAlong: waterAlong.current, resupplyAlong: resupplyAlong.current,
       });
     }
     if (startAt && planner.result.req !== usedStart.current) {
@@ -1432,7 +1465,7 @@ export default function TrailAnalyzer() {
       setError(''); setHover(null); setLocating(null); setReverseDraft(null);
       setLoadedFile(k.loadedFile); setFileName(k.fileName); setTrailName(k.trailName); setReadOnly(k.readOnly); setFoundHeights(k.foundHeights);
       setReversed(k.reversed); setWaterCache(k.waterCache); setResupplyCache(k.resupplyCache);
-      setPlanRestored(k.planRestored); setStartKm(k.startKm); if (k.dayEndsState) setDayEndsState(k.dayEndsState);
+      setStartKm(k.startKm); if (k.dayEndsState) setDayEndsState(k.dayEndsState);
       netCacheRef.current = k.net; waterAlong.current = k.waterAlong; resupplyAlong.current = k.resupplyAlong;
       if (!k.waterCache) setWaterPoints({ status: 'loading', points: [] });
       if (!k.resupplyCache) setResupply({ status: 'loading', points: [] });
@@ -1456,7 +1489,7 @@ export default function TrailAnalyzer() {
       show({
         fileAnalysis: result, loadedFile: file, fileName: file.name, trailName: name, readOnly: false, foundHeights: heights, reversed: false,
         waterCache: nearby ? waterCache : null, resupplyCache: closeShops ? resupplyCache : null,
-        planRestored: false, startKm: 0, dayEndsState: null, net: sameHike ? netCacheRef.current : { weather: {}, countries: {} }, waterAlong: nearby ? waterAlong.current : waterLine(result.points), resupplyAlong: closeShops ? resupplyAlong.current : waterLine(result.points),
+        startKm: 0, dayEndsState: null, net: sameHike ? netCacheRef.current : { weather: {}, countries: {} }, waterAlong: nearby ? waterAlong.current : waterLine(result.points), resupplyAlong: closeShops ? resupplyAlong.current : waterLine(result.points),
       });
     } catch {
       if (turn === takeTurn.current) setError('The results of this route could not be worked out.');
@@ -1867,18 +1900,29 @@ export default function TrailAnalyzer() {
   const daylight = useMemo(() => planDaylight(weatherDays, stopBeforeSunset), [weatherDays, stopBeforeSunset]);
   const finishAt = planFinish(daylight, timing);
   const [dayWeather, setDayWeather] = useState({ status: 'idle', days: [] });
-  const weatherRetry = useRetryKey(dayWeather.status === 'error' || dayWeather.days.some((d) => d.error));
+  const weatherRetry = useRetryKey(dayWeather.status === 'error' || (!dayWeather.renewing && dayWeather.days.some((d) => d.error || d.old)), fileAnalysis);
   useEffect(() => {
     const controller = new AbortController();
     const timer = setTimeout(() => {
       if (weatherDays.length === 0) { setDayWeather({ status: 'idle', days: [] }); return; }
-      setDayWeather((w) => ({ ...w, status: 'loading' }));
-      loadPlanWeather(weatherDays, netCacheRef, refreshKey, controller.signal)
+      // The saved weather shows until the latest is there
+      const saved = savedPlanWeather(weatherDays, netCacheRef);
+      setDayWeather((w) => (saved ? { status: 'ok', days: saved, renewing: true } : { ...w, status: 'loading' }));
+      loadPlanWeather(weatherDays, netCacheRef, weatherSince, controller.signal)
         .then((list) => setDayWeather({ status: 'ok', days: list }))
         .catch((e) => { if (e.name !== 'AbortError') setDayWeather({ status: 'error', days: [] }); });
     }, 800);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [weatherDays, refreshKey, weatherRetry]);
+  }, [weatherDays, weatherSince, weatherRetry]);
+  // An app that stays open: old weather is renewed when it comes back into view
+  useEffect(() => {
+    const look = () => {
+      if (document.visibilityState === 'visible' && isOnline() && dayWeather.days.some((d) => !d.error && weatherIsOld(d.weather, d.start, d.hours))) setWeatherSince(Date.now() - 1);
+    };
+    document.addEventListener('visibilitychange', look);
+    return () => document.removeEventListener('visibilitychange', look);
+  }, [dayWeather]);
+  const weatherAt = dayWeather.days.map((d) => d.weather?.at ?? 0).join();
 
   const { knownTemps, dayLphFromTemp, lphFromTemp, litresPerHour, dayWater, water } = planWater(analysis, timing, weatherDays, dayWeather, { lphOverride, overnightLitres, ascentMl });
   const tempText = !knownTemps.length ? null
@@ -2065,11 +2109,11 @@ export default function TrailAnalyzer() {
   // A distance in metres as "350 m" or "1.2 km"
   const distText = (m) => (m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(1)} km`);
 
-  // ---------- Refresh the online data of a saved plan (#63) ----------
-  // Saved data older than the refresh is loaded again; if that fails, the saved data stays
+  // ---------- Load the online data again, after "Update" of a plan available offline (#63) ----------
+  // If that fails, the saved data stays
   const refreshData = () => {
     setRefreshKey((k) => k + 1);
-    setPlanRestored(false);
+    setWeatherSince(Date.now());
   };
 
   // Closing the Hike Plan Parameters sheet applies a changed hiking direction (#49)
@@ -2156,7 +2200,7 @@ export default function TrailAnalyzer() {
       askToProtect();
     }, 1500);
     return () => clearTimeout(timer);
-  }, [planKey, analysis, effectiveDays, loadedFile, waterCache, resupplyCache, dayWeather.status, countries.status, readOnly, current, foundHeights]); // eslint-disable-line react-hooks/exhaustive-deps -- openPlan reads only these
+  }, [planKey, analysis, effectiveDays, loadedFile, waterCache, resupplyCache, dayWeather.status, weatherAt, countries.status, readOnly, current, foundHeights]); // eslint-disable-line react-hooks/exhaustive-deps -- openPlan reads only these
 
   const [copying, setCopying] = useState(false);
   const copyLive = async () => {
@@ -2558,7 +2602,7 @@ export default function TrailAnalyzer() {
   const heatDays = useMemo(() => planHeat({ dayWeather, t: timeProfile?.t, keySections, legs: weatherDays, daylight, stopBeforeSunset }),
     [dayWeather, timeProfile, keySections, weatherDays, daylight, stopBeforeSunset]);
   // ---------- Compare: the open trail (A) and the second one (B), planned with the same settings; or two or three routes found ----------
-  const secondRules = { pace, dayRules, refreshKey };
+  const secondRules = { pace, dayRules, refreshKey, weatherSince };
   const [foundA, foundB, foundC] = ['a', 'b', 'c'].map((side) => (found && found[side] !== null ? found.list[found[side]] : null));
   const firstRoute = useSecondRoute(foundA, secondRules);
   const secondRoute = useSecondRoute(foundB ?? second, secondRules);
@@ -3781,7 +3825,7 @@ export default function TrailAnalyzer() {
   const weatherPanel = has ? (
     <div className="grid gap-3">
       {heatCard}
-      <Card title="Weather Forecast"><WeatherSection state={dayWeather} /></Card>
+      <Card title="Weather Forecast"><WeatherSection state={dayWeather} onAgain={() => setWeatherSince(Date.now())} /></Card>
     </div>
   ) : noRoute;
   const confidenceOfResupply = (
@@ -4190,7 +4234,7 @@ export default function TrailAnalyzer() {
               </tbody>
             </table>
           )}
-          <p className="text-[10px] text-slate-500 mt-1">For the hiking hours, from Open-Meteo. Warnings are worked out from the forecast, not official alerts.</p>
+          <p className="text-[10px] text-slate-500 mt-1">For the hiking hours, from Open-Meteo{oldestWeather(reportWeather) > 0 && oldestWeather(reportWeather) < Infinity && `, loaded ${loadedText(oldestWeather(reportWeather))}`}. Warnings are worked out from the forecast, not official alerts.</p>
         </section>
 
         <section className="report-section mt-4">
@@ -4329,7 +4373,7 @@ export default function TrailAnalyzer() {
       n: ready ? effectiveDays : null, change: (by) => `${by} ${by === 1 ? 'day' : 'days'}`, warn: has && dayPlan.tooLong ? 'The trail needs more than 30 days at this pace' : '' },
     { id: 'climbs', label: 'Climbs', value: has ? rating.level : '–', sub: has ? `${climbCount} steep` : '' },
     { id: 'weather', label: 'Weather', value: !has ? '–' : temps.length ? `${Math.round(Math.min(...temps))}–${Math.round(Math.max(...temps))}°` : dayWeather.status === 'loading' ? '…' : '–',
-      sub: has && okDays[0] ? `${describeCode(okDays[0].summary.code).symbol}${rainChance >= 0 ? ` ${Math.round(rainChance)} %` : ''}` : '', warn: has ? weatherWarnings[0] ?? '' : '' },
+      sub: has && okDays[0] ? `${describeCode(okDays[0].summary.code).symbol}${rainChance >= 0 ? ` ${Math.round(rainChance)} %` : ''}` : '', warn: has ? weatherWarnings[0] ?? dayOldWeather(dayWeather) : '' },
     { id: 'water', label: 'Water', value: has ? waterL(water.perPerson) : '–', sub: !has ? '' : waterPoints.status === 'ok' ? `${shownWaterPoints.length} ${shownWaterPoints.length === 1 ? 'point' : 'points'}` : waterPoints.status === 'loading' ? '…' : '',
       n: ready ? water.perPerson : null, change: unitChange('L', 1, 0.05), warn: !has ? '' : dryDays.length ? `No water points ${where(dryDays)}` : unsureDays.length ? `Only possible water points ${where(unsureDays)}` : '' },
   ];
@@ -4418,9 +4462,6 @@ export default function TrailAnalyzer() {
               {menuOpen && (
                 <div role="menu" className="absolute right-0 top-full mt-1 w-64 max-h-[80vh] overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg py-1 text-sm z-[1600]">
                   <MenuItem icon="params" disabled={!analysis} onClick={() => { setMenuOpen(false); setShowParams(true); }}>Hike Plan Parameters</MenuItem>
-                  {has && planRestored && (
-                    <MenuItem icon="refresh" disabled={!online} onClick={() => { setMenuOpen(false); refreshData(); }} title="Load the weather, water points, resupply points and countries again">Refresh online data{!online && ' (needs internet)'}</MenuItem>
-                  )}
                   {has && (
                     <>
                       <ShareEntries choose={(go) => { setMenuOpen(false); go(); }} onPlan={openShare}
@@ -4545,7 +4586,6 @@ export default function TrailAnalyzer() {
 
 const MENU_ICONS = {
   params: <><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12" /><circle cx="16" cy="6" r="2" /><circle cx="10" cy="12" r="2" /><circle cx="18" cy="18" r="2" /></>,
-  refresh: <path d="M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5" />,
   share: <><circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4" /></>,
   gpx: <><path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z" /><circle cx="12" cy="9.5" r="2.5" /></>,
   pdf: <><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" /><path d="M14 3v6h6M12 12v6M9 15l3 3 3-3" /></>,
