@@ -35,9 +35,19 @@ export const CARD = 'bg-white rounded-2xl border border-slate-200 shadow-sm p-4 
 
 export function Card({ title, className = '', children }) {
   return (
-    <Section title={title} className={`${CARD} mb-4 md:mb-0 ${className}`}>
+    <Section title={title} className={`${CARD} plan-card mb-4 md:mb-0 ${className}`}>
       {children}
     </Section>
+  );
+}
+
+// Explanations, folded away: they are read once, and would push the results down
+export function Note({ children, className = '' }) {
+  return (
+    <details className={`mt-2 text-xs text-slate-600 ${className}`}>
+      <summary className="cursor-pointer select-none font-medium text-slate-500 hover:text-emerald-700">About these numbers</summary>
+      <p className="mt-1">{children}</p>
+    </details>
   );
 }
 

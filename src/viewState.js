@@ -17,7 +17,9 @@ const SECTIONS_KEY = 'collapsedSections';
 const OPEN_KEY = 'openSections';
 const hasKey = (key) => { try { return localStorage.getItem(key) !== null; } catch { return false; } };
 const legacy = hasKey(SECTIONS_KEY);
-const storedIds = read(legacy ? SECTIONS_KEY : OPEN_KEY, []);
+// One screen: the main part of every panel starts open, the rest folded
+const OPEN_AT_FIRST = ['On trail', 'Trail Difficulty', 'Duration', 'Key Climbs and Descents', 'Day by Day Plan', 'Heat & Sun', 'Weather Forecast', 'Water Needed', 'Water Points Along the Trail', 'Planned vs Actual'];
+const storedIds = read(legacy ? SECTIONS_KEY : OPEN_KEY, OPEN_AT_FIRST);
 // ids collapsed (legacy) or ids open (new)
 let ids = new Set(Array.isArray(storedIds) ? storedIds : []);
 const isOpen = (id) => (legacy ? !ids.has(id) : ids.has(id));

@@ -65,8 +65,8 @@ export default function pwa() {
         type: 'asset',
         fileName: 'manifest.webmanifest',
         source: JSON.stringify({
-          name: 'Hike Planner',
-          short_name: 'Hike Planner',
+          name: 'Hike Planner (one screen, test)',
+          short_name: 'Hike test',
           description: 'Plan hikes on the map or from a GPX file, and follow the plan on the trail, also offline.',
           start_url: './',
           scope: './',

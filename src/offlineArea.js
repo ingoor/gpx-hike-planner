@@ -3,7 +3,9 @@
 // plans near each other share them. Used by the workers and by the screen. A database of its own: those of the plans
 // (savedPlans.js) must stay as they are.
 
-const DB = 'hike-planner-offline';
+import { PROTO } from './proto.js';
+
+const DB = PROTO + 'hike-planner-offline';
 const CELLS = 'cells'; // "y/x" -> { at, data: compressed Overpass elements }
 const HEIGHTS = 'heights'; // "x/y" -> { at, data: the picture of the tile }
 const AREAS = 'areas'; // { id: the plan's, at, done, cells: [key], heights: [key], bytes, ... }

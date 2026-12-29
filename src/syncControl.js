@@ -1,5 +1,6 @@
 // Runs "Sync between devices" (sync.js) in the app: when to sync, pairing, and the state the screens show.
 import { useSyncExternalStore } from 'react';
+import { PAIRING, PROTO } from './proto.js';
 import { netFetch } from './connection.js';
 import { applySynced, onPlansChanged, readPlans } from './savedPlans.js';
 import { newCode } from './syncCode.js';
@@ -35,16 +36,16 @@ export function onPlansReceived(receiver) { receivers.add(receiver); return () =
 const received = (removed) => receivers.forEach((r) => r({ removed }));
 
 // The app can be open in more than one tab: one syncs at a time, and tells the others
-const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('hike-planner-sync');
+const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(PROTO + 'hike-planner-sync');
 let queue = Promise.resolve();
 function alone(fn) {
-  const next = queue.then(() => (navigator.locks ? navigator.locks.request('hike-planner-sync', fn) : fn()));
+  const next = queue.then(() => (navigator.locks ? navigator.locks.request(PROTO + 'hike-planner-sync', fn) : fn()));
   queue = next.catch(() => {});
   return next;
 }
 
 // A plan that is open in a tab is not replaced there: its next automatic save would undo the change
-const OPEN = 'hike-planner-open ';
+const OPEN = PROTO + 'hike-planner-open ';
 let openId = null;
 let close = () => {};
 let closed = null; // the lock of the plan that was open before, until it is released
@@ -172,7 +173,7 @@ export const renewPairing = () => shown(async () => {
   await pass();
 });
 
-if (SYNC_ADDRESS && typeof window !== 'undefined') {
+if (PAIRING && SYNC_ADDRESS && typeof window !== 'undefined') {
   readView().then((v) => { show(v); soon(0); }).catch(() => show({ ready: true, error: 'failed' }));
   onPlansChanged(() => soon(AFTER_CHANGE_MS));
   window.addEventListener('online', () => soon(1000));

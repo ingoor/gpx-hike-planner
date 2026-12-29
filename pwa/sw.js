@@ -1,8 +1,8 @@
 // Service worker of Hike Planner (#55): the app works offline and keeps map tiles for the trail.
 // The build puts `const VERSION = ...` and `const ASSETS = [...]` (paths relative to this file) above this code.
 /* global VERSION, ASSETS */
-const APP_CACHE = `app-${VERSION}`;
-const TILE_CACHE = 'tiles-v1';
+const APP_CACHE = `one-screen-app-${VERSION}`;
+const TILE_CACHE = 'one-screen-tiles-v1';
 const TILE_MAX = 20000;
 const BASE = new URL('./', self.location).pathname;
 const TILE_HOSTS = /(^|\.)tile\.openstreetmap\.org$|(^|\.)tile\.opentopomap\.org$/;
@@ -14,7 +14,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
     const names = await caches.keys();
-    await Promise.all(names.filter((n) => n.startsWith('app-') && n !== APP_CACHE).map((n) => caches.delete(n)));
+    await Promise.all(names.filter((n) => n.startsWith('one-screen-app-') && n !== APP_CACHE).map((n) => caches.delete(n)));
     await self.clients.claim();
   })());
 });
