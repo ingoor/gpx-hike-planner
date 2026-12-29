@@ -7,8 +7,8 @@ import { connectTo } from './syncClient.js';
 import { SyncError, syncOnce } from './sync.js';
 import * as local from './syncStore.js';
 
-// The address of the online storage (server/). Without one, the app has no "Sync between devices".
-export const SYNC_ADDRESS = import.meta.env.VITE_SYNC_ADDRESS ?? '';
+// The address of the online storage (server/). An empty VITE_SYNC_ADDRESS builds the app without "Sync between devices".
+export const SYNC_ADDRESS = import.meta.env.VITE_SYNC_ADDRESS ?? 'https://hike-planner-sync.ingoor.workers.dev';
 
 const AFTER_CHANGE_MS = 4000;
 const EVERY_MS = 5 * 60000; // while the app is on the screen
