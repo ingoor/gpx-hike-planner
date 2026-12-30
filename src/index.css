@@ -184,6 +184,13 @@
 .planner-map .leaflet-grab, .planner-map .leaflet-interactive { cursor: default; }
 .planner-map .leaflet-dragging .leaflet-grab, .planner-map .leaflet-marker-draggable, .planner-map path.route-line { cursor: move; }
 
+/* Labels of map points: lines wrap, and MapLabels moves a label that would leave the map; its arrow stays at the point.
+   .leaflet-container: Leaflet's own rules come later and would win otherwise */
+.leaflet-container .leaflet-tooltip { width: max-content; max-width: 15rem; white-space: normal; opacity: 1 !important; }
+.leaflet-container .leaflet-tooltip-top, .leaflet-container .leaflet-tooltip-bottom { margin-left: var(--label-shift, 0px); }
+.leaflet-container .leaflet-tooltip-top::before, .leaflet-container .leaflet-tooltip-bottom::before { margin-left: calc(-6px - var(--label-shift, 0px)); }
+.leaflet-container .leaflet-tooltip.label-away { visibility: hidden !important; }
+
 /* Label of the circle a loop may start in: small, and out of the way of taps on the map */
 .leaflet-tooltip.start-area { padding: 1px 6px; font-size: 12px; pointer-events: none; }
 
