@@ -138,3 +138,63 @@ export function waysOf(elements) {
   }
   return [...ways.values()];
 }
+
+// ---------- Kinds of way along a trail ----------
+// Kept as parts: [[index in KINDS or UNKNOWN, metres along the trail where the part ends], ...]
+
+export function joinParts(parts) {
+  const out = [];
+  let end = 0;
+  for (const [kind, to] of parts) {
+    if (!(to > end)) continue;
+    end = to;
+    const last = out[out.length - 1];
+    if (last?.[0] === kind) last[1] = to; else out.push([kind, to]);
+  }
+  return out.map(([kind, to]) => [kind, Math.round(to)]);
+}
+
+// points: [{ distance (km) }], kinds: from matchKinds
+export const partsOfKinds = (points, kinds) => joinParts(Array.from(kinds, (k, i) => [k, points[i + 1].distance * 1000]));
+
+const lengthOf = (parts) => parts[parts.length - 1]?.[1] ?? 0;
+// The same trail walked the other way
+export function turnParts(parts) {
+  const total = lengthOf(parts);
+  return parts.map(([kind], i) => [kind, total - (parts[i - 1]?.[1] ?? 0)]).reverse();
+}
+// The trail from `fromM` metres on
+export const cutParts = (parts, fromM) => parts.filter(([, to]) => to > fromM).map(([kind, to]) => [kind, to - fromM]);
+
+// Km on each kind, and on ways of an unknown kind: [footpath, dirt road, paved, unknown]
+export function kmByKind(parts) {
+  const km = [0, 0, 0, 0];
+  parts.forEach(([kind, to], i) => { km[kind < 0 ? 3 : kind] += (to - (parts[i - 1]?.[1] ?? 0)) / 1000; });
+  return km;
+}
+
+// Speed on each kind in % of the average speed; the kinds in the order of KINDS
+export const SAME_SPEED = [100, 100, 100];
+export const usesKinds = (speeds) => Boolean(speeds) && speeds.some((v) => v !== 100);
+
+// How much longer (1 = not) the walk from km a to km b takes by the kinds of way there. Ask in the order of the trail.
+export function slowerBy(parts, speeds, totalKm) {
+  if (!parts?.length || !usesKinds(speeds)) return () => 1;
+  // The parts can be of the same trail measured a little differently, such as with fewer points
+  const scale = totalKm > 0 ? (totalKm * 1000) / lengthOf(parts) : 1;
+  let k = 0;
+  return (a, b) => {
+    const from = (a * 1000) / scale; const to = (b * 1000) / scale;
+    if (!(to > from)) return 1;
+    while (k > 0 && parts[k - 1][1] > from) k--;
+    while (k < parts.length - 1 && parts[k][1] <= from) k++;
+    let sum = 0;
+    let at = from;
+    for (let j = k; at < to; j++) {
+      const end = j >= parts.length - 1 ? to : Math.min(to, parts[j][1]);
+      sum += ((end - at) * 100) / (speeds[parts[Math.min(j, parts.length - 1)][0]] ?? 100);
+      at = end;
+    }
+    return sum / (to - from);
+  };
+}

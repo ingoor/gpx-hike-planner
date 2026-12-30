@@ -4,6 +4,7 @@
 import { createWalked, drawSpots, drawStretch, drawnAt, marksOf, metres, nearestOnLine, route, routeLine, snap, viaEnd, viaMover, viaStart, viasAround } from './router.js';
 import { hikeHours, samplePlaces, smoothHeights } from './elevation.js';
 import { analyzePointGroups } from './trail.js';
+import { turnParts as turnWays } from './surface.js';
 
 const REACH_M = 400; // at least this much of the trail on each side of the dragged point is searched again
 const JOIN_NEAR_M = 30; // the new stretch starts and ends where the trail is this near to a mapped path
@@ -37,12 +38,13 @@ export function turnRoute(r, pace, limits = {}) {
   const turned = {
     ...r, points: back, up, down, turned: !r.turned,
     ...(slopes && { slopes }),
+    ...(r.ways && { ways: turnWays(r.ways) }),
     vias: r.vias.map((v) => ({ ...v, m: m - v.m, lo: m - v.hi, hi: m - v.lo })).reverse(),
     ...(r.towns && { towns: r.towns.map((x) => ({ ...x, lo: m - x.hi, hi: m - x.lo })).reverse() }),
     ...(r.marks && { marks: { road: turnParts(r.marks.road, m), drawn: turnParts(r.marks.drawn, m) } }),
   };
   if (r.loaded) return turned;
-  const hours = hikeHours(back, r.km, up ?? 0, pace);
+  const hours = hikeHours(back, r.km, up ?? 0, pace, undefined, turned.ways);
   return {
     ...turned, hours, track: r.track.map(([id, from, to, ...hand]) => [id, to, from, ...hand]).reverse(),
     notes: r.notes.map((n) => ({ ...n, km: Math.max(0, total - n.km) })).reverse(),

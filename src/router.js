@@ -5,6 +5,7 @@
 // P private, X not for walking. Each class and option turns into a cost factor: 1 is wanted, more is avoided.
 // Private ways, locked or private gates and mapped military areas are never used.
 
+import { UNKNOWN, joinParts, kindOfWay } from './surface.js';
 import { isPowerLine, isTownName, loudArea, loudness, townNameOf } from './wild.js';
 
 const M_PER_DEG = 111195;
@@ -1181,6 +1182,16 @@ export function measure(g, pieces) {
   }
   flush();
   return m;
+}
+
+// The kinds of way along a route, for the walking speed: see surface.js. A line drawn by hand has none
+export function waysOfRoute(g, pieces) {
+  let m = 0;
+  return joinParts(pieces.map((x) => {
+    const w = g.ways[g.eWay[x.e]];
+    m += pieceLength(g, x);
+    return [w.c === 'H' ? UNKNOWN : kindOfWay(w.tags, Boolean(w.trails)), m];
+  }));
 }
 
 // Metres of a line that run right beside another part of it, such as out on a road and back on the pavement next to it

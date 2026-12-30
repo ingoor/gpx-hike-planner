@@ -3,6 +3,7 @@
 
 import { isFitFile, parseFitRecords, parseFitTotals } from './fit.js';
 import { recordedTiming, recordedSpeedByGrade } from './timing.js';
+import { cutParts, turnParts } from './surface.js';
 
 // ---------- Constants ----------
 export const SLOPE_WINDOW_M = 50; // slopes are measured over at least this distance
@@ -195,7 +196,9 @@ export function reverseAnalysis(analysis) {
   analysis.points.forEach((p) => {
     (groups[p.segment] ??= []).push({ lat: p.lat, lon: p.lon, elevation: p.elevation, time: null });
   });
-  return analyzePointGroups(groups.filter(Boolean).reverse().map((g) => g.reverse()));
+  const out = analyzePointGroups(groups.filter(Boolean).reverse().map((g) => g.reverse()));
+  if (out && analysis.ways) out.ways = turnParts(analysis.ways);
+  return out;
 }
 
 // The trail from `fromKm` on (#63, start from the current location): the points from there, as a new analysis
@@ -204,7 +207,9 @@ export function trimAnalysis(analysis, fromKm) {
   analysis.points.forEach((p) => {
     if (p.distance >= fromKm) (groups[p.segment] ??= []).push({ lat: p.lat, lon: p.lon, elevation: p.elevation, time: p.time });
   });
-  return analyzePointGroups(groups.filter(Boolean));
+  const out = analyzePointGroups(groups.filter(Boolean));
+  if (out && analysis.ways) out.ways = cutParts(analysis.ways, (analysis.stats.totalDistance - out.stats.totalDistance) * 1000);
+  return out;
 }
 
 // The trail point nearest to a position: { index, km, offM }

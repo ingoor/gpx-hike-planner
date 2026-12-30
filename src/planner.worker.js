@@ -49,7 +49,7 @@ async function addClimb(routes, req, signal, onProgress) {
   for (const r of routes) {
     const places = samplePlaces(r.line, 100);
     const h = await onlineHeights(places, signal).catch((e) => { if (signal.aborted) throw e; return null; });
-    Object.assign(r, profile(r.line, places, h, req.pace));
+    Object.assign(r, profile(r.line, places, h, req.pace, r.ways));
   }
 }
 

@@ -18,11 +18,11 @@ export const NO_PLAN = { legs: [], startMoved: false, tooLong: false };
 
 // Total time = moving time + breaks; the finish and the water estimate use the total.
 // pace: { movingSpeed, packWeight, bodyWeight, packSlowdown (of a shared plan, or null), packBreakRate, breakPerKm,
-// breakPer100m, startDateTime }
-export function planTiming(analysis, { movingSpeed, packWeight, bodyWeight, packSlowdown, packBreakRate, breakPerKm, breakPer100m, startDateTime }) {
+// breakPer100m, startDateTime, waySpeeds }. analysis.ways: the kinds of way along the trail, see surface.js, if known
+export function planTiming(analysis, { movingSpeed, packWeight, bodyWeight, packSlowdown, packBreakRate, breakPerKm, breakPer100m, startDateTime, waySpeeds }) {
   const s = analysis.stats;
-  // Steep pieces, up or down, and a pack (Pandolf) slow the moving speed
-  const { movingAt, hours: movingHours, gradeFactor, packFactor } = movingProfile(analysis.points, analysis.slopes, movingSpeed, packWeight, bodyWeight, packSlowdown);
+  // Steep pieces, up or down, the kind of way and a pack (Pandolf) change the moving speed
+  const { movingAt, hours: movingHours, gradeFactor, wayFactor, packFactor } = movingProfile(analysis.points, analysis.slopes, movingSpeed, packWeight, bodyWeight, packSlowdown, analysis.ways, waySpeeds);
   // Hours from the start up to a trail point, breaks included
   const partTiming = (km, ascentM, i) => estimateTiming(movingAt[i], km, ascentM, {
     breakMinPerKm: breakPerKm, breakMinPer100m: breakPer100m, scaleHours: movingHours,
@@ -43,10 +43,11 @@ export function planTiming(analysis, { movingSpeed, packWeight, bodyWeight, pack
     minutes,
     packFactor,
     gradeFactor,
+    wayFactor,
     timeAt,
     movingAt,
     flatSpeed: movingSpeed,
-    packSpeed: movingSpeed / (gradeFactor * packFactor), // average over the trail, steepness and pack included
+    packSpeed: movingSpeed / (gradeFactor * wayFactor * packFactor), // average over the trail, steepness, kinds of way and pack included
     movingMinutes,
     breakMinutes,
     distanceBreakMinutes: hoursToMinutes(t.distanceBreakHours),
