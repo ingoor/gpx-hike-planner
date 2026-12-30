@@ -371,3 +371,13 @@ export function raceTimes(hikers) {
     },
   };
 }
+
+// Round steps for an axis: about n ticks from lo to hi
+export function axisTicks(lo, hi, n) {
+  const raw = (hi - lo) / n || 1;
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 5, 10].map((k) => k * mag).find((x) => x >= raw);
+  const out = [];
+  for (let v = Math.ceil(lo / step - 1e-9) * step; v <= hi + step * 1e-9; v += step) out.push(Math.round(v * 1e6) / 1e6);
+  return out;
+}
