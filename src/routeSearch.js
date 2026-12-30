@@ -203,7 +203,7 @@ function again(g, pieces) {
 function onceOnly(g, list) {
   const rated = list.map((r) => ({ r, twice: again(g, r.half) }));
   const best = rated.reduce((x, y) => (y.r.length + AGAIN * y.twice < x.r.length + AGAIN * x.twice ? y : x), rated[0]);
-  return rated.filter((x) => x.twice <= best.twice + 100).map((x) => x.r);
+  return rated.filter((x) => x.twice <= best.twice + 30).map((x) => x.r);
 }
 
 export class PlanError extends Error {
