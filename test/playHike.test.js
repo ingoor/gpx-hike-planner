@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { plannedHiker, hikerAt } from '../src/compare.js';
+import { movingProfile } from '../src/pack.js';
 import { advance, jumpTo, msAtKm, playEvents, playPlan, sectionNow } from '../src/playHike.js';
 
 // 20 km in 10 hours: up to km 5, down to km 10, then level. Two days of 10 km, each from 8:00 to 13:00
@@ -97,4 +98,18 @@ test('the clock runs evenly, so tooltips never change the pace', () => {
     assert.ok(Math.abs(next.ms - state.ms - 0.08 * plan.perSecond) < 1e-3);
     state = next;
   }
+});
+
+test('the hiker is slower on a footpath than on a dirt road, as planned', () => {
+  const ways = [[0, 5000], [1, 10000], [2, 20000]];
+  const flat = points.map((p) => ({ ...p, elevation: 100 }));
+  const profile = movingProfile(flat, flat.map(() => 0), 4, 0, 75, null, ways, [80, 100, 125]);
+  const t = profile.movingAt;
+  const total = t[t.length - 1];
+  const day = { ...legs[0], hours: total, fromIndex: 0, toIndex: 200, fromKm: 0, toKm: 20, distance: 20 };
+  const walker = plannedHiker({ analysis: { points: flat, slopes: flat.map(() => 0) }, dayPlan: { legs: [day] }, t });
+  const speed = (a, b) => (b - a) / ((msAtKm(walker, b) - msAtKm(walker, a)) / 3600000);
+  assert.ok(Math.abs(speed(2, 3) - 3.2) < 0.01);
+  assert.ok(Math.abs(speed(7, 8) - 4) < 0.01);
+  assert.ok(Math.abs(speed(14, 15) - 5) < 0.01);
 });
