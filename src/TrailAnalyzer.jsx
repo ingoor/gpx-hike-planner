@@ -47,6 +47,7 @@ import { fetchResupply, RESUPPLY_LIST_VERSION, RESUPPLY_GROUPS, RESUPPLY_COLOR, 
 import { setSectionOpen, loadFilters, saveFilter } from './viewState.js';
 import { buildPlanGpx, downloadText } from './gpxExport.js';
 import { DEFAULT_SET, loadParamSets, storeParamSets, setNames } from './paramSets.js';
+import { SATELLITE, SATELLITE_LAYER } from './satellite.js';
 import { trackOnTrail, compareWithPlan, tilesAlongTrail, downloadTiles, deleteTrailTiles, comparable, ROUGH_ACC_M, FAR_OFF_M } from './onTrail.js';
 import { hikeFromAnalysis, hikeFigures, calibrate, usableHikes, oldHikeCount, loadHikes, storeHikes } from './calibrate.js';
 import { buildPlanFile, readPlanFile, buildPlanLink, readPlanLink, safeFileName, LINK_PREFIX, browserId } from './planShare.js';
@@ -102,6 +103,7 @@ function LayerWatch({ onBase, onOverlay }) {
   });
   return null;
 }
+// The maps that may be saved for use without a connection; the satellite view may not (satellite.js)
 const TILE_LAYERS = {
   OpenStreetMap: {
     url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', maxZoom: 16,
@@ -112,6 +114,7 @@ const TILE_LAYERS = {
     attribution: 'Map data: &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, SRTM | Map style: &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (<a href="https://creativecommons.org/licenses/by-sa/3.0/">CC-BY-SA</a>)',
   },
 };
+const SHOWN_LAYERS = SATELLITE_LAYER ? { ...TILE_LAYERS, [SATELLITE]: SATELLITE_LAYER } : TILE_LAYERS;
 
 // Zooms the map to fit the trail whenever a new trail is loaded
 function FitBounds({ bounds }) {
@@ -1047,7 +1050,7 @@ export default function TrailAnalyzer() {
   const watchIdRef = useRef(null);
   const trackPointsRef = useRef([]);
   const [followTick, setFollowTick] = useState(0);
-  const [baseLayer, setBaseLayer] = useState(() => (TILE_LAYERS[loadFilters().baseLayer] ? loadFilters().baseLayer : 'OpenStreetMap'));
+  const [baseLayer, setBaseLayer] = useState(() => (SHOWN_LAYERS[loadFilters().baseLayer] ? loadFilters().baseLayer : 'OpenStreetMap'));
   const [tileDl, setTileDl] = useState(null); // null | { status: 'busy' | 'done' | 'stopped', done, total, failed }
   const tileAbortRef = useRef(null);
   const [installEvent, setInstallEvent] = useState(null);
@@ -2705,7 +2708,7 @@ export default function TrailAnalyzer() {
     <CompareTab
       routes={compareRoutes}
       names={compareNames}
-      tiles={TILE_LAYERS[baseLayer] ?? TILE_LAYERS.OpenStreetMap}
+      tiles={SHOWN_LAYERS[baseLayer] ?? TILE_LAYERS.OpenStreetMap}
       plans={savedPlans.filter((p) => !loadedFile || p.id !== planId(loadedFile.name, loadedFile.size))}
       busy={secondBusy}
       error={secondError}
@@ -2817,12 +2820,12 @@ export default function TrailAnalyzer() {
     setFollowTick((k) => k + 1);
   };
   const saveMapTiles = async () => {
-    const layer = TILE_LAYERS[baseLayer] ?? TILE_LAYERS.OpenStreetMap;
+    const layer = TILE_LAYERS[offlineLayer];
     const tiles = tilesAlongTrail(data, 12, layer.maxZoom, 1500);
     tileAbortRef.current?.abort();
     const controller = new AbortController();
     tileAbortRef.current = controller;
-    setTileDl({ status: 'busy', done: 0, total: tiles.length, failed: 0, layer: baseLayer });
+    setTileDl({ status: 'busy', done: 0, total: tiles.length, failed: 0, layer: offlineLayer });
     const r = await downloadTiles(tiles, layer.url, (done, total, failed) => setTileDl((d) => ({ ...d, done, total, failed })), controller.signal);
     setTileDl((d) => ({ ...d, status: r.stopped ? 'stopped' : 'done', offline: r.offline }));
   };
@@ -3210,13 +3213,13 @@ export default function TrailAnalyzer() {
                 <button type="button" className="underline" onClick={stopTiles}>Stop</button></>
             ) : (
               <>
-                <button type="button" className="underline disabled:opacity-40 disabled:cursor-not-allowed" onClick={saveMapTiles} disabled={!online || !swReady}>Save the {baseLayer} map along the trail</button>
+                <button type="button" className="underline disabled:opacity-40 disabled:cursor-not-allowed" onClick={saveMapTiles} disabled={!online || !swReady}>Save the {offlineLayer} map along the trail</button>
                 {!online && ' (needs internet)'}
                 {tileDl?.status === 'done' && ` · Saved ${tileDl.total - tileDl.failed} map tiles${tileDl.failed ? `, ${tileDl.failed} failed` : ''}.`}
                 {tileDl?.status === 'stopped' && ` · Stopped at ${tileDl.done} / ${tileDl.total}${tileDl.offline ? ': the connection was lost. Save again to go on from there' : ''}.`}
               </>
             )}
-            <span className="block text-slate-500">Zoom levels 12 to {(TILE_LAYERS[baseLayer] ?? TILE_LAYERS.OpenStreetMap).maxZoom} around the trail, at most 1500 tiles. Choose the map type on the map first.</span>
+            <span className="block text-slate-500">Zoom levels 12 to {TILE_LAYERS[offlineLayer].maxZoom} around the trail, at most 1500 tiles. Choose the map type on the map first.{baseLayer === SATELLITE && ' Satellite images may not be saved: they need a connection.'}</span>
           </li>
         </ul>
       </details>
