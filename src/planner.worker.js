@@ -61,12 +61,30 @@ const someOf = (line, n = 12) => line.filter((_, i) => i % Math.ceil(line.length
 
 async function change(id, req, edit, signal) {
   const onProgress = (p) => postMessage({ id, type: 'progress', ...p });
-  const ctx = await prepare(await cellsToChange(edit.points, edit.draw ? someOf(edit.draw) : [edit.to, edit.hold, edit.around?.at].filter(Boolean), edit.around ? AROUND_M : undefined), req, signal, onProgress);
+  if (edit.around) return around(req, edit, signal, onProgress);
+  const ctx = await prepare(await cellsToChange(edit.points, edit.draw ? someOf(edit.draw) : [edit.to, edit.hold].filter(Boolean)), req, signal, onProgress);
   let g = withDrawn(graph, edit.drawn ?? {});
   let r;
-  if (edit.draw) ({ g, r } = drawOnRoute(graph, req, edit, ctx)); else if (edit.around) r = goAround(g, req, edit, ctx); else r = changeRoute(g, req, edit, ctx);
+  if (edit.draw) ({ g, r } = drawOnRoute(graph, req, edit, ctx)); else r = changeRoute(g, req, edit, ctx);
   if (!ctx.heightAt) await addClimb([r], req, signal, onProgress);
   return { route: told(describe(g, r, req)) };
+}
+
+// "Go around": the way was found on the map loaded then, which mostly is still there. More of it is loaded only if not
+async function around(req, edit, signal, onProgress) {
+  const go = async (near, margin) => {
+    const ctx = await prepare(await cellsToChange(edit.points, near, margin), req, signal, onProgress);
+    const g = withDrawn(graph, edit.drawn ?? {});
+    const r = goAround(g, req, edit, ctx);
+    if (!ctx.heightAt) await addClimb([r], req, signal, onProgress);
+    return { route: told(describe(g, r, req)) };
+  };
+  try {
+    return await go([]);
+  } catch (e) {
+    if (!(e instanceof PlanError) || e.code !== 'noAround') throw e;
+    return go([edit.around.at], AROUND_M);
+  }
 }
 
 // The same for the trail of a loaded file: only the paths around the changed stretch are needed
