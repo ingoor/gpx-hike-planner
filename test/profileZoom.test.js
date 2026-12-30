@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { partsInBox, rangeInBox } from '../src/profileZoom.js';
+import { partsInBox, rangeInBox, sameRange } from '../src/profileZoom.js';
 
 // One unit of lon or lat counts as 1 km here
 const line = (...corners) => {
@@ -39,4 +39,12 @@ test('a short stretch outside the view is bridged, a gap between segments is not
   near(rangeInBox(detour, box(1, -1, 8, 1), detour.at(-1).distance), [1, 10.4]);
   const two = [{ lon: 0, lat: 0, distance: 0, segment: 0 }, { lon: 1, lat: 0, distance: 1, segment: 0 }, { lon: 5, lat: 0, distance: 1, segment: 1 }, { lon: 6, lat: 0, distance: 2, segment: 1 }];
   assert.equal(partsInBox(two, box(2, -1, 4, 1)).length, 0);
+});
+
+test('the whole trail (null) is never the same as a part of it', () => {
+  assert.equal(sameRange(null, null), true);
+  assert.equal(sameRange([2, 5], null), false);
+  assert.equal(sameRange(null, [2, 5]), false);
+  assert.equal(sameRange([2, 5], [2.0004, 5]), true);
+  assert.equal(sameRange([2, 5], [2, 5.1]), false);
 });
