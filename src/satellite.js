@@ -1,11 +1,12 @@
 // Satellite images, Esri World Imagery, as a third background map.
 //
 // The key is public, like in any web map: Esri accepts it only from https://ingoor.github.io (its "Referrers"). It is valid
-// for one year at most, then a new one has to be put here. Without a key the app does not offer the satellite view.
+// for one year at most, then a new one has to be put here (this one: December 2026). Without a key the app does not offer the satellite view.
 //
 // Esri's agreement does not allow storing the images. So do not add this host to TILE_HOSTS in pwa/sw.js, nor this map to
 // "Save map" or "Make available offline": those keep to the maps in TILE_LAYERS (TrailAnalyzer.jsx).
-export const ESRI_KEY = import.meta.env?.VITE_ESRI_KEY ?? '';
+export const ESRI_KEY = import.meta.env?.VITE_ESRI_KEY
+  ?? 'AAPTai9Fn8AN4l4XEBfSfK5KHIw..aWblKMYUVBMrcabuU6X8KwbCZheMQdGmFSOcoLTz4HZjMNt6bkZqk7CUxm7YhqdCVmY-W5J9K4CQukZs0VEym8eIALRTJBCuqxpcF400x1cSRQgX_jodNpk5X7NM17CyoigNOi55EDMMAP5eZS22XUcPMYMNwmTuvgQOrR4MYpfsv7kLXVNk1XS3qF9abVTmU4WjcQ8OMCx9jEzp2VB_VRRpB04StiAsrD2xNDeAcA1uOdJ2mCYjAT1_rvPoCEEZ';
 export const SATELLITE = 'Satellite';
 
 // Shown in place of an image that did not load: no connection, free amount of the month used up, or key too old
