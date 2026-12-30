@@ -21,7 +21,7 @@ import { isLoopTrail } from './routePlan.js';
 import { landmarkKey, landmarkNear } from './landmark.js';
 import { trackPoint, turnRoute } from './trackEdit.js';
 import { metres } from './router.js';
-import { cancelPlan, findPlaces, loadPlannerForm, planRoutes, savePlannerForm } from './planner.js';
+import { cancelPlan, findPlaces, loadPlannerForm, newHikeForm, planRoutes, savePlannerForm } from './planner.js';
 
 const ROUTE_COLORS = ['#dc2626', '#2563eb', '#9333ea'];
 const FIRST_VIEW = { center: [31.8, 35.0], zoom: 8 };
@@ -98,7 +98,11 @@ function formOf(route) {
 function firstDraft({ id, loaded }) {
   if (drafts[id]) return drafts[id];
   const empty = { result: null, chosen: 0, ticks: [], place: '', names: {}, history: { past: [], future: [] } };
-  if (!loaded) return { ...empty, form: { ...freshForm(), ...loadPlannerForm() } };
+  if (!loaded) {
+    // An empty map; Undo brings the points of last time back, in case the app was closed while planning
+    const { form, points } = newHikeForm();
+    return { ...empty, form: { ...freshForm(), ...form }, history: { past: points ? [{ points }] : [], future: [] } };
+  }
   if (loaded.planner) return { ...empty, ...loaded.planner, names: {}, form: { ...freshForm(), ...loaded.planner.form } };
   const form = formOf(loaded.route);
   return { ...empty, form, result: { loaded: true, routes: [loaded.route], moved: [], byTime: false, startAt: null, type: form.type, req: null, before: null } };

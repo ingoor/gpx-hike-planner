@@ -65,6 +65,12 @@ export async function findPlaces(text, signal) {
 export function loadPlannerForm() {
   try { return JSON.parse(localStorage.getItem(KEY)) ?? {}; } catch { return {}; }
 }
+// The choices for a new hike. The start, finish and waypoints of last time are not among them, or they would lie on the map
+// as if they belonged to something: they come apart as { points }, or null when there were none
+export function newHikeForm() {
+  const { start = null, finish = null, waypoints = [], ...form } = loadPlannerForm();
+  return { form, points: start || finish || waypoints.length ? { start, finish, waypoints } : null };
+}
 export function savePlannerForm(form) {
   try { localStorage.setItem(KEY, JSON.stringify(form)); } catch { /* storage full or blocked */ }
 }
