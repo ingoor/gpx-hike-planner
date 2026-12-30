@@ -18,6 +18,7 @@ import {
 } from './routePlan.js';
 import CompareTab from './CompareTab.jsx';
 import { FoundChoice, FoundPicker } from './FoundRoutes.jsx';
+import { picksLeft } from './foundRoutes.js';
 import { useSecondRoute } from './useSecondRoute.js';
 import { RATING_RULE, effortText, rateTrip } from './difficulty.js';
 import HelpTips, { useHelpTips } from './HelpTips.jsx';
@@ -1191,6 +1192,7 @@ export default function TrailAnalyzer() {
   const [shownRoute, setShownRoute] = useState(null);
   const [canGoOn, setCanGoOn] = useState(false); // whether there is a route that is not being changed now
   const [picked, setPicked] = useState(0); // how many of the routes found would be compared: 2 or 3, or 0
+  const [mapRoutes, setMapRoutes] = useState(null); // all routes on the map: one that was removed is no longer among them
   const onShown = useCallback((route, ok, count) => { setShownRoute(route); setCanGoOn(ok); setPicked(count); }, []);
   const plannerRef = useRef(null);
   const [showParams, setShowParams] = useState(false);
@@ -1474,7 +1476,7 @@ export default function TrailAnalyzer() {
           const heights = hasHeights(x) ? null : await findHeights(x);
           foundAnalyses.set(r.route, heights ? putHeights(x, heights) : x);
         }
-        return { ...r, analysis: foundAnalyses.get(r.route), label: list.length > 1 ? `Route ${list.indexOf(r) + 1}` : r.name };
+        return { ...r, analysis: foundAnalyses.get(r.route), label: list.length > 1 ? `Route ${r.no}` : r.name };
       }));
       setFound({ list: read, a: picks[0], b: picks[1] ?? null, c: picks[2] ?? null });
     } else setFound(null);
@@ -2712,7 +2714,11 @@ export default function TrailAnalyzer() {
     [dayWeather, timeProfile, keySections, weatherDays, daylight, stopBeforeSunset]);
   // ---------- Compare: the open trail (A) and the second one (B), planned with the same settings; or two or three routes found ----------
   const secondRules = { pace, dayRules, refreshKey, weatherSince };
-  const [foundA, foundB, foundC] = ['a', 'b', 'c'].map((side) => (found && found[side] !== null ? found.list[found[side]] : null));
+  // Of the routes found, one that was removed (here or on the map) is left out, and comes back with Undo
+  const isGone = (i) => Boolean(!found.ownSettings && mapRoutes && !mapRoutes.includes(found.list[i].route));
+  const picks = found && picksLeft(found, found.list.length, isGone);
+  const foundLeft = found ? found.list.filter((_, i) => !isGone(i)).length : 0;
+  const [foundA, foundB, foundC] = ['a', 'b', 'c'].map((side) => (picks && picks[side] !== null ? found.list[picks[side]] : null));
   const firstRoute = useSecondRoute(foundA, secondRules);
   const secondRoute = useSecondRoute(foundB ?? second, secondRules);
   const thirdRoute = useSecondRoute(foundC, secondRules);
@@ -2727,7 +2733,9 @@ export default function TrailAnalyzer() {
   });
   const nameFound = (x) => `${x.label}${x.reversed ? ' (other direction)' : ''}`;
   const foundRoadKm = (x) => x.roadKm ?? roadKmOf(x.route);
-  const compareRoutes = comparing && (found || (analysis && timing)) ? {
+  const nothingLeft = comparing && Boolean(found) && !picks;
+  useEffect(() => { if (nothingLeft) openTile('route'); }, [nothingLeft]); // eslint-disable-line react-hooks/exhaustive-deps -- only when the last pair is gone
+  const compareRoutes = comparing && !nothingLeft && (found || (analysis && timing)) ? {
     a: compareRoute(found ? firstRoute : { analysis, timing, dayPlan, daylight, finishAt, dayWeather, keySections, countries, waterPoints, resupply, t: timeProfile.t },
       foundA ? foundRoadKm(foundA) : roadKmOf(startKm > 0 ? null : current?.route), foundA?.rules),
     b: secondRoute && compareRoute(secondRoute, foundB ? foundRoadKm(foundB) : second?.roadKm, foundB?.rules),
@@ -2735,7 +2743,11 @@ export default function TrailAnalyzer() {
   } : null;
   // Goes on with one of the routes found: it becomes the chosen one on the map
   const planFound = (i) => {
-    plannerRef.current?.choose(found.list[i].planner.chosen);
+    plannerRef.current?.choose(found.list[i].route);
+    openTile('route');
+  };
+  const keepFound = (i) => {
+    plannerRef.current?.keep(found.list[i].route);
     openTile('route');
   };
   // Goes on with one of the plans ticked in Start, as it stands here
@@ -2746,7 +2758,7 @@ export default function TrailAnalyzer() {
   // Which routes can be turned round on this page: the second file, and plans ticked in Start
   const canTurn = (side) => (found?.ownSettings ? foundOf[side].canReverse : side === 'b' && !foundB);
   const turn = (side) => (found?.ownSettings
-    ? setFound((x) => ({ ...x, list: x.list.map((r, i) => (i === x[side] ? { ...r, reversed: !r.reversed } : r)) }))
+    ? setFound((x) => ({ ...x, list: x.list.map((r, i) => (i === picks[side] ? { ...r, reversed: !r.reversed } : r)) }))
     : turnSecond());
   const sharedRules = useMemo(() => ({ pace, dayRules }), [pace, dayRules]);
   const compareTab = compareRoutes && (
@@ -2775,7 +2787,8 @@ export default function TrailAnalyzer() {
         await (second.plan ? openSavedPlan({ ...second.plan, shownAtOnce: true }) : loadFile(second.file));
       }}
       foot={found && (
-        <FoundChoice names={compareNames} plans={['a', 'b', 'c'].filter((side) => found[side] !== null).map((side) => [side, () => (found.ownSettings ? planTicked(foundOf[side]) : planFound(found[side]))])}
+        <FoundChoice names={compareNames} plans={['a', 'b', 'c'].filter((side) => foundOf[side]).map((side) => [side, () => (found.ownSettings ? planTicked(foundOf[side]) : planFound(picks[side]))])}
+          keeps={found.ownSettings || foundLeft < 2 ? [] : ['a', 'b', 'c'].filter((side) => foundOf[side]).map((side) => [side, () => keepFound(picks[side])])}
           onOpenB={foundB ? null : () => (second.plan ? openSavedPlan(second.plan) : loadFile(second.file))} />
       )}
     />
@@ -2784,14 +2797,15 @@ export default function TrailAnalyzer() {
     <section>
       <div className="mb-3 flex flex-wrap items-end justify-between gap-2">
         <div>
-          <h2 className="text-2xl font-semibold">Compare {found?.ownSettings ? `${found.list.length} plans` : `${found?.list.length > 2 ? 'two or three' : 'two'} routes`}</h2>
+          <h2 className="text-2xl font-semibold">Compare {found?.ownSettings ? `${found.list.length} plans` : `${foundLeft > 2 ? 'two or three' : 'two'} routes`}</h2>
           <p className="text-sm text-slate-600">{found?.ownSettings ? 'Each plan keeps its own date, pack and speed.' : compareRoutes.b ? `${compareRoutes.c ? 'All' : 'Both'} get the same start time, speed, breaks and pack.` : 'Optional: see which of two routes suits you better.'}</p>
         </div>
         <button type="button" data-help="compare-back" className="text-sm text-slate-600 underline" onClick={() => openTile(found?.ownSettings ? 'plans' : found ? 'route' : tile)}>← Back to the map</button>
       </div>
       {found && !found.ownSettings && (
-        <FoundPicker list={found.list} a={found.a} b={found.b} c={found.c} other={second?.name ?? ''} reversed={Boolean(second?.reversed)}
-          onPick={(pick) => { if (pick.b === null) { setSecond(null); setSecondError(''); } setFound((x) => ({ ...x, ...pick })); }}
+        <FoundPicker list={found.list} isGone={isGone} a={picks.a} b={picks.b} c={picks.c}
+          onRemove={foundLeft > 1 ? (i) => plannerRef.current?.remove(found.list[i].route) : null} other={second?.name ?? ''} reversed={Boolean(second?.reversed)}
+          onPick={(pick) => { if (pick.b === null) { setSecond(null); setSecondError(''); } setFound((x) => ({ ...x, ...picks, ...pick })); }}
           onReverse={turnSecond} />
       )}
       {compareTab}
@@ -4674,6 +4688,9 @@ export default function TrailAnalyzer() {
             online={online}
             ref={plannerRef}
             onShown={onShown}
+            covered={comparing}
+            onRoutes={setMapRoutes}
+            onPlanner={(planner) => { if (!readOnly) setCurrent((c) => (c?.planner && c.planner.result.routes !== planner.result.routes && c.route === planner.result.routes[planner.chosen] ? { ...c, planner } : c)); }}
             onOpen={takeRoute}
             onRename={(name) => { if (!readOnly) setTrailName(name); }}
             slot={tile === 'route' ? routeSlot : null}
