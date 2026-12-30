@@ -31,7 +31,7 @@ const Title = ({ children }) => <div className="font-bold mt-1.5 mb-0.5">{childr
 export function MapLegend({ open, onToggle, routes, placed, road, drawn, baseLayer, switches }) {
   if (!open) {
     return (
-      <button type="button" onClick={() => onToggle(true)} aria-expanded="false" title="Show the legend"
+      <button type="button" data-help="map-legend" onClick={() => onToggle(true)} aria-expanded="false" title="Show the legend"
         className="absolute bottom-6 right-2 z-[1000] bg-white/90 rounded-md shadow px-3 py-1.5 text-xs font-bold hover:bg-white">
         Legend <span aria-hidden="true">▴</span>
       </button>

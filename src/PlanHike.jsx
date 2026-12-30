@@ -377,7 +377,7 @@ function MoveMap({ target }) {
 
 function Choice({ name, options, value, onChange }) {
   return (
-    <div className="flex rounded-xl border border-slate-300 overflow-hidden" role="radiogroup" aria-label={name}>
+    <div data-help="find-type" className="flex rounded-xl border border-slate-300 overflow-hidden" role="radiogroup" aria-label={name}>
       {options.map(([id, label]) => (
         <button key={id} type="button" role="radio" aria-checked={value === id} onClick={() => onChange(id)}
           className={`flex-1 px-3 py-2 text-sm font-medium ${value === id ? 'bg-emerald-600 text-white' : 'bg-white text-slate-700 hover:bg-slate-100'}`}>
@@ -432,9 +432,9 @@ function Select({ id, label, options, value, onChange }) {
 }
 
 // mixed: other routes shown do come close to the wanted length
-function MapButton({ label, onClick, disabled = false, pressed, children }) {
+function MapButton({ help, label, onClick, disabled = false, pressed, children }) {
   return (
-    <button type="button" title={label} aria-label={label} aria-pressed={pressed} onClick={onClick} disabled={disabled}
+    <button type="button" data-help={help} title={label} aria-label={label} aria-pressed={pressed} onClick={onClick} disabled={disabled}
       className={`w-[34px] h-[34px] flex items-center justify-center rounded border-2 border-black/20 bg-clip-padding ${pressed ? 'bg-emerald-600 text-white' : 'bg-white hover:bg-gray-100 text-slate-700 disabled:text-slate-300'}`}>
       <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{children}</svg>
     </button>
@@ -454,7 +454,7 @@ function RouteCard({ route, title, index, chosen, onChoose, type, mixed, byTime,
   const action = 'inline-flex items-center gap-1.5 rounded-lg px-1.5 sm:px-2 py-1.5 text-sm font-medium text-emerald-700 hover:bg-emerald-600/10 disabled:opacity-50 disabled:cursor-not-allowed';
   return (
     <div className={`rounded-xl border ${chosen ? 'border-emerald-500 bg-emerald-50' : 'border-slate-200 bg-white hover:border-emerald-400'}`}>
-    <button type="button" aria-pressed={chosen} onClick={onChoose} className="w-full text-left rounded-xl p-3 pb-1">
+    <button type="button" data-help="route-card" aria-pressed={chosen} onClick={onChoose} className="w-full text-left rounded-xl p-3 pb-1">
       <span className="flex items-center gap-2 font-semibold text-slate-900">
         <span className="inline-block w-6 h-1.5 shrink-0 rounded-full" style={{ background: color }} aria-hidden="true" />
         <span className="min-w-0 break-words">{title}: {route.km.toFixed(1)} km</span>
@@ -480,17 +480,17 @@ function RouteCard({ route, title, index, chosen, onChoose, type, mixed, byTime,
     </button>
     <div className="flex flex-wrap items-center gap-x-1 px-1 pb-1">
       {onTurn && (
-        <button type="button" className={action} disabled={onTurn === 'busy'} onClick={onTurn === 'busy' ? undefined : onTurn} aria-label={`Reverse ${title}`} title="Walk this route the other way round">
+        <button type="button" data-help="route-turn" className={action} disabled={onTurn === 'busy'} onClick={onTurn === 'busy' ? undefined : onTurn} aria-label={`Reverse ${title}`} title="Walk this route the other way round">
           <svg viewBox="0 0 16 16" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M13 7a5 5 0 0 0-9-2L2.5 6.5M2.5 3v3.5H6M3 9a5 5 0 0 0 9 2l1.5-1.5M13.5 13V9.5H10" /></svg>
           Reverse
         </button>
       )}
-      <button type="button" className={action} disabled={saved === 'busy' || saved === 'yes'} onClick={onSave} aria-label={`Save ${title} for later`} title="Puts this route in Saved under Plans, where it stays until you delete it">
+      <button type="button" data-help="route-save" className={action} disabled={saved === 'busy' || saved === 'yes'} onClick={onSave} aria-label={`Save ${title} for later`} title="Puts this route in Saved under Plans, where it stays until you delete it">
         <svg viewBox="0 0 16 16" className="w-4 h-4" fill={saved === 'yes' ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true"><path d="M4 2h8v12l-4-3-4 3z" /></svg>
         {{ busy: 'Saving…', yes: 'Saved' }[saved] ?? 'Save for later'}
       </button>
       {ticked !== null && (
-        <label className={`${action} ml-auto ${onTick ? 'cursor-pointer' : 'opacity-50'}`}>
+        <label data-help="route-tick" className={`${action} ml-auto ${onTick ? 'cursor-pointer' : 'opacity-50'}`}>
           <input type="checkbox" className="accent-emerald-600" checked={ticked} disabled={!onTick} onChange={onTick} aria-label={`Compare ${title}`} />
           Compare
         </label>
@@ -1003,10 +1003,10 @@ export default function PlanHike({ session, prepared, current, currentName, reco
               : point === 'finish' ? `Tap the map to ${finish ? 'move' : 'set'} the ${finishName}${finish ? ', or drag its pin' : ''}.`
                 : `Tap the map to add a waypoint: the route will pass it.${waypoints.length ? ' Drag a pin to move it, tap it to remove it.' : ''}`}
                     </p>
-                    <button type="button" className="shrink-0 rounded-xl bg-emerald-600 px-2.5 py-1.5 font-semibold text-white hover:bg-emerald-700" onClick={() => onEditing(false)}>Done</button>
+                    <button type="button" data-help="map-done" className="shrink-0 rounded-xl bg-emerald-600 px-2.5 py-1.5 font-semibold text-white hover:bg-emerald-700" onClick={() => onEditing(false)}>Done</button>
                   </div>
                 ) : (
-                  <button type="button" className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-slate-300 bg-white/95 px-3 py-1.5 text-xs font-semibold text-slate-700 shadow hover:bg-emerald-50 hover:text-emerald-800" onClick={() => onEditing(true)}>
+                  <button type="button" data-help="map-edit" className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-slate-300 bg-white/95 px-3 py-1.5 text-xs font-semibold text-slate-700 shadow hover:bg-emerald-50 hover:text-emerald-800" onClick={() => onEditing(true)}>
                     <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" /></svg>
                     {route ? 'Edit route' : 'Plan a route'}
                   </button>
@@ -1014,15 +1014,15 @@ export default function PlanHike({ session, prepared, current, currentName, reco
               </div>
             )}
             <div className="map-tools absolute left-[10px] z-[1000] grid gap-1.5">
-              <MapButton label={full ? 'Back to normal view (Esc)' : 'Maximise the map'} onClick={() => onFull(!full)}>
+              <MapButton help="map-full" label={full ? 'Back to normal view (Esc)' : 'Maximise the map'} onClick={() => onFull(!full)}>
                 <path d={full ? 'M6 1v5H1M10 1v5h5M6 15v-5H1M10 15v-5h5' : 'M1 6V1h5M15 6V1h-5M1 10v5h5M15 10v5h-5'} />
               </MapButton>
-              {onWhole && <MapButton label="Show the whole route" onClick={onWhole}><path d="M3.6 12.4C8 12.4 4.5 7.6 8 7.6S11 3.6 12.4 3.6" /><circle cx="2.6" cy="12.6" r="1.1" fill="currentColor" stroke="none" /><circle cx="13.4" cy="3.4" r="1.1" fill="currentColor" stroke="none" /><path d="M1 5V1h4M15 11v4h-4" strokeWidth="1.6" /></MapButton>}
+              {onWhole && <MapButton help="map-whole" label="Show the whole route" onClick={onWhole}><path d="M3.6 12.4C8 12.4 4.5 7.6 8 7.6S11 3.6 12.4 3.6" /><circle cx="2.6" cy="12.6" r="1.1" fill="currentColor" stroke="none" /><circle cx="13.4" cy="3.4" r="1.1" fill="currentColor" stroke="none" /><path d="M1 5V1h4M15 11v4h-4" strokeWidth="1.6" /></MapButton>}
               {editable && <>
-              <MapButton label="Undo" disabled={!past.length || Boolean(editing || progress)} onClick={undo}><path d="M5 2L2 5l3 3M2 5h7.5a4 4 0 0 1 0 8H6" /></MapButton>
+              <MapButton help="map-undo" label="Undo" disabled={!past.length || Boolean(editing || progress)} onClick={undo}><path d="M5 2L2 5l3 3M2 5h7.5a4 4 0 0 1 0 8H6" /></MapButton>
               <MapButton label="Redo" disabled={!future.length || Boolean(editing || progress)} onClick={redo}><path d="M11 2l3 3-3 3M14 5H6.5a4 4 0 0 0 0 8H10" /></MapButton>
-              <MapButton label={drawNow ? 'Stop drawing (Esc)' : 'Draw a line where the map has no path'} pressed={drawNow} disabled={!canDraw || Boolean(editing || progress)} onClick={() => { setEditFailure(null); setDrawing(!drawNow); }}><path d="M2 14l.8-3.4L11 2.4a1.4 1.4 0 0 1 2 0l.6.6a1.4 1.4 0 0 1 0 2L5.4 13.2zM9.5 4l2.5 2.5" strokeWidth="1.6" /></MapButton>
-              <MapButton label="Clear all: the route, all points and all limits" disabled={empty} onClick={clear}><path d="M2.5 4.2h11M6 4V2.3h4V4M4 4.4l.7 9.3h6.6l.7-9.3M6.8 7v4M9.2 7v4" strokeWidth="1.6" /></MapButton>
+              <MapButton help="map-draw" label={drawNow ? 'Stop drawing (Esc)' : 'Draw a line where the map has no path'} pressed={drawNow} disabled={!canDraw || Boolean(editing || progress)} onClick={() => { setEditFailure(null); setDrawing(!drawNow); }}><path d="M2 14l.8-3.4L11 2.4a1.4 1.4 0 0 1 2 0l.6.6a1.4 1.4 0 0 1 0 2L5.4 13.2zM9.5 4l2.5 2.5" strokeWidth="1.6" /></MapButton>
+              <MapButton help="map-clear" label="Clear all: the route, all points and all limits" disabled={empty} onClick={clear}><path d="M2.5 4.2h11M6 4V2.3h4V4M4 4.4l.7 9.3h6.6l.7-9.3M6.8 7v4M9.2 7v4" strokeWidth="1.6" /></MapButton>
               </>}
             </div>
             {working && (
@@ -1095,7 +1095,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
           <div id="planPanel" role="tabpanel" aria-labelledby={`tab-${shownPanel}`}>
           {shownPanel === 'find' && (
           <div className={CARD}>
-          <form onSubmit={search} className="flex gap-2 mb-2">
+          <form onSubmit={search} data-help="find-place" className="flex gap-2 mb-2">
             <input type="search" className={INPUT} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Find a place" aria-label="Find a place" />
             <button type="submit" className={BTN_SECONDARY + ' !py-2 shrink-0'} disabled={!online || places === 'busy'}>Search</button>
           </form>
@@ -1116,7 +1116,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
           
           <div className="grid gap-4">
             <Choice name="Route type" options={TYPES} value={type} onChange={(v) => { change({ type: v }); setPicking(point === 'via' ? 'via' : nextPoint({ ...form, type: v })); }} />
-            <div className="flex flex-wrap items-center gap-2 text-sm">
+            <div data-help="find-points" className="flex flex-wrap items-center gap-2 text-sm">
               <span className="text-slate-600">Set on the map:</span>
               {[
                 ...(onTrail ? [['via', 'Point on your trail']] : []),
@@ -1181,7 +1181,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
 
             {waypoints.length > 1 && <Select id="planOrder" label="Pass the waypoints" options={ORDERS} value={form.order} onChange={(order) => change({ order })} />}
             <details className="rounded-xl border border-slate-200 px-3 py-2">
-              <summary className="cursor-pointer text-sm font-medium text-slate-700">Roads, paths and difficulty
+              <summary data-help="find-paths" className="cursor-pointer text-sm font-medium text-slate-700">Roads, paths and difficulty
                 <span className="block text-xs font-normal text-slate-500">Roads: {ROADS.find(([v]) => v === form.roads)?.[1].toLowerCase()} · {form.kinds.length ? KINDS.filter(([k]) => form.kinds.includes(k)).map(([, x]) => x.toLowerCase()).join(', ') : 'any path'}{form.footpaths && !onlyTracks ? ', footpaths first' : ''} · {form.difficulty === 'any' ? 'any difficulty' : `up to ${DIFFICULTY_CHOICES.find(([v]) => v === form.difficulty)?.[1].split(':')[0]}`}</span>
               </summary>
               <div className="mt-3 grid gap-4">
@@ -1226,7 +1226,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
             {apart && !progress && (
               <p className="text-sm text-amber-800">The points are too far apart. See the note above.</p>
             )}
-            {progress && !others ? progressBox : <button type="button" className={BTN_PRIMARY} disabled={!ready || Boolean(progress)} onClick={() => run()}>Find routes</button>}
+            {progress && !others ? progressBox : <button type="button" data-help="find-go" className={BTN_PRIMARY} disabled={!ready || Boolean(progress)} onClick={() => run()}>Find routes</button>}
           </div>
           </div>
           )}

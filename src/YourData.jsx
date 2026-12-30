@@ -19,7 +19,7 @@ const nameOf = (p) => p.trailName || p.fileName;
 function Section({ title, danger = false, children }) {
   return (
     <section className={`rounded-2xl border px-4 py-3 ${danger ? 'border-red-200' : 'border-slate-200'}`}>
-      <h3 className={`font-semibold ${danger ? 'text-red-700' : 'text-slate-900'}`}>{title}</h3>
+      <h3 data-help={`data-${title}`} className={`font-semibold ${danger ? 'text-red-700' : 'text-slate-900'}`}>{title}</h3>
       {children}
     </section>
   );

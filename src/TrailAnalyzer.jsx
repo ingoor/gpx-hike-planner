@@ -20,6 +20,7 @@ import CompareTab from './CompareTab.jsx';
 import { FoundChoice, FoundPicker } from './FoundRoutes.jsx';
 import { useSecondRoute } from './useSecondRoute.js';
 import { RATING_RULE, effortText, rateTrip } from './difficulty.js';
+import HelpTips, { useHelpTips } from './HelpTips.jsx';
 import { CompareIcon, PlanSettings } from './ComparePlans.jsx';
 import { planItem } from './planItems.js';
 import { HINT, INPUT, LABEL, BTN_PRIMARY, BTN_SECONDARY, CARD, Section, Card, Note, SettingsFold, Stat, DifficultyBadge } from './ui.jsx';
@@ -1172,6 +1173,7 @@ export default function TrailAnalyzer() {
     window.addEventListener('keydown', onKey);
     return () => { document.removeEventListener('pointerdown', onDown); window.removeEventListener('keydown', onKey); };
   }, [menuOpen]);
+  const helpTips = useHelpTips();
   const [dark, setDark] = useState(loadDark);
   const toggleDark = () => { applyDark(!dark); setDark(!dark); };
   // Landscape view: null, 'native' (screen turned, full screen) or 'rotated' (the app drawn turned)
@@ -2268,7 +2270,7 @@ export default function TrailAnalyzer() {
   const plansPanel = (
     <div>
       <div className="grid grid-cols-2 gap-2">
-        <button type="button" onClick={() => { if (session.id !== 'new') setSession(NEW_HIKE); openTile('route'); }}
+        <button type="button" onClick={() => { if (session.id !== 'new') setSession(NEW_HIKE); openTile('route'); }} data-help="plan-new"
           className="flex flex-col items-center rounded-2xl border-2 border-slate-300 bg-white px-2 py-3 text-center hover:border-emerald-400 hover:bg-emerald-50/40">
           <svg viewBox="0 0 24 24" className="h-7 w-7 text-emerald-600" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <circle cx="6" cy="19" r="2.5" /><circle cx="18" cy="5" r="2.5" /><path d="M8.5 19H16a3.5 3.5 0 0 0 0-7H8a3.5 3.5 0 0 1 0-7h7.5" />
@@ -2276,7 +2278,7 @@ export default function TrailAnalyzer() {
           <span className="mt-1 font-medium">Plan a new hike</span>
           <span className="text-xs text-slate-500">Loop, A to B, or out and back</span>
         </button>
-        <label className={`flex cursor-pointer flex-col items-center rounded-2xl border-2 border-dashed px-2 py-3 text-center focus-within:ring-2 focus-within:ring-emerald-500 ${dragOver ? 'border-emerald-500 bg-emerald-50' : 'border-slate-300 bg-white hover:border-emerald-400 hover:bg-emerald-50/40'}`}>
+        <label data-help="plan-file" className={`flex cursor-pointer flex-col items-center rounded-2xl border-2 border-dashed px-2 py-3 text-center focus-within:ring-2 focus-within:ring-emerald-500 ${dragOver ? 'border-emerald-500 bg-emerald-50' : 'border-slate-300 bg-white hover:border-emerald-400 hover:bg-emerald-50/40'}`}>
           <svg viewBox="0 0 24 24" className="h-7 w-7 text-emerald-600" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 16v4h16v-4" /></svg>
           <span className="mt-1 font-medium">Open a file</span>
           <span className="text-xs text-slate-500">GPX or FIT. Recorded ones show Planned vs Actual</span>
@@ -2750,7 +2752,7 @@ export default function TrailAnalyzer() {
           <h2 className="text-2xl font-semibold">Compare {found?.ownSettings ? `${found.list.length} plans` : `${found?.list.length > 2 ? 'two or three' : 'two'} routes`}</h2>
           <p className="text-sm text-slate-600">{found?.ownSettings ? 'Each plan keeps its own date, pack and speed.' : compareRoutes.b ? `${compareRoutes.c ? 'All' : 'Both'} get the same start time, speed, breaks and pack.` : 'Optional: see which of two routes suits you better.'}</p>
         </div>
-        <button type="button" className="text-sm text-slate-600 underline" onClick={() => openTile(found?.ownSettings ? 'plans' : found ? 'route' : tile)}>← Back to the map</button>
+        <button type="button" data-help="compare-back" className="text-sm text-slate-600 underline" onClick={() => openTile(found?.ownSettings ? 'plans' : found ? 'route' : tile)}>← Back to the map</button>
       </div>
       {found && !found.ownSettings && (
         <FoundPicker list={found.list} a={found.a} b={found.b} c={found.c} other={second?.name ?? ''} reversed={Boolean(second?.reversed)}
@@ -3082,7 +3084,7 @@ export default function TrailAnalyzer() {
         <div className="min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 py-4 space-y-5 text-sm">
           <p className="text-slate-600">The trail and every setting (start, days, pace, pack, water) open the same way on another device, except your body weight: only the slowdown by the pack is shared. Others can look at the plan, or make their own copy of it to change. Your plan stays as it is.</p>
           <div>
-            <h3 className="font-semibold mb-1">Link</h3>
+            <h3 className="font-semibold mb-1"><span data-help="share-link">Link</span></h3>
             {share.status === 'asking' && (
               <>
                 <button type="button" className={BTN_PRIMARY + ' !py-2'} onClick={makeShareLink}>Make a link</button>
@@ -3111,7 +3113,7 @@ export default function TrailAnalyzer() {
             )}
           </div>
           <div>
-            <h3 className="font-semibold mb-1">Plan file</h3>
+            <h3 className="font-semibold mb-1"><span data-help="share-file">Plan file</span></h3>
             <button type="button" className={BTN_SECONDARY + ' !py-2'} onClick={sendShareFile}>
               {typeof navigator !== 'undefined' && navigator.canShare ? 'Send plan file' : 'Download plan file'}
             </button>
@@ -3199,7 +3201,7 @@ export default function TrailAnalyzer() {
         {gps.status === 'error' && <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3 text-sm'} onClick={() => { stopOnTrail(); startOnTrail(); }}>Try again</button>}
       </div>
       <details className="mt-3 text-sm">
-        <summary className="cursor-pointer font-medium text-slate-700">Get ready for no signal</summary>
+        <summary data-help="trail-ready" className="cursor-pointer font-medium text-slate-700">Get ready for no signal</summary>
         <ul className="mt-2 space-y-2 text-slate-700">
           <li>
             <span className="font-medium">App:</span>{' '}
@@ -3440,6 +3442,7 @@ export default function TrailAnalyzer() {
   const mapLegend = !(full ? fullLegend : legendOpen) ? (
                   <button
                     type="button"
+                    data-help="map-legend"
                     onClick={() => toggleLegend(true)}
                     className="absolute bottom-6 right-2 z-[1000] bg-white/90 rounded-md shadow px-3 py-1.5 text-xs font-bold flex items-center gap-1 hover:bg-white"
                     aria-expanded="false"
@@ -3513,14 +3516,14 @@ export default function TrailAnalyzer() {
       style={{ height: profileShown ? profileHeight : undefined }}>
       <HeightHandle active={heightsKnown} height={profileHeight} max={mostProfile} turned={landscape === 'rotated'}
         onHeight={setProfileHeight} onReset={() => { setProfileOpen(true); keepShare(undefined); }}>
-        <button type="button" className="inline-flex shrink-0 items-center gap-1 font-semibold text-slate-900 hover:text-emerald-700" aria-expanded={profileOpen} onClick={() => setProfileOpen(!profileOpen)}
+        <button type="button" data-help="profile" className="inline-flex shrink-0 items-center gap-1 font-semibold text-slate-900 hover:text-emerald-700" aria-expanded={profileOpen} onClick={() => setProfileOpen(!profileOpen)}
           title={coarsePointer ? 'Pinch with two fingers to zoom' : 'Drag across the graph to zoom · Ctrl + scroll zooms · Shift + scroll moves'}>
           Elevation
           <svg viewBox="0 0 16 16" className={`h-4 w-4 text-slate-500 ${profileOpen ? '' : 'rotate-180'}`} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
         </button>
         <div className="min-w-0 flex-1">
           {multiDay && (
-            <div className={`flex gap-1 overflow-x-auto min-w-0 text-xs ${landscape === 'rotated' ? 'touch-pan-y' : 'touch-pan-x'}`} role="group" aria-label="Show a hiking day">
+            <div className={`flex gap-1 overflow-x-auto min-w-0 text-xs ${landscape === 'rotated' ? 'touch-pan-y' : 'touch-pan-x'}`} role="group" aria-label="Show a hiking day" data-help="profile-days">
                 {weatherDays.map((d) => (
                   <button
                     key={d.day}
@@ -3733,7 +3736,7 @@ export default function TrailAnalyzer() {
         </div>
         {analysis && <fieldset>
           <legend className="sr-only">Where the hike starts</legend>
-          <div className="grid grid-cols-2 gap-2">
+          <div data-help="time-from" className="grid grid-cols-2 gap-2">
             <label className={`flex items-start gap-2 rounded-xl border p-2 text-sm cursor-pointer ${startKm === 0 && locating === null ? 'border-emerald-500 bg-emerald-50' : 'border-slate-200'}`}>
               <input type="radio" name="startFrom" className="mt-1 accent-emerald-600" checked={startKm === 0 && locating === null} onChange={startFromBeginning} />
               <span><span className="font-medium">Start from the beginning</span></span>
@@ -4146,7 +4149,7 @@ export default function TrailAnalyzer() {
             <input className={INPUT + ' !py-1.5'} value={pdfName || defaultExportName} onChange={(e) => setPdfName(e.target.value)} aria-label="PDF file name" />
             <span className="text-slate-500">.pdf</span>
           </label>
-          <button type="button" className={BTN_PRIMARY} onClick={printReport} title='Choose "Save as PDF" as the printer'>Save as PDF</button>
+          <button type="button" data-help="report" className={BTN_PRIMARY} onClick={printReport} title='Choose "Save as PDF" as the printer'>Save as PDF</button>
         </div>
       </div>
       <article id="plan-report" className="report max-w-[210mm] mx-auto bg-white shadow print:shadow-none p-[10mm] print:p-[12mm] my-4 print:my-0 text-[12px] leading-snug text-slate-800">
@@ -4471,7 +4474,7 @@ export default function TrailAnalyzer() {
   ];
   const tileBar = (
     <nav aria-label="Results and settings" className={`flex min-w-0 flex-1 gap-0.5 ${wide ? 'justify-center' : ''}`}>
-      {tiles.map(({ id, ...x }) => <Tile key={id} {...x} wide={wide} dim={has && !ready} open={tile === id && !comparing} onPress={() => pressTile(id)} />)}
+      {tiles.map(({ id, ...x }) => <Tile key={id} help={`tile-${id}`} {...x} wide={wide} dim={has && !ready} open={tile === id && !comparing} onPress={() => pressTile(id)} />)}
     </nav>
   );
   const panels = {
@@ -4488,21 +4491,22 @@ export default function TrailAnalyzer() {
   );
   const compareReady = ticked.length ? ticked.length > 1 && !loading : canCompare;
   const headButton = 'relative flex h-10 shrink-0 items-center justify-center gap-1 rounded-lg px-2 text-sm font-medium';
-  if (showReport && has && reportView) return reportView;
+  const help = <HelpTips tips={helpTips} screen={{ tile, has, comparing }} paused={loading} turned={landscape === 'rotated' && !showReport} />;
+  if (showReport && has && reportView) return <>{reportView}{help}</>;
   return (
     <div ref={rootRef} className={`one-screen fixed inset-0 flex flex-col overflow-hidden bg-slate-50 text-slate-800 ${wide ? '' : 'narrow'} ${landscape === 'rotated' ? 'force-landscape' : ''}`}
       onDragOver={handleDragOver} onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDragOver(false); }} onDrop={handleDrop}>
       <header className={`relative z-[1500] shrink-0 items-center gap-1 border-b border-slate-200 bg-white px-1.5 ${full ? 'hidden' : 'flex'} ${wide ? 'h-16' : 'h-12'}`}>
         <h1 className="sr-only">Hike Planner</h1>
-        <button type="button" aria-pressed={tile === 'plans' && !comparing} onClick={() => pressTile('plans')} title="Your plans, open a file, or plan a new hike"
+        <button type="button" data-help="bar-plans" aria-pressed={tile === 'plans' && !comparing} onClick={() => pressTile('plans')} title="Your plans, open a file, or plan a new hike"
           className={`${headButton} ${tile === 'plans' && !comparing ? 'bg-emerald-600 text-white' : 'text-slate-700 hover:bg-slate-100'}`}>
           <svg viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 20l6-11 4 6 3-4 5 9z" /></svg>
           Plans
         </button>
         <div className={`flex min-w-0 items-center ${wide ? 'w-44 shrink' : 'flex-1'}`}>
-          {has && <button type="button" className="min-w-0 truncate px-1 text-left text-sm font-semibold text-slate-900 hover:text-emerald-700" title={`${trailName}: show the route`} onClick={() => openTile('route')}>{trailName}</button>}
+          {has && <button type="button" data-help="bar-name" className="min-w-0 truncate px-1 text-left text-sm font-semibold text-slate-900 hover:text-emerald-700" title={`${trailName}: show the route`} onClick={() => openTile('route')}>{trailName}</button>}
           {has && shownPlan && ready && (
-            <button type="button" className={`flex h-9 w-8 shrink-0 items-center justify-center rounded-lg hover:bg-slate-100 ${shownPlan.saved ? 'text-emerald-600' : 'text-slate-500'}`}
+            <button type="button" data-help="bar-save" className={`flex h-9 w-8 shrink-0 items-center justify-center rounded-lg hover:bg-slate-100 ${shownPlan.saved ? 'text-emerald-600' : 'text-slate-500'}`}
               aria-pressed={shownPlan.saved} aria-label={shownPlan.saved ? 'Saved. Move back to Recent' : 'Save this plan'} onClick={() => keepPlan(shownPlan.id, !shownPlan.saved)}
               title={shownPlan.saved ? 'In your Saved list. Press to move it back to Recent' : 'Recent plans are replaced by newer ones. Press to keep this plan in Saved'}>
               <Bookmark filled={shownPlan.saved} />
@@ -4512,7 +4516,7 @@ export default function TrailAnalyzer() {
         {wide && tileBar}
         <div className={`flex shrink-0 items-center ${wide ? 'gap-1' : ''}`}>
           <OfflineSign />
-          <button type="button" disabled={!compareReady && !comparing} aria-pressed={comparing}
+          <button type="button" data-help="bar-compare" disabled={!compareReady && !comparing} aria-pressed={comparing}
             onClick={() => { if (comparing) setComparing(false); else if (ticked.length) comparePlans(); else plannerRef.current?.goOn('compare'); }}
             title={ticked.length ? `Compare the ${ticked.length} plans you ticked` : 'Compare routes'} aria-label={ticked.length ? `Compare (${ticked.length})` : 'Compare'}
             className={`${headButton} ${comparing ? 'bg-emerald-600 text-white' : ticked.length && compareReady ? 'bg-emerald-50 text-emerald-800 ring-2 ring-emerald-600' : compareReady ? 'text-slate-700 hover:bg-slate-100' : 'text-slate-400'}`}>
@@ -4521,6 +4525,7 @@ export default function TrailAnalyzer() {
           {has && (
             <button
                 type="button"
+                data-help="bar-ontrail"
                 aria-pressed={gps !== null}
                 onClick={() => { if (gps) { stopOnTrail(); if (tile === 'ontrail') openTile(null); } else { startOnTrail(); openTile('ontrail'); } }}
                 className={`relative ${online ? 'w-10' : 'w-8 min-[410px]:w-10'} h-10 flex items-center justify-center rounded-lg ${gps ? 'bg-red-50' : 'hover:bg-slate-100'}`}
@@ -4539,6 +4544,7 @@ export default function TrailAnalyzer() {
             <div className="relative" ref={menuRef}>
               <button
                 type="button"
+                data-help="bar-menu"
                 onClick={() => setMenuOpen((o) => !o)}
                 aria-haspopup="menu"
                 aria-expanded={menuOpen}
@@ -4553,23 +4559,24 @@ export default function TrailAnalyzer() {
               </button>
               {menuOpen && (
                 <div role="menu" className="absolute right-0 top-full mt-1 w-64 overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg py-1 text-sm z-[1600]" style={{ maxHeight: box.h - (wide ? 76 : 60) }}>
-                  <MenuItem icon="params" disabled={!analysis} onClick={() => { setMenuOpen(false); setShowParams(true); }}>Hike Plan Parameters</MenuItem>
+                  <MenuItem help="menu-params" icon="params" disabled={!analysis} onClick={() => { setMenuOpen(false); setShowParams(true); }}>Hike Plan Parameters</MenuItem>
                   {has && (
                     <>
                       <ShareEntries choose={(go) => { setMenuOpen(false); go(); }} onPlan={openShare}
                         onGpx={() => setExportName({ kind: 'gpx', name: defaultExportName })} onPdf={() => setShowReport(new Date())} onGarmin={garminKey ? () => setGarminSend(true) : null} />
-                      {ready && shownPlan && <OfflineButton plan={shownPlan} offline={offline} online={online} onDrop={dropOffline} onUpdate={refreshData} menuRow={MENU_ROW} icon={<MenuIcon name="offline" />} className="px-3 py-2" />}
+                      {ready && shownPlan && <div data-help="menu-offline"><OfflineButton plan={shownPlan} offline={offline} online={online} onDrop={dropOffline} onUpdate={refreshData} menuRow={MENU_ROW} icon={<MenuIcon name="offline" />} className="px-3 py-2" /></div>}
                     </>
                   )}
                   <div className="my-1 border-t border-slate-200" role="separator" />
-                  <MenuItem icon="data" onClick={() => { setMenuOpen(false); openData(true); }} title="Sync between devices, backup, and deleting plans or parameter sets">
+                  <MenuItem help="menu-data" icon="data" onClick={() => { setMenuOpen(false); openData(true); }} title="Sync between devices, backup, and deleting plans or parameter sets">
                     Your data
                     <span className={`block text-xs ${syncAlert ? 'font-medium text-amber-800' : 'text-slate-500'}`}>{syncAlert ? 'The sync needs attention' : SYNC_ADDRESS ? 'Sync, backup, delete' : 'Backup, delete'}</span>
                   </MenuItem>
                   <div className="my-1 border-t border-slate-200" role="separator" />
-                  <MenuItem icon="landscape" checked={landscape !== null} onClick={() => { setMenuOpen(false); toggleLandscape(); }}
+                  <MenuItem help="menu-landscape" icon="landscape" checked={landscape !== null} onClick={() => { setMenuOpen(false); toggleLandscape(); }}
                     title="Turn the screen sideways, for the elevation profile and the map">Landscape view</MenuItem>
-                  <MenuItem icon="dark" checked={dark} onClick={toggleDark}>Dark mode</MenuItem>
+                  <MenuItem help="menu-dark" icon="dark" checked={dark} onClick={toggleDark}>Dark mode</MenuItem>
+                  <MenuItem help="menu-help" icon="help" checked={helpTips.on} onClick={() => { setMenuOpen(false); helpTips.toggle(); }} title="Explains every part of the app once. Off and on again starts from the beginning">Show help tooltips</MenuItem>
                 </div>
               )}
             </div>
@@ -4678,6 +4685,7 @@ export default function TrailAnalyzer() {
           ownSets={setNames(paramSets).filter((n) => n !== DEFAULT_SET)} actions={{ deletePlans: clearPlans, deleteSets, restorePlan }}
           pairText={pairText} onPairDone={() => setPairText(null)} onGarmin={(text) => { openData(false); setGarminText(text); }} onClose={() => openData(false)} />
       )}
+      {help}
     </div>
   );
 }
@@ -4693,6 +4701,7 @@ const MENU_ICONS = {
   offline: <path d="M12 3v11M7.5 10l4.5 4.5 4.5-4.5M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />,
   data: <><ellipse cx="12" cy="5.5" rx="8" ry="3" /><path d="M4 5.5v13c0 1.7 3.6 3 8 3s8-1.3 8-3v-13M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" /></>,
   landscape: <><rect x="2" y="6" width="20" height="12" rx="2" /><path d="M18 10v4" /></>,
+  help: <><circle cx="12" cy="12" r="9" /><path d="M9.5 9.5a2.5 2.5 0 1 1 3.6 2.2c-.7.4-1.1.9-1.1 1.8M12 16.8v.1" /></>,
   dark: <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />,
 };
 
@@ -4717,7 +4726,7 @@ function ShareEntries({ choose, onPlan, onGpx, onPdf, onGarmin }) {
   ];
   return (
     <>
-      <button type="button" role="menuitem" aria-haspopup="true" aria-expanded={open} className={MENU_ROW} onClick={() => setOpen(!open)}>
+      <button type="button" data-help="menu-share" role="menuitem" aria-haspopup="true" aria-expanded={open} className={MENU_ROW} onClick={() => setOpen(!open)}>
         <MenuIcon name="share" />
         <span className="flex-1">Share</span>
         <svg viewBox="0 0 16 16" className={`h-4 w-4 text-slate-500 transition-transform ${open ? '' : '-rotate-90'}`} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
@@ -4734,10 +4743,10 @@ function ShareEntries({ choose, onPlan, onGpx, onPdf, onGarmin }) {
 }
 
 // One line of the menu at the top right; `checked` (true or false) shows a switch for a setting
-function MenuItem({ icon, checked, disabled = false, title, onClick, children }) {
+function MenuItem({ help, icon, checked, disabled = false, title, onClick, children }) {
   const isSwitch = checked !== undefined;
   return (
-    <button type="button" role={isSwitch ? 'menuitemcheckbox' : 'menuitem'} aria-checked={isSwitch ? checked : undefined}
+    <button type="button" data-help={help} role={isSwitch ? 'menuitemcheckbox' : 'menuitem'} aria-checked={isSwitch ? checked : undefined}
       disabled={disabled} onClick={onClick} title={title}
       className={MENU_ROW}>
       <MenuIcon name={icon} />

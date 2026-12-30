@@ -21,7 +21,7 @@ const SHOW_CHANGE_MS = 3500;
 
 // One result. n, change: its number, and how a difference is written ("+25 min"): shown for a moment after every change.
 // warn: why it needs attention, or empty
-export function Tile({ label, value, sub, n = null, change, warn = '', open, wide, dim, onPress }) {
+export function Tile({ help, label, value, sub, n = null, change, warn = '', open, wide, dim, onPress }) {
   const last = useRef(null);
   const [diff, setDiff] = useState(null); // { text, up }
   const write = useRef(change);
@@ -35,7 +35,7 @@ export function Tile({ label, value, sub, n = null, change, warn = '', open, wid
     return () => { clearTimeout(show); clearTimeout(hide); };
   }, [n]);
   return (
-    <button type="button" aria-pressed={open} onClick={onPress} title={warn || label}
+    <button type="button" data-help={help} aria-pressed={open} onClick={onPress} title={warn || label}
       className={`relative flex min-w-0 flex-1 flex-col items-center justify-center rounded-xl py-1 leading-tight ${wide ? 'max-w-40 px-0.5' : ''} ${open ? 'bg-emerald-600 text-white' : 'text-slate-900 hover:bg-emerald-50'}`}>
       <span className={`text-[11px] ${open ? 'text-white/90' : 'text-slate-600'}`}>{label}{warn && <span className="ml-1 inline-block h-2 w-2 rounded-full bg-amber-500" role="img" aria-label={warn} />}</span>
       <span className={`max-w-full truncate font-bold tabular-nums ${wide ? 'text-base' : value.length > 7 ? 'text-[12px] leading-[18px]' : 'text-[13px] leading-[18px] min-[380px]:text-[14px]'} ${dim ? 'opacity-50' : ''}`}>{value}</span>
@@ -104,7 +104,7 @@ export function HeightHandle({ active, height, max, turned, onHeight, onReset, c
   return (
     <div className={`flex h-7 shrink-0 select-none items-center gap-1.5 text-xs ${active ? `cursor-row-resize ${turned ? 'touch-pan-y' : 'touch-pan-x'}` : ''}`} {...drag}>
       {active && (
-        <div role="separator" aria-orientation="horizontal" aria-label="Height of the elevation profile" aria-valuenow={Math.round(height)} aria-valuemin={0} aria-valuemax={Math.round(max)} tabIndex={0}
+        <div data-help="profile-height" role="separator" aria-orientation="horizontal" aria-label="Height of the elevation profile" aria-valuenow={Math.round(height)} aria-valuemin={0} aria-valuemax={Math.round(max)} tabIndex={0}
           title="Drag to make the map or the elevation profile larger. Double-click for the usual size"
           className="group absolute inset-x-0 -top-1 z-10 flex h-2 touch-none items-center justify-center outline-none"
           // Otherwise the mouse selects text on the way, and the next drag moves that text instead

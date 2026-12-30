@@ -12,7 +12,7 @@ export const CompareIcon = ({ className = 'w-5 h-5' }) => (
 export function PlanTick({ name, on, count, onToggle }) {
   const full = !on && count >= MAX_TICKED;
   return (
-    <label className={`self-stretch shrink-0 flex items-center pl-4 pr-2 ${full ? 'cursor-not-allowed' : 'cursor-pointer hover:bg-emerald-50'}`} title={full ? `Up to ${MAX_TICKED} plans can be compared` : 'Tick to compare'}>
+    <label data-help="plan-tick" className={`self-stretch shrink-0 flex items-center pl-4 pr-2 ${full ? 'cursor-not-allowed' : 'cursor-pointer hover:bg-emerald-50'}`} title={full ? `Up to ${MAX_TICKED} plans can be compared` : 'Tick to compare'}>
       <input type="checkbox" className="w-5 h-5 accent-emerald-600" checked={on} disabled={full} onChange={onToggle} aria-label={`Compare ${name}`} />
     </label>
   );

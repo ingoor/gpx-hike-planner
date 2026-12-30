@@ -13,7 +13,7 @@ const SELECT = 'min-w-0 border border-slate-300 rounded-lg px-2 py-1.5 bg-white'
 export function FoundPicker({ list, a, b, c, other, reversed, onPick, onReverse }) {
   const choices = (own, others) => list.map((r, i) => (i === own || !others.includes(i)) && <option key={i} value={i}>{text(r)}</option>);
   return (
-    <div className={`${CARD} !py-3 mb-4 flex flex-wrap items-center gap-x-6 gap-y-2 text-sm`}>
+    <div data-help="compare-pick" className={`${CARD} !py-3 mb-4 flex flex-wrap items-center gap-x-6 gap-y-2 text-sm`}>
       <label className="inline-flex items-center gap-2 min-w-0"><Letter side="a" />
         <select className={SELECT} aria-label="Route A" value={a} onChange={(e) => onPick({ a: Number(e.target.value) })}>{choices(a, [b, c])}</select>
       </label>
