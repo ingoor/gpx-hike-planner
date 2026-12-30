@@ -2,12 +2,14 @@
 // Times are ms on the clock of the plan. No React, so it can be tested on its own. The parts on the screen: PlayHike.jsx
 import { hikerAt, raceTimes } from './compare.js';
 
-export const LEAD_KM = 0.2; // how long before a climb, a descent or a point its tooltip opens
+export const LEAD_KM = 0.2; // how far before, at least, a climb, a descent or a point its tooltip opens
 const PAST_KM = 0.05; // and how far after it the tooltip stays
 const GROUP_KM = 0.2; // points of the same kind this close to each other share one tooltip
+const LEAD_S = 1.5; // but at least this long at normal speed, so that it can be read before the hiker is there
+const DAY_S = 60; // one hiking day takes about this long at normal speed
+const LONGEST_S = 180; // and a long tour at most this
 const TIP_S = 2.6; // time to read a tooltip at normal speed; less when played faster
 const TIP_MIN_S = 1;
-const SLOW = 0.25; // the hiker slows down to this while a tooltip is new
 const TIPS_MAX = 3; // open at the same time
 export const SPEEDS = [0.25, 0.5, 1, 2, 4, 8];
 
@@ -74,7 +76,7 @@ export function playEvents({ hiker, legs, sections = [], water = [], resupply = 
   const list = events.map((e) => {
     const there = msAtKm(hiker, e.km);
     const morning = stages.find((x) => there <= x.end)?.start ?? there; // never told the evening before
-    return { ...e, at: e.lead ? Math.max(morning, msAtKm(hiker, Math.max(0, e.km - LEAD_KM))) : there, until: Math.max(there, msAtKm(hiker, Math.min(lastKm, e.km + PAST_KM))) };
+    return { ...e, there, morning, at: e.lead ? Math.max(morning, msAtKm(hiker, Math.max(0, e.km - LEAD_KM))) : there, until: Math.max(there, msAtKm(hiker, Math.min(lastKm, e.km + PAST_KM))) };
   });
   const now = (id, ms, title, text, color = '#334155') => list.push({ id, km: hikerAt(hiker, ms).km, at: ms, until: ms, title, text, color });
   legs.forEach((d, i) => {
@@ -98,9 +100,10 @@ export function playPlan({ hiker, events, day = null }) {
   const stage = day === null ? null : hiker.stages[day];
   const { start, end } = stage ?? race;
   const played = stage ? [stage] : hiker.stages;
-  // As in the ghost race: one hiking day takes about 30 seconds, a long tour at most 90, without the stops at tooltips
-  const walked = played.reduce((t, x) => t + x.end - x.start, 0);
-  return { hiker, start, end, skip: race.skip, perSecond: walked / Math.min(90, 20 + 10 * played.length), events: events.filter((e) => e.at >= start && e.at <= end) };
+  // The clock runs evenly, tooltips or not: only then does the hiker look slower where the plan is slower, as on a climb
+  const perSecond = played.reduce((t, x) => t + x.end - x.start, 0) / Math.min(LONGEST_S, DAY_S * played.length);
+  const early = events.map((e) => (e.lead ? { ...e, at: Math.max(e.morning, Math.min(e.at, e.there - LEAD_S * perSecond)) } : e));
+  return { hiker, start, end, skip: race.skip, perSecond, events: early.filter((e) => e.at >= start && e.at <= end).sort((a, b) => a.at - b.at || a.km - b.km) };
 }
 
 // Puts the hiker at a moment, with the tooltips of that place. state: { ms, playing, tips: [{ id, age (s) }] }
@@ -112,8 +115,7 @@ export function jumpTo(plan, ms, playing) {
 // dt seconds later, at a speed out of SPEEDS
 export function advance(plan, state, dt, speed) {
   const read = Math.max(TIP_MIN_S, TIP_S / Math.sqrt(speed));
-  const slow = state.tips.some((t) => t.age < read);
-  const next = Math.min(plan.end, plan.skip(state.ms + dt * plan.perSecond * speed * (slow ? SLOW : 1)));
+  const next = Math.min(plan.end, plan.skip(state.ms + dt * plan.perSecond * speed));
   const byId = new Map(plan.events.map((e) => [e.id, e]));
   const open = state.tips.map((t) => ({ ...t, age: t.age + dt })).filter((t) => byId.has(t.id) && (t.age < read || next <= byId.get(t.id).until));
   const fresh = plan.events.filter((e) => e.at > state.ms && e.at <= next).map(({ id }) => ({ id, age: 0 }));

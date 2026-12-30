@@ -65,7 +65,7 @@ test('playing shows every tooltip long enough, skips the night and stops at the 
     assert.equal(state.ms, plan.end);
     assert.deepEqual([...seen.keys()].sort(), events.map((e) => e.id).sort());
     for (const [id, s] of seen) if (id !== 'end-2') assert.ok(s >= 0.99, `${id} ${s} s at speed ${speed}`);
-    assert.ok(seconds < 400);
+    assert.ok(seconds < 121 / speed); // two days of a minute each
   }
   assert.ok(playThrough(plan, 8).seconds < playThrough(plan, 1).seconds / 2);
 });
@@ -87,4 +87,14 @@ test('jumping shows what is at that place, and keeps inside what is played', () 
 test('what is left of a climb', () => {
   assert.equal(sectionNow(sections, points, hikerAt(hiker, msAtKm(hiker, 3))), 'Climb C1: still 200 m up, 2.0 km');
   assert.equal(sectionNow(sections, points, hikerAt(hiker, msAtKm(hiker, 15))), null);
+});
+
+test('the clock runs evenly, so tooltips never change the pace', () => {
+  const plan = playPlan({ hiker, events });
+  let state = jumpTo(plan, plan.start, true);
+  while (state.ms < at(1, 12, 50).getTime()) {
+    const next = advance(plan, state, 0.04, 2);
+    assert.ok(Math.abs(next.ms - state.ms - 0.08 * plan.perSecond) < 1e-3);
+    state = next;
+  }
 });

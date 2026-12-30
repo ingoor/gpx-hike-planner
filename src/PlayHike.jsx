@@ -144,7 +144,7 @@ const hikerIcon = L.divIcon({
 });
 
 // How far it still is: "in 150 m", or nothing when the hiker is there
-const ahead = (tip, km) => { const m = Math.round(((tip.km - km) * 1000) / 50) * 50; return tip.lead && m > 0 ? ` in ${m} m` : ''; };
+const ahead = (tip, km) => { const m = Math.round(((tip.km - km) * 1000) / 50) * 50; return tip.lead && m > 0 ? ` in ${m < 1000 ? `${m} m` : `${(m / 1000).toFixed(1)} km`}` : ''; };
 
 export function PlayOnMap({ player, plan }) {
   const map = useMap();
