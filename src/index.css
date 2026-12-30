@@ -216,6 +216,8 @@
 /* Looking at the map, not changing the route: move it by hand as usual */
 .planner-map:not(.is-editing) .leaflet-grab { cursor: grab; }
 .planner-map:not(.is-editing) .leaflet-interactive { cursor: pointer; }
+/* The eye button on the map: everything that draws the route's line. Points on it (days, climbs, water) stay */
+.planner-map.route-hidden :is(.planned-line, .route-arrow, .leaflet-dayBands-pane, .leaflet-slope-pane, .leaflet-chosenDay-pane, .leaflet-light-pane, .leaflet-handMarks-pane) { display: none !important; }
 
 /* Mountain bike trails (extraLayers.jsx): the same colours as the marked trails, turned to teal to tell them apart */
 .mtb-trails { filter: grayscale(1) brightness(0.85) sepia(1) hue-rotate(140deg) saturate(5); }

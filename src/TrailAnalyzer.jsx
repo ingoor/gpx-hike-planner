@@ -183,7 +183,7 @@ function arrowIcon(angle) {
   const a = Math.round(angle / 5) * 5;
   if (!arrowIcons.has(a)) {
     arrowIcons.set(a, L.divIcon({
-      className: '',
+      className: 'route-arrow',
       iconSize: [18, 18],
       iconAnchor: [9, 9],
       html: `<svg width="18" height="18" viewBox="0 0 18 18" style="transform:rotate(${a}deg)"><path d="M9 2 L15 15 L9 11.5 L3 15 Z" fill="#0f172a" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg>`,
