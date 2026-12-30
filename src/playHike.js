@@ -122,6 +122,19 @@ export function advance(plan, state, dt, speed) {
   return { ms: next, playing: next < plan.end, tips: [...open, ...fresh].slice(-TIPS_MAX) };
 }
 
+// How the hiker walks at a place: { kmh, slope (%) }, each null when not known. The speed is the planned one while
+// moving, without breaks, over about 100 m so that the number does not flicker. movingAt: see movingProfile
+const PACE_KM = 0.05;
+export function paceAt({ points, slopes }, movingAt, pos) {
+  if (['waiting', 'night', 'done'].includes(pos.state)) return { kmh: null, slope: null };
+  let a = pos.index - 1;
+  let b = pos.index;
+  while (a > 0 && pos.km - points[a].distance < PACE_KM) a -= 1;
+  while (b < points.length - 1 && points[b].distance - pos.km < PACE_KM) b += 1;
+  const hours = movingAt[b] - movingAt[a];
+  return { kmh: hours > 0 ? (points[b].distance - points[a].distance) / hours : null, slope: slopes[pos.index - 1] ?? null };
+}
+
 // What the hiker does now: on a climb or descent how much of it is left, otherwise null
 export function sectionNow(sections, points, pos) {
   if (['waiting', 'night', 'done'].includes(pos.state)) return null;

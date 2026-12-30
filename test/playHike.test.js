@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { plannedHiker, hikerAt } from '../src/compare.js';
 import { movingProfile } from '../src/pack.js';
-import { advance, jumpTo, msAtKm, playEvents, playPlan, sectionNow } from '../src/playHike.js';
+import { advance, jumpTo, msAtKm, paceAt, playEvents, playPlan, sectionNow } from '../src/playHike.js';
 
 // 20 km in 10 hours: up to km 5, down to km 10, then level. Two days of 10 km, each from 8:00 to 13:00
 const points = Array.from({ length: 201 }, (_, i) => ({ distance: i / 10, elevation: i <= 50 ? i * 10 : i <= 100 ? 1000 - i * 10 : 0, lat: 32 + i / 1000, lon: 35, segment: 0 }));
@@ -112,4 +112,26 @@ test('the hiker is slower on a footpath than on a dirt road, as planned', () => 
   assert.ok(Math.abs(speed(2, 3) - 3.2) < 0.01);
   assert.ok(Math.abs(speed(7, 8) - 4) < 0.01);
   assert.ok(Math.abs(speed(14, 15) - 5) < 0.01);
+});
+
+test('speed and slope in the bubble: the moving speed, without breaks', () => {
+  const movingAt = points.map((p) => (p.distance <= 5 ? p.distance / 3 : 5 / 3 + (p.distance - 5) / 4));
+  const up = paceAt(hiker, movingAt, hikerAt(hiker, msAtKm(hiker, 3)));
+  assert.ok(Math.abs(up.kmh - 3) < 1e-6);
+  assert.equal(up.slope, 10);
+  const down = paceAt(hiker, movingAt, hikerAt(hiker, msAtKm(hiker, 7)));
+  assert.ok(Math.abs(down.kmh - 4) < 1e-6);
+  assert.equal(down.slope, -10);
+  assert.deepEqual(paceAt(hiker, movingAt, hikerAt(hiker, at(2, 14).getTime())), { kmh: null, slope: null });
+});
+
+test('the speed in the bubble follows the path type, at the same slope', () => {
+  const uphill = points.map(() => 10);
+  const analysis = { points, slopes: uphill };
+  const { movingAt } = movingProfile(points, uphill, 4, 0, 75, null, [[0, 5000], [1, 10000], [2, 20000]], [80, 100, 125]);
+  const walker = plannedHiker({ analysis, dayPlan: { legs }, t: points.map((p) => p.distance / 2) });
+  const [foot, dirt, paved] = [3, 7, 15].map((km) => paceAt(walker, movingAt, hikerAt(walker, msAtKm(walker, km))));
+  assert.deepEqual([foot.slope, dirt.slope, paved.slope], [10, 10, 10]);
+  assert.ok(Math.abs(foot.kmh / dirt.kmh - 0.8) < 1e-6);
+  assert.ok(Math.abs(paved.kmh / dirt.kmh - 1.25) < 1e-6);
 });
