@@ -583,22 +583,31 @@ function wildNote(route, wild, base) {
 }
 
 // The towns on the chosen route, each with the price of its way around. onAround: missing while the route changes
+const TOWNS_SHOWN = 5;
 function TownList({ towns, onAround }) {
   if (!towns?.length) return null;
+  const row = (x) => (
+    <li key={x.lo} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-1.5">
+      <span className="min-w-40 flex-1">
+        {metresText(x.m)} through {x.name ?? 'a town'} at km {(x.lo / 1000).toFixed(1)}.{' '}
+        {x.own ? 'Your own point is there.' : x.extraM === null ? 'No way around found.' : <>Way around: <strong className="font-semibold">{x.extraM <= -50 ? `${metresText(-x.extraM)} shorter` : x.extraM < 50 ? 'about as long' : `+${metresText(x.extraM)}`}</strong></>}
+      </span>
+      {!x.own && x.extraM !== null && (
+        <button type="button" className="shrink-0 rounded-lg border border-emerald-600 bg-white px-3 py-1.5 font-medium text-emerald-700 hover:bg-emerald-600/10 disabled:opacity-50" disabled={!onAround} onClick={() => onAround(x)} aria-label={`Go around ${x.name ?? 'the town'} at km ${(x.lo / 1000).toFixed(1)}`}>Go around</button>
+      )}
+    </li>
+  );
+  const list = 'divide-y divide-slate-200';
   return (
-    <ul data-help="route-towns" className="mx-3 mb-2 divide-y divide-slate-200 border-y border-slate-200 text-sm text-slate-700" aria-label="Towns on this route">
-      {towns.map((x) => (
-        <li key={x.lo} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-1.5">
-          <span className="min-w-40 flex-1">
-            {metresText(x.m)} through {x.name ?? 'a town'} at km {(x.lo / 1000).toFixed(1)}.{' '}
-            {x.own ? 'Your own point is there.' : x.extraM === null ? 'No way around on the map.' : <>Way around: <strong className="font-semibold">{x.extraM < 50 ? 'about as long' : `+${metresText(x.extraM)}`}</strong></>}
-          </span>
-          {!x.own && x.extraM !== null && (
-            <button type="button" className="shrink-0 rounded-lg border border-emerald-600 bg-white px-3 py-1.5 font-medium text-emerald-700 hover:bg-emerald-600/10 disabled:opacity-50" disabled={!onAround} onClick={() => onAround(x)} aria-label={`Go around ${x.name ?? 'the town'} at km ${(x.lo / 1000).toFixed(1)}`}>Go around</button>
-          )}
-        </li>
-      ))}
-    </ul>
+    <div data-help="route-towns" className="mx-3 mb-2 border-y border-slate-200 text-sm text-slate-700">
+      <ul className={list} aria-label="Towns on this route">{towns.slice(0, TOWNS_SHOWN).map(row)}</ul>
+      {towns.length > TOWNS_SHOWN && (
+        <details className="border-t border-slate-200 py-1.5">
+          <summary className="cursor-pointer font-medium text-slate-700">{towns.length - TOWNS_SHOWN} more on this route</summary>
+          <ul className={list}>{towns.slice(TOWNS_SHOWN).map(row)}</ul>
+        </details>
+      )}
+    </div>
   );
 }
 

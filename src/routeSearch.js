@@ -57,12 +57,17 @@ const STRICT = [1, 0.4, 0.15, 0.05, 0.02];
 const avoided = (r, req) => { const level = wildLevel(req); return level ? TOWN_RATE * loudMetres(r.loud, TOWN) + LOUD_RATE * loudMetres(r.loud, level.mask & ~TOWN) : 0; };
 // Smaller is better. roadRate: how many metres of detour a metre of road above the limit is worth
 const wildValue = (r, req, roadRate) => r.length * comfort(r, req) + avoided(r, req) + roadRate * (overRoad(r, req) + r.tooHard);
+const MORE_TOWN_M = 500;
 const notTooLong = (r, base, req) => r === base || r.length <= base.length * longestShare(req) + 1;
 // Of the routes found with "Wild route", those within the accepted detour, the best first. base: the route the search
 // takes without it
 function wildest(list, base, req, roadRate) {
   const over = (r) => Math.max(0, used(r, req.limit) - 1);
-  return list.filter((r) => notTooLong(r, base, req)).sort((a, b) => over(a) - over(b) || wildValue(a, req, roadRate) - wildValue(b, req, roadRate));
+  const sorted = list.filter((r) => notTooLong(r, base, req)).sort((a, b) => over(a) - over(b) || wildValue(a, req, roadRate) - wildValue(b, req, roadRate));
+  // Another one with clearly more town is only worth a look when it is clearly shorter
+  const [best] = sorted;
+  const town = (r) => loudMetres(r.loud, TOWN);
+  return sorted.filter((r) => r === best || town(r) < town(best) + MORE_TOWN_M || r.length < 0.95 * best.length);
 }
 
 // ---------- Around one town ----------
@@ -346,7 +351,7 @@ export async function findDirect(g, req, ctx) {
     };
     const orders = bestOrders([from.lat, from.lon], waypoints, req.finish, waypoints.length > 1 ? 2 : 1);
     // With "Wild route" the plain search comes first, to know how long the way is without it
-    const tries = [...roadCosts.map((road) => [road, 0]), ...(wild ? roadCosts.filter((_, i) => i % 2 === 0).flatMap((road) => STRICT.map((x) => [road, x])) : [])];
+    const tries = [...roadCosts.map((road) => [road, 0]), ...(wild ? roadCosts.filter((_, i) => i % 2 === 0).flatMap((road, i) => STRICT.filter((_, k) => !i || k % 2 === 0).map((x) => [road, x])) : [])];
     for (const [road, wildness] of tries) {
       const costs = costsOf(g, req, ctx, road, Math.max(road * 2, req.roads === null ? 4 : 12), road / 5, wildness);
       for (const order of orders) {
