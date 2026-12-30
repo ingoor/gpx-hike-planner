@@ -5,7 +5,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { CircleMarker, MapContainer, Marker, Polyline, ScaleControl, TileLayer, Tooltip as MapTooltip } from 'react-leaflet';
 import L from 'leaflet';
 import {
-  HIKER_STATE, cautions, compareRows, criteriaFor, hikerAt, indexFrom, judgeAll, plannedHiker, fromOwnStart, raceTimes, recordedHiker, routeSummary, sharedPath,
+  HIKER_STATE, axisTicks as ticks, cautions, compareRows, criteriaFor, hikerAt, indexFrom, judgeAll, plannedHiker, fromOwnStart, raceTimes, recordedHiker, routeSummary, sharedPath,
 } from './compare.js';
 import { SLOPE_LEGEND, formatDateTime, hm, waterL } from './trail.js';
 import { BTN_SECONDARY, CARD, DifficultyBadge, Section } from './ui.jsx';
@@ -14,6 +14,7 @@ import { OfflineMap } from './OfflineSign.jsx';
 import { offlineText } from './connection.js';
 import { useConnection } from './useConnection.js';
 import BestOfBoth from './BestOfBoth.jsx';
+import SharePdf from './SharePdf.jsx';
 
 const eachSide = (sides, fn) => Object.fromEntries(sides.map((side) => [side, fn(side)]));
 // Markers close to each other stand side by side: how far each is moved, in marker widths. near(i, j): the two would overlap
@@ -288,16 +289,6 @@ const CHART_H = 230;
 const PAD = { l: 44, r: 14, t: 16, b: 34 };
 const MAX_CHART_POINTS = 1500;
 
-// Round steps for an axis: about n ticks from lo to hi
-function ticks(lo, hi, n) {
-  const raw = (hi - lo) / n || 1;
-  const mag = 10 ** Math.floor(Math.log10(raw));
-  const step = [1, 2, 5, 10].map((k) => k * mag).find((x) => x >= raw);
-  const out = [];
-  for (let v = Math.ceil(lo / step - 1e-9) * step; v <= hi + step * 1e-9; v += step) out.push(Math.round(v * 1e6) / 1e6);
-  return out;
-}
-
 // xs: { a, b }: the position of every trail point on the x-axis (km or hours)
 function BothProfiles({ routes, xs, xUnit, hikers, hover, onHover }) {
   const boxRef = useRef(null);
@@ -565,8 +556,9 @@ function MapAndRace({ routes, names, tiles, ownSettings }) {
 // foot: for routes found in the Route step and plans ticked in Start, what to do next; they are chosen outside the tab then
 // settings: for plans that keep their own settings, the card that shows them
 // rulesOf(side): { pace, dayRules } of a route; onReverse(side): walks a route the other way, where canReverse(side)
+// pdf: null, or { made (when it was opened), layer, settingsDiffer, onClose } while the comparison is shared as PDF
 // routes: { a, b, c? } as routeSummary needs them (b null until a second trail is chosen), with t for the race
-export default function CompareTab({ routes, names, tiles, plans, busy, error, reversed, rulesOf, waterMaxM, canReverse, onFile, onPlan, onReverse, onRemove, onOpenSecond, onOpenMix, settings = null, foot = null }) {
+export default function CompareTab({ routes, names, tiles, plans, busy, error, reversed, rulesOf, waterMaxM, canReverse, onFile, onPlan, onReverse, onRemove, onOpenSecond, onOpenMix, settings = null, foot = null, pdf = null }) {
   const [keys, setKeys] = useState([]);
   const [changing, setChanging] = useState(false);
   const { a, b, c } = routes;
@@ -588,6 +580,8 @@ export default function CompareTab({ routes, names, tiles, plans, busy, error, r
   const link = 'text-emerald-700 underline';
   return (
     <div className="space-y-4">
+      {pdf && <SharePdf data={{ routes: eachSide(sides, (side) => routes[side]), sums, shared, names: eachSide(sides, (side) => names[side]), keys, settingsDiffer: pdf.settingsDiffer, made: pdf.made }}
+        layer={pdf.layer} loading={loading} onClose={pdf.onClose} />}
       {!foot && <div className={`${CARD} !py-3 flex flex-wrap items-center gap-x-6 gap-y-2 text-sm`}>
         <span className="inline-flex items-center gap-2 min-w-0"><RouteBadge side="a" /><span className="break-words min-w-0">{names.a} <span className="text-slate-500">(open trail)</span></span></span>
         <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">

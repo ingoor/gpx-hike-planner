@@ -6,7 +6,7 @@ import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import {
   LPH_FALLBACK, LPH_MIN, LPH_MAX, LPH_COOL_TEMP, LPH_HOT_TEMP,
-  WATER_LIST_VERSION, WATER_TYPES, ASCENT_ML_DEFAULT, ASCENT_ML_MAX, fetchWaterPoints, waterCovers, waterLine,
+  WATER_LIST_VERSION, WATER_TYPES, ASCENT_ML_DEFAULT, ASCENT_ML_MAX, fetchWaterPoints, waterCovers, waterLine, waterColor, WATER_POINT_COLOR, CONFIDENCE_COLOR,
 } from './water.js';
 import {
   SLOPE_WINDOW_M, SLOPE_LEGEND, QUARTER_TIMES, WATER_POINT_MAX_M, toDateTimeLocalValue, parseDateTimeLocal, hoursToMinutes,
@@ -23,7 +23,7 @@ import { useSecondRoute } from './useSecondRoute.js';
 import { RATING_RULE, effortText, rateTrip } from './difficulty.js';
 import HelpTips, { useHelpTips } from './HelpTips.jsx';
 import { CompareIcon, PlanSettings } from './ComparePlans.jsx';
-import { planItem } from './planItems.js';
+import { settingRows, planItem } from './planItems.js';
 import { HINT, INPUT, LABEL, BTN_PRIMARY, BTN_SECONDARY, CARD, Section, Card, Note, SettingsFold, Stat, DifficultyBadge } from './ui.jsx';
 import { listPlans, savePlan, deletePlans, listBin, planId, restorePlans, setPlanSaved, addPlans, protectStorage } from './savedPlans.js';
 import { isBackupFile, readBackup } from './planBackup.js';
@@ -121,6 +121,12 @@ const TILE_LAYERS = {
     attribution: 'Map data: &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors, SRTM | Map style: &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (<a href="https://creativecommons.org/licenses/by-sa/3.0/">CC-BY-SA</a>)',
   },
 };
+// The map in the comparison PDF. Satellite images may not be stored, so not be put into a file either
+const PDF_LAYERS = {
+  OpenStreetMap: { ...TILE_LAYERS.OpenStreetMap, credit: '© OpenStreetMap contributors', note: '' },
+  'OpenTopoMap (topographic)': { ...TILE_LAYERS['OpenTopoMap (topographic)'], credit: 'Map data: © OpenStreetMap contributors, SRTM | Map style: © OpenTopoMap (CC-BY-SA)', note: '' },
+};
+const PDF_NO_SATELLITE = { ...PDF_LAYERS['OpenTopoMap (topographic)'], note: 'The PDF shows the topographic map, because satellite images may not be stored in a file.' };
 const SHOWN_LAYERS = SATELLITE_LAYER ? { ...TILE_LAYERS, [SATELLITE]: SATELLITE_LAYER } : TILE_LAYERS;
 
 // Zooms the map to fit the trail whenever a new trail is loaded
@@ -151,10 +157,6 @@ const WATER_POINT_FILTER_M = [100, 250, 500, 1000, 2000];
 const WATER_POINT_FILTER_DEFAULT_M = 500;
 const SPRING = 'Spring'; // water point type hidden by the "Hide springs" setting (#29)
 
-const WATER_POINT_COLOR = { true: '#0284c7', false: '#9ca3af', null: '#38bdf8' };
-// Points with a confidence are coloured by it; only lists saved with older plans have none
-const CONFIDENCE_COLOR = { confirmed: '#0284c7', likely: '#38bdf8', possible: '#f59e0b' };
-const waterColor = (wp) => (wp.confidence && wp.drinkable !== false ? CONFIDENCE_COLOR[wp.confidence] : WATER_POINT_COLOR[wp.drinkable]);
 // The line of the legend a water point belongs to, by its colour: a confidence level, or 'true', 'null', 'false' (drinkable)
 const waterKind = (wp) => (wp.confidence && wp.drinkable !== false ? wp.confidence : String(wp.drinkable ?? null));
 const waterQuality = (wp) => (wp.confidence ? `Water ${wp.confidence}: ${wp.note}`
@@ -1170,6 +1172,7 @@ export default function TrailAnalyzer() {
   const [bigPanel, setBigPanel] = useState(false);
   const [editRoute, setEditRoute] = useState(false); // whether a tap on the map changes the route
   const [comparing, setComparing] = useState(false);
+  const [comparePdf, setComparePdf] = useState(null); // when "Share as PDF" was pressed on the Compare screen, or null
   const [profileOpen, setProfileOpen] = useState(true);
   // Which part of the screen's height the elevation profile takes: { wide, narrow }, remembered on this device
   const [profileShares, setProfileShares] = useState(() => { try { return JSON.parse(localStorage.getItem('profileShares')) ?? {}; } catch { return {}; } });
@@ -2777,6 +2780,7 @@ export default function TrailAnalyzer() {
       rulesOf={(side) => foundOf[side]?.rules ?? sharedRules}
       waterMaxM={wpMaxM}
       canReverse={canTurn}
+      pdf={comparePdf && { made: comparePdf, settingsDiffer: Boolean(found?.ownSettings) && settingRows([foundA, foundB, foundC].filter(Boolean)).some((r) => r.differ), layer: PDF_LAYERS[baseLayer] ?? PDF_NO_SATELLITE, onClose: () => setComparePdf(null) }}
       onReverse={turn}
       onOpenMix={async (file, side) => {
         // Planned with the settings of that plan when each has its own
@@ -2802,7 +2806,10 @@ export default function TrailAnalyzer() {
           <h2 className="text-2xl font-semibold">Compare {found?.ownSettings ? `${found.list.length} plans` : `${foundLeft > 2 ? 'two or three' : 'two'} routes`}</h2>
           <p className="text-sm text-slate-600">{found?.ownSettings ? 'Each plan keeps its own date, pack and speed.' : compareRoutes.b ? `${compareRoutes.c ? 'All' : 'Both'} get the same start time, speed, breaks and pack.` : 'Optional: see which of two routes suits you better.'}</p>
         </div>
-        <button type="button" data-help="compare-back" className="text-sm text-slate-600 underline" onClick={() => openTile(found?.ownSettings ? 'plans' : found ? 'route' : tile)}>← Back to the map</button>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          {compareRoutes.b && <button type="button" data-help="compare-pdf" className={`${BTN_SECONDARY} !px-3 !py-1.5 text-sm`} onClick={() => setComparePdf(new Date())}>Share as PDF</button>}
+          <button type="button" data-help="compare-back" className="text-sm text-slate-600 underline" onClick={() => openTile(found?.ownSettings ? 'plans' : found ? 'route' : tile)}>← Back to the map</button>
+        </div>
       </div>
       {found && !found.ownSettings && (
         <FoundPicker list={found.list} isGone={isGone} a={picks.a} b={picks.b} c={picks.c}
@@ -4626,10 +4633,12 @@ export default function TrailAnalyzer() {
               {menuOpen && (
                 <div role="menu" className="absolute right-0 top-full mt-1 w-64 overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg py-1 text-sm z-[1600]" style={{ maxHeight: box.h - (wide ? 76 : 60) }}>
                   <MenuItem help="menu-params" icon="params" disabled={!analysis} onClick={() => { setMenuOpen(false); setShowParams(true); }}>Hike Plan Parameters</MenuItem>
+                  {!has && comparing && compareRoutes?.b && <ShareEntries choose={(go) => { setMenuOpen(false); go(); }} onCompare={() => setComparePdf(new Date())} />}
                   {has && (
                     <>
                       <ShareEntries choose={(go) => { setMenuOpen(false); go(); }} onPlan={openShare}
-                        onGpx={() => setExportName({ kind: 'gpx', name: defaultExportName })} onPdf={() => setShowReport(new Date())} onGarmin={garminKey ? () => setGarminSend(true) : null} />
+                        onGpx={() => setExportName({ kind: 'gpx', name: defaultExportName })} onPdf={() => setShowReport(new Date())} onGarmin={garminKey ? () => setGarminSend(true) : null}
+                        onCompare={comparing && compareRoutes?.b ? () => setComparePdf(new Date()) : null} />
                       {ready && shownPlan && <div data-help="menu-offline"><OfflineButton plan={shownPlan} offline={offline} online={online} onDrop={dropOffline} onUpdate={refreshData} menuRow={MENU_ROW} icon={<MenuIcon name="offline" />} className="px-3 py-2" /></div>}
                     </>
                   )}
@@ -4795,15 +4804,16 @@ function MenuIcon({ name }) {
 }
 
 // "Share" in the menu: opens its ways below it, folded again each time the menu opens. onGarmin: null on a device that
-// is not connected to Garmin
-function ShareEntries({ choose, onPlan, onGpx, onPdf, onGarmin }) {
+// is not connected to Garmin; onCompare: only on the Compare screen; the others are missing without an open plan
+function ShareEntries({ choose, onPlan, onGpx, onPdf, onGarmin, onCompare }) {
   const [open, setOpen] = useState(false);
   const ways = [
+    ['pdf', 'Comparison as PDF', 'All compared routes, for other hikers', onCompare],
     ['user', 'With another hiker', 'Link or file that opens the whole plan in this app', onPlan],
     ['gpx', 'As GPX', 'The trail for a watch or another map app', onGpx],
-    ...(onGarmin ? [['garmin', 'Send to my Garmin', 'A course for your watch', onGarmin]] : []),
+    ['garmin', 'Send to my Garmin', 'A course for your watch', onGarmin],
     ['pdf', 'As PDF', 'The plan to read or print', onPdf],
-  ];
+  ].filter(([, , , go]) => go);
   return (
     <>
       <button type="button" data-help="menu-share" role="menuitem" aria-haspopup="true" aria-expanded={open} className={MENU_ROW} onClick={() => setOpen(!open)}>
@@ -4814,7 +4824,7 @@ function ShareEntries({ choose, onPlan, onGpx, onPdf, onGarmin }) {
       {open && (
         <div role="group" aria-label="Share" className="mb-1 ml-5 border-l-2 border-slate-200">
           {ways.map(([icon, label, hint, go]) => (
-            <MenuItem key={icon} icon={icon} onClick={() => choose(go)}>{label}<span className="block text-xs text-slate-500">{hint}</span></MenuItem>
+            <MenuItem key={label} icon={icon} onClick={() => choose(go)}>{label}<span className="block text-xs text-slate-500">{hint}</span></MenuItem>
           ))}
         </div>
       )}
