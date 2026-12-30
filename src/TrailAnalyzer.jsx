@@ -47,6 +47,7 @@ import { answerTestPlans, testPlansMissing } from './testPlans.js';
 import { HeightHandle, Panel, Tile, useBoxSize } from './OneScreen.jsx';
 import { findHeights, hasHeights, putHeights } from './trailHeights.js';
 import { trackRoute } from './trackEdit.js';
+import { supplyWarnings } from './supply.js';
 import { fetchResupply, RESUPPLY_LIST_VERSION, RESUPPLY_GROUPS, RESUPPLY_COLOR, RESUPPLY_MAX_M, PLACE_MAX_M } from './resupply.js';
 import { setSectionOpen, loadFilters, saveFilter } from './viewState.js';
 import { buildPlanGpx, downloadText } from './gpxExport.js';
@@ -379,7 +380,9 @@ function MapHover({ points, onHover }) {
 // ---------- Component ----------
 const NEW_HIKE = { id: 'new', loaded: null };
 // km along roads of a route made in this app; null for the trail of a file
-const roadKmOf = (route) => (route && !route.loaded && Number.isFinite(route.roadM) ? route.roadM / 1000 : null);
+// What only a route made in this app tells: km along roads and through towns, and how quiet it is; null when not known
+const wayOf = (route) => (route && !route.loaded && Number.isFinite(route.roadM)
+  ? { roadKm: route.roadM / 1000, ...(Number.isFinite(route.quiet) && { quiet: route.quiet, townKm: route.townM / 1000 }) } : null);
 const DRAWN_KIND = ['drawn'];
 const foundAnalyses = new WeakMap(); // route of the planner -> its analysis, so its online data is not loaded again
 
@@ -1456,7 +1459,7 @@ export default function TrailAnalyzer() {
       setSecond({
         file, plan, analysis: result,
         name: saved?.settings?.trailName || nameOfFile(file.name),
-        roadKm: roadKmOf(saved?.planner?.result?.routes[saved.planner.chosen]),
+        way: wayOf(saved?.planner?.result?.routes[saved.planner.chosen]),
         reversed: Boolean(saved?.settings?.reversed), water: freshPoints(saved?.water), resupply: freshPoints(saved?.resupply),
       });
       return true;
@@ -1489,7 +1492,7 @@ export default function TrailAnalyzer() {
     setLoading(true);
     setError('');
     const items = await Promise.all(ticked.map((p) => planItem(p, {
-      defaults: { ...FACTORY_PARAMS, planMode: 'km' }, bodyWeightOf, fresh: freshPoints, roadKm: roadKmOf(p.planner?.result?.routes[p.planner.chosen]),
+      defaults: { ...FACTORY_PARAMS, planMode: 'km' }, bodyWeightOf, fresh: freshPoints, way: wayOf(p.planner?.result?.routes[p.planner.chosen]),
     }).catch(() => null)));
     setLoading(false);
     const bad = ticked.filter((_, i) => !items[i]);
@@ -1671,7 +1674,7 @@ export default function TrailAnalyzer() {
   const offlineLayer = TILE_LAYERS[baseLayer] ? baseLayer : 'OpenStreetMap';
   const offline = useOfflinePlans({
     readPoints: planPoints,
-    readItem: (plan) => planItem(plan, { defaults: { ...FACTORY_PARAMS, planMode: 'km' }, bodyWeightOf, fresh: freshPoints, roadKm: null }),
+    readItem: (plan) => planItem(plan, { defaults: { ...FACTORY_PARAMS, planMode: 'km' }, bodyWeightOf, fresh: freshPoints, way: null }),
     layer: { name: offlineLayer, ...TILE_LAYERS[offlineLayer] }, canKeepMap: swReady,
     onPlans: async () => { setSavedPlans(await listPlans()); askToProtect(); },
   });
@@ -2724,9 +2727,9 @@ export default function TrailAnalyzer() {
   const firstRoute = useSecondRoute(foundA, secondRules);
   const secondRoute = useSecondRoute(foundB ?? second, secondRules);
   const thirdRoute = useSecondRoute(foundC, secondRules);
-  const compareRoute = (r, roadKm, own = null) => ({
+  const compareRoute = (r, way, own = null) => ({
     ...r,
-    roadKm,
+    ...way,
     recorded: recordedMinutes(r.analysis.stats),
     heat: planHeat({ dayWeather: r.dayWeather, t: r.t, keySections: r.keySections, legs: r.dayPlan.legs, daylight: r.daylight, stopBeforeSunset: own ? own.dayRules.stopBeforeSunset : stopBeforeSunset }),
     ...planWater(r.analysis, r.timing, r.dayPlan.legs, r.dayWeather, own?.waterRules ?? { lphOverride, overnightLitres, ascentMl }),
@@ -2734,14 +2737,14 @@ export default function TrailAnalyzer() {
     resupply: { status: r.resupply.status, points: resupplyShown(r.resupply.points), source: 'osm' },
   });
   const nameFound = (x) => `${x.label}${x.reversed ? ' (other direction)' : ''}`;
-  const foundRoadKm = (x) => x.roadKm ?? roadKmOf(x.route);
+  const foundWay = (x) => x.way ?? wayOf(x.route);
   const nothingLeft = comparing && Boolean(found) && !picks;
   useEffect(() => { if (nothingLeft) openTile('route'); }, [nothingLeft]); // eslint-disable-line react-hooks/exhaustive-deps -- only when the last pair is gone
   const compareRoutes = comparing && !nothingLeft && (found || (analysis && timing)) ? {
     a: compareRoute(found ? firstRoute : { analysis, timing, dayPlan, daylight, finishAt, dayWeather, keySections, countries, waterPoints, resupply, t: timeProfile.t },
-      foundA ? foundRoadKm(foundA) : roadKmOf(startKm > 0 ? null : current?.route), foundA?.rules),
-    b: secondRoute && compareRoute(secondRoute, foundB ? foundRoadKm(foundB) : second?.roadKm, foundB?.rules),
-    ...(thirdRoute && { c: compareRoute(thirdRoute, foundRoadKm(foundC), foundC.rules) }),
+      foundA ? foundWay(foundA) : wayOf(startKm > 0 ? null : current?.route), foundA?.rules),
+    b: secondRoute && compareRoute(secondRoute, foundB ? foundWay(foundB) : second?.way, foundB?.rules),
+    ...(thirdRoute && { c: compareRoute(thirdRoute, foundWay(foundC), foundC.rules) }),
   } : null;
   // Goes on with one of the routes found: it becomes the chosen one on the map
   const planFound = (i) => {
@@ -2817,6 +2820,13 @@ export default function TrailAnalyzer() {
     if (h.day === 1) setStartDateTime(toDateTimeLocalValue(h.suggestion.start));
     else setMorningStart(clock24(h.suggestion.start));
   };
+
+  // Days without a shop or water near the route, whatever the filters of the lists hide
+  const dayLacks = (list, keep) => (list.status === 'ok' ? weatherDays.filter((d, i) => !list.points.some((p) => keep(p) && p.atKm >= d.fromKm && (i === weatherDays.length - 1 ? p.atKm <= d.toKm + 1e-9 : p.atKm < d.toKm))).map((d) => d.day) : []);
+  const supplyTexts = supplyWarnings({ noFood: dayLacks(resupply, () => true), noWater: dayLacks(waterPoints, (p) => p.drinkable !== false), days: weatherDays.length });
+  const supplyNote = supplyTexts.length > 0 && (
+    <div role="status" className="grid gap-1 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">{supplyTexts.map((text) => <p key={text}>{text}</p>)}</div>
+  );
 
   const daysTab = weatherDays.length > 0 && s && (
     <DaySplit
@@ -3878,6 +3888,7 @@ export default function TrailAnalyzer() {
   );
   const daysPanel = (
     <div className="grid gap-3">
+      {has && supplyNote}
       <SettingsFold title="How long is a day?" now={{ km: `Max ${maxDayKm} km`, hours: `Max ${maxDayHours} hours`, daylight: 'All daylight' }[planMode]}>
         <fieldset disabled={readOnly} className="min-w-0 disabled:opacity-80">
           <legend className="sr-only">How long is a day?</legend>
@@ -3998,6 +4009,7 @@ export default function TrailAnalyzer() {
   );
   const waterPanel = (
     <div className="grid gap-3">
+      {has && supplyNote}
       {has ? waterTab : noRoute}
       {settingsBox('Water settings', `${litresPerHour.toFixed(2)} L/h`, waterGroup)}
       {has && (
@@ -4512,6 +4524,7 @@ export default function TrailAnalyzer() {
   const daysWithout = (keep) => (waterPoints.status === 'ok' ? weatherDays.filter((d, i) => !waterPointsOnDay(d, i).some(keep)).map((d) => d.day) : []);
   const dryDays = daysWithout((wp) => wp.drinkable !== false);
   const unsureDays = daysWithout(SURE_WATER); // only a possible tap, such as a cemetery, or a spring
+  const foodlessDays = multiDay ? dayLacks(resupply, () => true) : [];
   const where = (list) => (multiDay ? `on day ${list.join(', ')}` : 'along the trail');
   const darkDays = daylight.flatMap((dl) => darkness(dl).map((x) => x.text));
   const hotDays = heatDays.filter((h) => ['hot', 'very-hot'].includes(h.heat.level?.key));
@@ -4529,7 +4542,7 @@ export default function TrailAnalyzer() {
     { id: 'weather', label: 'Weather', value: !has ? '–' : temps.length ? `${Math.round(Math.min(...temps))}–${Math.round(Math.max(...temps))}°` : dayWeather.status === 'loading' ? '…' : '–',
       sub: has && okDays[0] ? `${describeCode(okDays[0].summary.code).symbol}${rainChance >= 0 ? ` ${Math.round(rainChance)} %` : ''}` : '', warn: has ? weatherWarnings[0] ?? dayOldWeather(dayWeather) : '' },
     { id: 'water', label: 'Water', value: has ? waterL(water.perPerson) : '–', sub: !has ? '' : waterPoints.status === 'ok' ? `${shownWaterPoints.length} ${shownWaterPoints.length === 1 ? 'point' : 'points'}` : waterPoints.status === 'loading' ? '…' : '',
-      n: ready ? water.perPerson : null, change: unitChange('L', 1, 0.05), warn: !has ? '' : dryDays.length ? `No water points ${where(dryDays)}` : unsureDays.length ? `Only possible water points ${where(unsureDays)}` : '' },
+      n: ready ? water.perPerson : null, change: unitChange('L', 1, 0.05), warn: !has ? '' : dryDays.length ? `No water points ${where(dryDays)}` : foodlessDays.length ? `No shop or village near the route ${where(foodlessDays)}` : unsureDays.length ? `Only possible water points ${where(unsureDays)}` : '' },
   ];
   const tileBar = (
     <nav data-help="results" aria-label="Results and settings" className={`flex min-w-0 flex-1 ${wide ? 'gap-1.5' : 'gap-[3px]'} ${wide ? 'justify-center' : ''}`}>

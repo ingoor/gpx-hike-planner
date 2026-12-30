@@ -5,6 +5,8 @@
 // P private, X not for walking. Each class and option turns into a cost factor: 1 is wanted, more is avoided.
 // Private ways, locked or private gates and mapped military areas are never used.
 
+import { isPowerLine, loudArea, loudness } from './wild.js';
+
 const M_PER_DEG = 111195;
 const RAD = Math.PI / 180;
 const CROSSING_M = 30; // a road touched for no more than this is a crossing, not walking along it
@@ -12,7 +14,7 @@ const CROSSING_M = 30; // a road touched for no more than this is a crossing, no
 // ---------- Collected map data ----------
 
 export function createStore() {
-  return { index: new Map(), lat: [], lon: [], nodeTags: new Map(), ways: new Map(), hiking: new Map(), relations: new Set(), military: new Map(), barred: new Map() };
+  return { index: new Map(), lat: [], lon: [], nodeTags: new Map(), ways: new Map(), hiking: new Map(), relations: new Set(), military: new Map(), barred: new Map(), loud: new Map(), power: new Map() };
 }
 
 const MILITARY = /^(danger_area|training_area|range|base|naval_base|airfield|barracks|ammunition|nuclear_explosion_site)$/;
@@ -41,7 +43,9 @@ export function addElements(store, elements) {
         if (m.type !== 'way') continue;
         if (store.hiking.has(m.ref)) store.hiking.get(m.ref).push(name); else store.hiking.set(m.ref, [name]);
       }
-    } else if (isMilitary(tags) && !tags.highway && el.type !== 'node') {
+    } else if (el.type === 'way' && isPowerLine(tags) && el.geometry) {
+      store.power.set(el.id, el.geometry.filter(Boolean));
+    } else if ((isMilitary(tags) || loudArea(tags)) && !tags.highway && el.type !== 'node') {
       const key = `${el.type}/${el.id}`;
       const lines = el.type === 'way' ? [el.geometry] : (el.members || []).map((m) => m.geometry);
       const segs = [];
@@ -55,7 +59,8 @@ export function addElements(store, elements) {
           if (k > 0) segs.push(pts[k - 1].lat, pts[k - 1].lon, p.lat, p.lon);
         }
       }
-      if (segs.length) store.military.set(key, { segs, box });
+      if (segs.length && isMilitary(tags)) store.military.set(key, { segs, box });
+      if (segs.length && loudArea(tags)) store.loud.set(key, { segs, kind: loudArea(tags) });
     } else if (el.type === 'way' && tags.highway && el.geometry) {
       // Motorways, and ways where walking is forbidden: only to tell why the route cannot go there
       store.barred.set(el.id, { tags, line: el.geometry.filter(Boolean) });
@@ -186,6 +191,7 @@ export function buildGraph(store) {
     partLen.push(sum);
   }
   return {
+    loudAt: loudness(store), // what is loud at a place, see wild.js
     militaryShare: walked ? military / walked : 0, wayIndex: new Map(ways.map((w, i) => [w.id, i])),
     store, ways, lat, lon, cosLat, closed, bigNodes, nV, nE, vNode: Int32Array.from(vNode), first, adj, part, partLen,
     v1: Int32Array.from(v1), v2: Int32Array.from(v2), eWay: Int32Array.from(eWay), eA: Int32Array.from(eA), eB: Int32Array.from(eB),

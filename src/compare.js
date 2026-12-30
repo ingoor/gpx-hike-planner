@@ -36,7 +36,7 @@ export function slopeKm({ points, slopes }) {
 
 // Every figure of one route.
 // r: { analysis, timing, dayPlan, daylight, finishAt, dayWeather, heat, water, dayWater, keySections, countries,
-//      waterPoints and resupply: { status, points, source }, roadKm (km along roads; missing when not known) }
+//      waterPoints and resupply: { status, points, source }, roadKm (km along roads), quiet (share, 0 to 1), townKm; missing when not known }
 export function routeSummary(r) {
   const s = r.analysis.stats;
   const { legs } = r.dayPlan;
@@ -70,7 +70,7 @@ export function routeSummary(r) {
     peak, heat: heatLevel(peak),
     water: r.water, maxDayWater: maxOf(r.dayWater.map((d) => d.perPerson)),
     waterPoints: along(r.waterPoints, drinkable), resupply: along(r.resupply, r.resupply.points),
-    recorded: r.recorded, roadKm: r.roadKm ?? null,
+    recorded: r.recorded, roadKm: r.roadKm ?? null, quiet: r.quiet ?? null, townKm: r.townKm ?? null,
     startMoved: r.dayPlan.startMoved, tooLong: r.dayPlan.tooLong,
   };
 }
@@ -97,6 +97,8 @@ export const CRITERIA = [
   // Known for routes made in this app; left out when no route has it
   { key: 'road', chip: 'Less road', optional: true, value: (s) => s.roadKm ?? null, min: () => 0.3,
     reason: (w, l) => `${w.roadKm < 0.05 ? 'Nothing' : km1(w.roadKm)} along roads instead of ${km1(l.roadKm)}` },
+  { key: 'quiet', chip: 'Quieter', optional: true, value: (s) => (s.quiet == null ? null : -Math.round(s.quiet * 100)), min: () => 5,
+    reason: (w, l) => `${Math.round(w.quiet * 100)} % quiet instead of ${Math.round(l.quiet * 100)} %` },
   { key: 'daylight', chip: 'Daylight', value: (s) => s.dark, min: () => 1,
     reason: (w) => (w.dark === 0 ? 'Walked in daylight, not partly after sunset or before sunrise' : 'Less walking in the dark') },
   { key: 'heat', chip: 'Cooler', value: (s, other) => (s.peak === null || other.peak === null ? null : Math.max(HEAT_FROM_C, s.peak)), min: () => 1,
@@ -197,6 +199,8 @@ export function compareRows(sums, shared) {
       { ...words('Difficulty', (s) => s.difficulty), badge: true, better: bestOf(each((s) => levelRank(s.difficulty)), -1, 1) },
       num(some((s) => s.days > 1) ? 'Effort of the hardest day' : 'Effort', (s) => s.hardestEffort, (v) => `${v.toFixed(1)} effort km`, { dir: -1, min: 1, round: to1 }),
       num('Along roads', (s) => s.roadKm, km1, { dir: -1, min: 0.3, round: to1 }),
+      num('Quiet', (s) => (s.quiet === null ? null : s.quiet * 100), (v) => `${Math.round(v)} %`, { dir: 1, min: 5 }),
+      num('Through towns', (s) => s.townKm, km1, { dir: -1, min: 0.3, round: to1 }),
       num(`Steeper than ${STEEP_PCT} %`, (s) => s.steepKm, km1, { dir: -1, min: 0.3, round: to1 }),
       num('Steepest uphill', (s) => s.maxUp, (v) => `${v.toFixed(0)} %`, { dir: -1, min: 3 }),
       num('Steepest downhill', (s) => s.maxDown, (v) => `${v.toFixed(0)} %`, { dir: -1, min: 3 }),

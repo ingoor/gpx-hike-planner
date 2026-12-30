@@ -4,16 +4,18 @@
 // Messages out: { id, type: 'progress' | 'result' | 'error', ... }.
 
 import { addElements, buildGraph, createStore, fromTrack, inMilitaryArea, withDrawn } from './router.js';
-import { boxesOf, cellsAlong, cellsFor, loadCells, loadParking, withinReach } from './routeData.js';
+import { CELL, boxesOf, cellsAlong, cellsFor, loadCells, loadParking, withinReach } from './routeData.js';
 import { heightAt, loadHeights, onlineHeights, profile, samplePlaces } from './elevation.js';
 import { OfflineError, isOnline, reachable, setConnection } from './connection.js';
 import { editStretch, trackPoint, trackSpots } from './trackEdit.js';
-import { PlanError, changeRoute, changeTrack, describe, drawOnRoute, findDirect, findInOrder, findLoops } from './routeSearch.js';
+import { withoutLoud } from './wild.js';
+import { PlanError, changeRoute, changeTrack, describe, drawOnRoute, figures, findDirect, findInOrder, findLoops } from './routeSearch.js';
 
 const KEEP_NODES = 1500000; // with more map points than this in memory, a new area starts with an empty map
 
 let store = createStore();
 let have = new Map();
+let surveyed = new Set(); // cells whose towns, industry and power lines are known
 let graph = null;
 let unfinished = false; // loading stopped halfway: the parts that came in are kept for the next try
 let current = null; // { id, stop: AbortController }
@@ -21,11 +23,11 @@ let current = null; // { id, stop: AbortController }
 const pause = () => new Promise((resolve) => { setTimeout(resolve, 0); });
 
 // Loads what is missing of the map and heights for these cells, and gets the network ready
-async function prepare(cells, req, signal, onProgress) {
+async function prepare(cells, req, signal, onProgress, survey = false) {
   const tick = async () => { await pause(); signal.throwIfAborted(); };
-  if (!unfinished && store.lat.length > KEEP_NODES && [...cells.keys()].some((k) => !have.has(k))) { store = createStore(); have = new Map(); graph = null; }
+  if (!unfinished && store.lat.length > KEEP_NODES && [...cells.keys()].some((k) => !have.has(k))) { store = createStore(); have = new Map(); surveyed = new Set(); graph = null; }
   unfinished = true;
-  await loadCells(cells, have, (els) => { addElements(store, els); graph = null; }, signal, onProgress);
+  await loadCells(cells, have, (els) => { addElements(store, els); graph = null; }, signal, onProgress, surveyed, survey);
   unfinished = false;
   onProgress({ stage: 'heights' });
   const heights = await loadHeights(boxesOf(cells), signal);
@@ -35,6 +37,10 @@ async function prepare(cells, req, signal, onProgress) {
   if (graph.nE === 0) throw new PlanError('noPaths');
   return { heightAt: heights ? heightAt : null, pace: req.pace, tick, onProgress };
 }
+
+// A route on a map without its towns, industry and power lines must not look quiet
+const cellOf = (p) => `${Math.floor(p.lat / CELL)}/${Math.floor(p.lon / CELL)}`;
+const told = (route) => (route.points.every((p) => surveyed.has(cellOf(p))) ? route : withoutLoud(route));
 
 // Without height tiles the climb comes from Open-Meteo, for finished routes only
 async function addClimb(routes, req, signal, onProgress) {
@@ -59,7 +65,7 @@ async function change(id, req, edit, signal) {
   let r;
   if (edit.draw) ({ g, r } = drawOnRoute(graph, req, edit, ctx)); else r = changeRoute(g, req, edit, ctx);
   if (!ctx.heightAt) await addClimb([r], req, signal, onProgress);
-  return { route: describe(g, r, req) };
+  return { route: told(describe(g, r, req)) };
 }
 
 // The same for the trail of a loaded file: only the paths around the changed stretch are needed
@@ -85,7 +91,7 @@ async function plan(id, req, seen, signal) {
     parking = await loadParking(req.start, req.startWithin * 1000, signal).catch((e) => { if (signal.aborted) throw e; return []; });
   }
   const search = async (widen) => {
-    const ctx = { ...await prepare(cellsFor(req, widen), req, signal, onProgress), parking };
+    const ctx = { ...await prepare(cellsFor(req, widen), req, signal, onProgress, true), parking };
     // Routes shown before that the person wants others than
     ctx.seen = seen.map((track) => fromTrack(graph, track)).filter((x) => x?.length);
     onProgress({ stage: 'search', found: 0 });
@@ -112,7 +118,8 @@ async function plan(id, req, seen, signal) {
     found = await search(2);
   }
   return {
-    routes: found.routes.map((r) => describe(graph, r, req)),
+    routes: found.routes.map((r) => told(describe(graph, r, req))),
+    base: found.base ? figures(graph, found.base, req) : null, // what the search finds without "Wild route"
     shortest: found.shortest ?? null, // { km, hours } of the shortest loop found
     detours: found.detours ?? [], // [{ from, to (points; to null = the end), m, line }] where the map has no direct way
     // How far the points were moved to reach a path that may be walked, and whether that is because of a military area

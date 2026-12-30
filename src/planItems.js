@@ -10,8 +10,8 @@ const MODE_LABEL = { km: 'By max km', hours: 'By max hours', daylight: 'Morning 
 
 // A saved plan as the Compare page needs it, or null when its trail cannot be read.
 // defaults: settings an older plan does not have; bodyWeightOf(text): the body weight in kg;
-// fresh(cache, version): the saved points, or null when they are too old, with gen -1 when a newer kind of list exists; roadKm: km along roads of its route, or null
-export async function planItem(plan, { defaults, bodyWeightOf, fresh, roadKm }) {
+// fresh(cache, version): the saved points, or null when they are too old, with gen -1 when a newer kind of list exists; way: { roadKm, quiet, townKm } of its route, see wayOf in TrailAnalyzer.jsx, or null
+export async function planItem(plan, { defaults, bodyWeightOf, fresh, way }) {
   const own = Object.fromEntries(Object.entries(plan.settings ?? {}).filter(([, v]) => v !== undefined));
   const st = { ...defaults, ...own };
   const { analysis: read } = await readTrailFile(new File([plan.file], plan.fileName), plan.fileName);
@@ -26,7 +26,7 @@ export async function planItem(plan, { defaults, bodyWeightOf, fresh, roadKm }) 
     analysis: trimmed ?? directed, dayEnds: plan.dayEnds ?? [],
     reversed: false, canReverse: !trimmed, // turned round on the Compare page
     water: fresh(plan.water, WATER_LIST_VERSION), resupply: fresh(plan.resupply, RESUPPLY_LIST_VERSION), netRef: { current: { weather: { ...plan.net?.weather } } },
-    roadKm: trimmed ? null : roadKm,
+    way: trimmed ? null : way,
     rules: {
       pace: {
         movingSpeed: st.movingSpeed, packWeight: st.packWeight, bodyWeight: bodyWeightOf(st.bodyWeightText), packSlowdown: st.bodyWeightText === '' ? st.packSlowdown ?? null : null, packBreakRate: st.packBreakRate,

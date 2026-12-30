@@ -24,6 +24,7 @@ import { trackPoint, turnRoute } from './trackEdit.js';
 import { metres } from './router.js';
 import { keepOnly, keepRoutes, noOf, searchKey } from './foundRoutes.js';
 import { BinIcon, KeepIcon, RemovedNote, RoutePills, SaveIcon, saveText } from './RoutePills.jsx';
+import { WILD } from './wild.js';
 import { cancelPlan, findPlaces, loadPlannerForm, newHikeForm, planRoutes, savePlannerForm } from './planner.js';
 
 const ROUTE_COLORS = ['#dc2626', '#2563eb', '#9333ea'];
@@ -45,7 +46,7 @@ const FAR_KM = 50; // a place this far from the start is more likely a new start
 const WAYPOINT_COLOR = '#c2410c';
 
 // until: '' (no time limit), 'sunset' or 'HH:MM'. km, up, until: limits that can be left empty
-const DEFAULTS = { type: 'loop', km: '', up: '', until: '', roads: 500, kinds: [], footpaths: false, difficulty: 'any', startWithin: 0, waypoints: [], order: 'set' };
+const DEFAULTS = { type: 'loop', km: '', up: '', until: '', roads: 500, kinds: [], footpaths: false, difficulty: 'any', startWithin: 0, waypoints: [], order: 'set', wild: 0 };
 
 // Why the route cannot be put somewhere, see closedAt in router.js
 const CLOSED = {
@@ -91,11 +92,11 @@ export function forgetDraft(id) {
 const freshForm = () => ({ ...DEFAULTS, start: null, finish: null, view: FIRST_VIEW });
 // The form for the trail of a file: its start and finish, and the kinds of path chosen last
 function formOf(route) {
-  const { roads, kinds, footpaths, difficulty } = { ...DEFAULTS, ...loadPlannerForm() };
+  const { roads, kinds, footpaths, difficulty, wild } = { ...DEFAULTS, ...loadPlannerForm() };
   const at = (p) => [p.lat, p.lon];
   const { points } = route;
   const loop = isLoopTrail(points);
-  return { ...freshForm(), roads, kinds, footpaths, difficulty, type: loop ? 'loop' : 'direct', start: at(points[0]), finish: loop ? null : at(points[points.length - 1]) };
+  return { ...freshForm(), roads, kinds, footpaths, difficulty, wild, type: loop ? 'loop' : 'direct', start: at(points[0]), finish: loop ? null : at(points[points.length - 1]) };
 }
 // What the screen shows first. session: { id, loaded: null (a new hike) or { route, name, planner (saved with the plan) } }
 function firstDraft({ id, loaded }) {
@@ -423,6 +424,27 @@ function LimitSlider({ id, label, unit, steps, value, onChange }) {
   );
 }
 
+// "Wild route": how far the search keeps away from towns, roads, industry and power lines, see wild.js
+function WildSlider({ value, onChange, roads, inOrder, limited }) {
+  const { label, text, longer } = WILD[value] ?? WILD[0];
+  const limit = ROADS.find(([v]) => v === roads)?.[1];
+  const roadNote = roads === null ? '“Walking along roads” below is set to “Roads do not matter”: quiet roads still count as wild.'
+    : inOrder ? `Your setting for roads (“${limit}”) is only checked between waypoints in a fixed order.`
+      : roads === 'min' ? 'Your setting “Keep it to the minimum” for roads still counts.'
+        : roads === 0 ? 'Your setting “Only cross roads” still counts.' : `Your limit of ${metresText(roads).replace(' ', '\u00a0')} on roads still counts.`;
+  return (
+    <div data-help="find-wild">
+      <div className="flex items-center justify-between gap-2">
+        <label className="text-sm font-medium text-slate-700" htmlFor="planWild">Wild route</label>
+        <span className="text-right font-semibold text-slate-900">{label}</span>
+      </div>
+      <input id="planWild" type="range" className="w-full h-8 accent-emerald-600 cursor-pointer" min={0} max={WILD.length - 1} step={1} value={value} aria-valuetext={label} onChange={(e) => onChange(Number(e.target.value))} />
+      <div className="-mt-1 flex justify-between text-xs text-slate-500" aria-hidden="true"><span>Off</span><span>Wildest</span></div>
+      <p className={HINT}>{text}{longer > 0 && ` Routes may become up to ${longer === 1 ? 'twice as long' : `${longer * 100} % longer`}${limited ? ', within your maximum length' : ''}. ${roadNote}`}</p>
+    </div>
+  );
+}
+
 function Select({ id, label, options, value, onChange }) {
   return (
     <div>
@@ -447,7 +469,7 @@ function MapButton({ help, label, onClick, disabled = false, pressed, children }
 // ticked: null, or whether the route is one of those to compare; onTick is missing when enough are ticked.
 // onTurn is missing where it makes no difference. saved: '', 'busy', 'yes' or 'no'
 // index: the number of the route, for its colour. onRemove, onKeep (remove the others): missing for a single route, 'busy' while a route changes
-function RouteCard({ route, title, index, chosen, onChoose, type, mixed, byTime, start, back, ticked, onTick, onTurn, onSave, saved, onRemove, onKeep }) {
+function RouteCard({ route, wild, base, title, index, chosen, onChoose, type, mixed, byTime, start, back, ticked, onTick, onTurn, onSave, saved, onRemove, onKeep }) {
   const untouched = route.vias.every((v) => v.fixed); // not changed by hand
   const over = [
     route.overRoadM > 0 && `${metresText(route.overRoadM)} more on roads than your limit`, route.overUpM >= 1 && `${Math.round(route.overUpM)} m more ascent than your limit`,
@@ -474,6 +496,12 @@ function RouteCard({ route, title, index, chosen, onChoose, type, mixed, byTime,
           Starts {metresText(route.from.m)} from your pin{route.from.parkingM !== null && `, car park ${route.from.parkingM < 50 ? 'right there' : `${metresText(route.from.parkingM)} away`}`}
         </span>
       )}
+      {Number.isFinite(route.quiet) && (
+        <span className="mt-1 block text-sm text-slate-600">
+          <strong className="font-semibold text-emerald-800">Quiet {Math.round(route.quiet * 100)} %</strong> · {route.townM < 10 ? 'not through towns' : `${metresText(route.townM)} through towns${ownTown(route)}`}
+        </span>
+      )}
+      {untouched && wildNote(route, wild, base) && <span className="mt-1 block text-sm text-slate-600">{wildNote(route, wild, base)}</span>}
       {type === 'loop' && untouched && route.repeatM > 50 && (
         <span className="mt-1 block text-sm text-slate-600">{metresText(route.repeatM)} are walked both ways{route.stemM > 50 && ', because the start or a waypoint is on a dead end'}</span>
       )}
@@ -516,8 +544,28 @@ function RouteCard({ route, title, index, chosen, onChoose, type, mixed, byTime,
   );
 }
 
+// The town around a point set by the person cannot be avoided
+const ownTown = ({ townM, ownTownM }) => (ownTownM < 100 ? '' : ownTownM > townM - 50 ? ', all around your own points' : `, ${metresText(ownTownM)} of it around your own points`);
+// What "Wild route" did for a route. base: { km, quiet, townM } of the one found without it, null when a length was to be used up
+function wildNote(route, wild, base) {
+  if (!wild) return '';
+  if (!Number.isFinite(route.quiet)) return 'Towns and roads on this map are not known, so “Wild route” had no effect';
+  const out = [];
+  if (base) {
+    const more = route.km - base.km;
+    const less = base.townM - route.townM;
+    if (Math.abs(more) < 0.05 && Math.abs(less) < 50) out.push('The same as without “Wild route”');
+    else out.push(`${Math.abs(more) < 0.05 ? 'As long as' : `${metresText(Math.abs(more) * 1000)} ${more > 0 ? 'longer' : 'shorter'} than`} without “Wild route”${less >= 50 ? `, ${metresText(less)} less through towns` : ''} (quiet ${Math.round(base.quiet * 100)} % there)`);
+  }
+  const through = route.townM - route.ownTownM;
+  if (through >= 100) out.push(`No reasonable way around ${metresText(through)} of town`);
+  return out.join('. ');
+}
+
 function RouteDetails({ route }) {
   const share = (m) => `${Math.round((m / (route.km * 1000)) * 100)} %`;
+  const loudParts = [['through towns', route.townM], ['near main roads', route.mainM], ['near industry or quarries', route.industryM], ['near power lines', route.powerM]]
+    .filter(([, m]) => m >= 10).map(([text, m]) => `${metresText(m)} ${text}`);
   const kinds = [['crossing', 'Larger roads crossed'], ['gate', 'Gates without access information'], ['ford', 'Fords'], ['tunnel', 'Tunnels and underpasses'], ['hard', 'Difficult or hardly visible trail']];
   return (
     <div className="mt-3 text-sm text-slate-700">
@@ -525,6 +573,11 @@ function RouteDetails({ route }) {
         Footpaths {share(route.pathM)} · marked trails {share(route.markedM)} · surface not mapped {share(route.unknownM)}
         {route.repeatM > 100 && ` · walked twice ${metresText(route.repeatM)}`}
       </p>
+      {Number.isFinite(route.quiet) && (
+        <p className="mt-1">
+          <strong>Quiet:</strong> {Math.round(route.quiet * 100)} %{loudParts.length > 0 && `; not quiet: ${loudParts.join(', ')}`}
+        </p>
+      )}
       <p className="mt-1">
         <strong>Difficulty:</strong> {route.hardest ? `up to T${route.hardest}` : 'no graded trail'}
         {route.ungradedM > 0 && `; ${metresText(route.ungradedM)} of footpaths have no grade on the map, so they can be harder than expected`}
@@ -657,7 +710,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
   const inOrder = waypoints.length > 1 && form.order === 'set';
   const req = {
     type, start, finish: type === 'loop' ? null : finish, waypoints, limit, startWithin: form.startWithin, maxKm: inOrder ? null : maxKm, inOrder,
-    roads: form.roads, kinds: form.kinds, footpaths: form.footpaths && !onlyTracks, difficulty: form.difficulty, pace,
+    roads: form.roads, kinds: form.kinds, footpaths: form.footpaths && !onlyTracks, difficulty: form.difficulty, wild: form.wild, pace,
   };
   const limitsOk = !byTime || hours >= 0.25;
   const planable = type === 'loop' ? Boolean(maxKm) || waypoints.length > 0 : Boolean(finish); // something says where to go or how far
@@ -716,8 +769,8 @@ export default function PlanHike({ session, prepared, current, currentName, reco
     if (!more) { forgetRoutes(); setResult(trail); setChosen(0); setNames({}); setTicks([]); setPanel('find'); }
     setProgress({ stage: 'start' });
     try {
-      const { routes, moved, shortest, detours } = await planRoutes(wish, setProgress, { seen: shown.filter(Boolean) });
-      const next = { routes, moved, shortest, detours, byTime, startAt: startDateTime, type, req: wish, before: more ? result : trail };
+      const { routes, moved, shortest, detours, base } = await planRoutes(wish, setProgress, { seen: shown.filter(Boolean) });
+      const next = { routes, moved, shortest, detours, base, byTime, startAt: startDateTime, type, req: wish, before: more ? result : trail };
       setResult(next);
       forgetRoutes();
       setNames({});
@@ -1234,44 +1287,9 @@ export default function PlanHike({ session, prepared, current, currentName, reco
             <div className="grid grid-cols-2 gap-3">
               <LimitSlider id="planKm" label="Maximum length" unit="km" steps={KM_STEPS} value={form.km} onChange={(v) => change({ km: v })} />
               <LimitSlider id="planUp" label="Maximum ascent" unit="m" steps={UP_STEPS} value={form.up} onChange={(v) => change({ up: v })} />
-              <div className="col-span-2">
-                <label className={LABEL} htmlFor="planBack">{type === 'direct' ? 'Arrive by' : 'Back by'}</label>
-                <select id="planBack" className={INPUT} value={form.until} onChange={(e) => change({ until: e.target.value })}>
-                  <option value="">No time limit</option>
-                  <option value="sunset">Before sunset</option>
-                  {times.map((t) => <option key={t} value={t}>{t}</option>)}
-                </select>
-              </div>
-              {byTime && (
-                <>
-                  <div>
-                    <label className={LABEL} htmlFor="planDay">Date</label>
-                    <input id="planDay" type="date" className={INPUT} value={day} onChange={(e) => e.target.value && onStartDateTime(`${e.target.value}T${time}`)} />
-                  </div>
-                  <div>
-                    <label className={LABEL} htmlFor="planStart">Start</label>
-                    <select id="planStart" className={INPUT} value={time} onChange={(e) => onStartDateTime(`${day}T${e.target.value}`)}>
-                      {!times.includes(time) && <option value={time}>{time}</option>}
-                      {times.map((t) => <option key={t} value={t}>{t}</option>)}
-                    </select>
-                  </div>
-                  <p className={HINT + ' col-span-2 !mt-0'}>
-                    {form.until === 'sunset' && !start ? 'Set the start on the map to see the time of sunset.'
-                      : !back ? 'The sun does not set on this day there. Choose a time instead.'
-                        : hours < 0.25 ? `That leaves no time to walk: ${form.until === 'sunset' ? `hiking stops at ${clock(back)}, before sunset` : 'the end is before the start'}.`
-                          : `${hm(hours)} available${form.until === 'sunset' ? `, until ${clock(back)} (${stopBeforeSunset} min before sunset)` : ''}. Routes are measured at your own pace, breaks and climbs included.`}
-                  </p>
-                </>
-              )}
-              <p className={HINT + ' col-span-2 !mt-0'}>
-                {inOrder ? 'The route takes the shortest way from each waypoint to the next, even if that way is walked twice. The length, ascent and time are only checked.'
-                  : type !== 'loop' ? `All three can be left empty.${type === 'back' ? ' They count for out and back together.' : ''}`
-                  : maxKm ? 'The loop comes as close to the length or time as the paths and the ascent allow.'
-                    : 'Without a length or time, the loop is planned around the waypoints, as short as they and the road limit allow.'}
-              </p>
             </div>
 
-            {waypoints.length > 1 && <Select id="planOrder" label="Pass the waypoints" options={ORDERS} value={form.order} onChange={(order) => change({ order })} />}
+            <WildSlider value={form.wild} onChange={(wild) => change({ wild })} roads={form.roads} inOrder={inOrder} limited={Boolean(km)} />
             <details className="rounded-xl border border-slate-200 px-3 py-2">
               <summary data-help="find-paths" className="cursor-pointer text-sm font-medium text-slate-700">Roads, paths and difficulty
                 <span className="block text-xs font-normal text-slate-500">Roads: {ROADS.find(([v]) => v === form.roads)?.[1].toLowerCase()} · {form.kinds.length ? KINDS.filter(([k]) => form.kinds.includes(k)).map(([, x]) => x.toLowerCase()).join(', ') : 'any path'}{form.footpaths && !onlyTracks ? ', footpaths first' : ''} · {form.difficulty === 'any' ? 'any difficulty' : `up to ${DIFFICULTY_CHOICES.find(([v]) => v === form.difficulty)?.[1].split(':')[0]}`}</span>
@@ -1307,6 +1325,44 @@ export default function PlanHike({ session, prepared, current, currentName, reco
 
               </div>
             </details>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="col-span-2">
+                <label className={LABEL} htmlFor="planBack">{type === 'direct' ? 'Arrive by' : 'Back by'}</label>
+                <select id="planBack" className={INPUT} value={form.until} onChange={(e) => change({ until: e.target.value })}>
+                  <option value="">No time limit</option>
+                  <option value="sunset">Before sunset</option>
+                  {times.map((t) => <option key={t} value={t}>{t}</option>)}
+                </select>
+              </div>
+              {byTime && (
+                <>
+                  <div>
+                    <label className={LABEL} htmlFor="planDay">Date</label>
+                    <input id="planDay" type="date" className={INPUT} value={day} onChange={(e) => e.target.value && onStartDateTime(`${e.target.value}T${time}`)} />
+                  </div>
+                  <div>
+                    <label className={LABEL} htmlFor="planStart">Start</label>
+                    <select id="planStart" className={INPUT} value={time} onChange={(e) => onStartDateTime(`${day}T${e.target.value}`)}>
+                      {!times.includes(time) && <option value={time}>{time}</option>}
+                      {times.map((t) => <option key={t} value={t}>{t}</option>)}
+                    </select>
+                  </div>
+                  <p className={HINT + ' col-span-2 !mt-0'}>
+                    {form.until === 'sunset' && !start ? 'Set the start on the map to see the time of sunset.'
+                      : !back ? 'The sun does not set on this day there. Choose a time instead.'
+                        : hours < 0.25 ? `That leaves no time to walk: ${form.until === 'sunset' ? `hiking stops at ${clock(back)}, before sunset` : 'the end is before the start'}.`
+                          : `${hm(hours)} available${form.until === 'sunset' ? `, until ${clock(back)} (${stopBeforeSunset} min before sunset)` : ''}. Routes are measured at your own pace, breaks and climbs included.`}
+                  </p>
+                </>
+              )}
+              <p className={HINT + ' col-span-2 !mt-0'}>
+                {inOrder ? `The route takes the shortest way from each waypoint to the next, even if that way is walked twice${form.wild ? '. Only “Wild route” leads it off that way' : ''}. The length, ascent and time are only checked.`
+                  : type !== 'loop' ? `All three can be left empty.${type === 'back' ? ' They count for out and back together.' : ''}`
+                  : maxKm ? 'The loop comes as close to the length or time as the paths and the ascent allow.'
+                    : 'Without a length or time, the loop is planned around the waypoints, as short as they and the road limit allow.'}
+              </p>
+            </div>
+            {waypoints.length > 1 && <Select id="planOrder" label="Pass the waypoints" options={ORDERS} value={form.order} onChange={(order) => change({ order })} />}
 
             {large && !progress && <p className="text-sm text-amber-800">This is a large area. Loading its map can take several minutes, and may be too much for a phone. The smallest streets are left out.</p>}
             {!online && <p className="text-sm text-amber-800">{offlineText()} Finding routes needs the internet.</p>}
@@ -1362,7 +1418,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
                 </p>
               ))}
               <div className="grid gap-2">
-                {result.routes.map((r, i) => <RouteCard key={i} route={trailHours ? { ...r, hours: trailHours[i] } : r} title={titleOf(i)} index={noOf(result, i)} chosen={i === chosen} onChoose={() => setChosen(i)} type={result.type} mixed={!result.routes.every((x) => x.short)} byTime={result.byTime} start={new Date(result.startAt)} back={result.type === 'direct' ? 'arrive' : 'back'}
+                {result.routes.map((r, i) => <RouteCard key={i} route={trailHours ? { ...r, hours: trailHours[i] } : r} wild={result.req?.wild} base={result.base} title={titleOf(i)} index={noOf(result, i)} chosen={i === chosen} onChoose={() => setChosen(i)} type={result.type} mixed={!result.routes.every((x) => x.short)} byTime={result.byTime} start={new Date(result.startAt)} back={result.type === 'direct' ? 'arrive' : 'back'}
                   ticked={canTick ? ticks.includes(i) : null} onTick={ticks.includes(i) || ticks.length < MAX_COMPARED ? () => setTicks((old) => (old.includes(i) ? old.filter((x) => x !== i) : [...old, i].sort())) : null}
                   onTurn={result.type === 'back' ? null : working ? 'busy' : () => turn(i)} onSave={() => save(i)} saved={savedState(r, i)}
                   onRemove={several ? (working ? 'busy' : () => remove(i)) : null} onKeep={several ? (working ? 'busy' : () => keep(i)) : null} />)}
