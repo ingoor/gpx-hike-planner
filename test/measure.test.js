@@ -60,3 +60,9 @@ test('labels stay on the map and off each other', () => {
     assert.ok(r.mid.y >= 89 && r.mid.y <= 437, `figures inside ${name}`);
   }
 });
+
+test('on a low map the figures go beside the ends', () => {
+  const r = placeLabels({ x: 360, y: 130 }, { x: 410, y: 100 }, { w: 800, h: 208 }, { w: 62, h: 24 }, { w: 196, h: 78 }, true);
+  assert.ok(r.mid.x - 98 >= 441 || r.mid.x + 98 <= 329, `${r.mid.x}`);
+  assert.ok(r.mid.y >= 89 && r.mid.y <= 145);
+});

@@ -66,7 +66,7 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(Math.max(lo, hi), v));
 const apart = (p, q) => Math.abs(p.x - q.x) >= (p.w + q.w) / 2 || Math.abs(p.y - q.y) >= (p.h + q.h) / 2;
 
 // Middles of the three labels on a map of w x h pixels: the height above each end, and the figures between the ends, or
-// above or below them when there is no room. a, b: { x, y } of the ends; touch: fingers cover the ends
+// above, below or beside them when there is no room. a, b: { x, y } of the ends; touch: fingers cover the ends
 export function placeLabels(a, b, { w, h }, end, mid, touch) {
   const cover = touch ? 56 : 18;
   const gap = cover / 2 + end.h / 2 + 2;
@@ -83,8 +83,11 @@ export function placeLabels(a, b, { w, h }, end, mid, touch) {
   const top = Math.min(...taken.map((x) => x.y - x.h / 2)); const bottom = Math.max(...taken.map((x) => x.y + x.h / 2));
   // Clear of the buttons at the sides of the map
   const x = clamp((a.x + b.x) / 2, 50 + mid.w / 2, w - 50 - mid.w / 2);
-  const spots = [(a.y + b.y) / 2, top - mid.h / 2 - 4, bottom + mid.h / 2 + 4].map((y) => ({ x, y, w: mid.w, h: mid.h }));
-  const fits = (s) => s.y - s.h / 2 >= 50 && s.y + s.h / 2 <= h - 24;
+  const left = Math.min(...taken.map((t) => t.x - t.w / 2)); const right = Math.max(...taken.map((t) => t.x + t.w / 2));
+  const beside = clamp((a.y + b.y) / 2, 50 + mid.h / 2, h - 24 - mid.h / 2);
+  const spots = [[x, (a.y + b.y) / 2], [x, top - mid.h / 2 - 4], [x, bottom + mid.h / 2 + 4], [right + mid.w / 2 + 4, beside], [left - mid.w / 2 - 4, beside]]
+    .map(([sx, y]) => ({ x: sx, y, w: mid.w, h: mid.h }));
+  const fits = (s) => s.x - s.w / 2 >= 50 && s.x + s.w / 2 <= w - 50 && s.y - s.h / 2 >= 50 && s.y + s.h / 2 <= h - 24;
   const m = spots.find((s) => fits(s) && taken.every((t) => apart(s, t))) ?? { ...spots[1], y: clamp(spots[1].y, 50 + mid.h / 2, h - 24 - mid.h / 2) };
   return { ends: [p, q].map(({ x: px, y }) => ({ x: px, y })), mid: { x: m.x, y: m.y } };
 }
