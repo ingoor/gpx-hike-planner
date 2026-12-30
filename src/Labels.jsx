@@ -5,8 +5,9 @@ import L from 'leaflet';
 import { ZIndexLayer, usePlotArea, useXAxisScale, useYAxisScale } from 'recharts';
 import { placeGraphLabels, placeMapLabels } from './labels.js';
 
-// Which map label stays where two would overlap: the one just asked for (no rank), the picked point, the point of the route
-export const RANK = { picked: 2, route: 1 };
+// Which map label stays where two would overlap: the one just asked for (no rank), the picked point, the point of the route.
+// Above all: what the hiker of "Play the hike" tells
+export const RANK = { play: 4, picked: 2, route: 1 };
 const RANK_ASKED = 3;
 const MAP_BUTTONS_PX = 48; // the row with "Edit route"
 
@@ -44,7 +45,7 @@ export function MapLabels({ picked }) {
       el.classList.toggle('label-away', !shown);
     });
   }, [map]);
-  useMapEvents({ tooltipopen: arrange, tooltipclose: arrange, moveend: arrange, zoomend: arrange, resize: arrange });
+  useMapEvents({ tooltipopen: arrange, tooltipclose: arrange, moveend: arrange, zoomend: arrange, resize: arrange, labelsmoved: arrange });
   useEffect(() => {
     map.eachLayer((t) => { if (t instanceof L.Tooltip && !t.options.permanent) map.closeTooltip(t); });
   }, [map, picked]);

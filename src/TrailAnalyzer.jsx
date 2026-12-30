@@ -74,6 +74,9 @@ import { EXTRA, ExtraSwitches, LIGHT_COLOR, LightNote, TrailLayers } from './ext
 import { hoursIn, routeLight } from './shade.js';
 import { loadDark, applyDark, enterLandscape, leaveLandscape } from './theme.js';
 import { GraphLabels, MapLabels, RANK } from './Labels.jsx';
+import { plannedHiker } from './compare.js';
+import { playEvents, playPlan } from './playHike.js';
+import { PlayBar, PlayOnGraph, PlayOnMap, jumpToKm, usePlayer } from './PlayHike.jsx';
 import { PROFILE_TOUCH, oneFinger, useProfileRelease } from './profileTouch.js';
 import { clampRange, zoomAround, panRange, elevationDomain, rangeInBox, sameRange, zoomTicks } from './profileZoom.js';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceDot, ReferenceArea, ComposedChart, Bar, BarChart, Cell, Legend } from 'recharts';
@@ -1178,6 +1181,9 @@ export default function TrailAnalyzer() {
   const [comparing, setComparing] = useState(false);
   const [comparePdf, setComparePdf] = useState(null); // when "Share as PDF" was pressed on the Compare screen, or null
   const [profileOpen, setProfileOpen] = useState(true);
+  const [playFor, setPlayFor] = useState(null); // "Play the hike": the trail (analysis) it was started for, or null; another trail ends it
+  const playOpen = playFor !== null && playFor === analysis;
+  const player = usePlayer();
   // Which part of the screen's height the elevation profile takes: { wide, narrow }, remembered on this device
   const [profileShares, setProfileShares] = useState(() => { try { return JSON.parse(localStorage.getItem('profileShares')) ?? {}; } catch { return {}; } });
   const [routeSlot, setRouteSlot] = useState(null); // where the planner puts its settings and routes
@@ -1953,6 +1959,7 @@ export default function TrailAnalyzer() {
     // From the click itself: after a quick tap the chart does not know its point yet
     const km = event && kmAtRef.current ? kmAtRef.current(event.clientX, event.clientY) : null;
     if (!Number.isFinite(km)) return;
+    if (playing) { jumpToKm(player, playing, km); return; }
     const near = [...profWater, ...profResupply]
       .map((wp) => ({ wp, d: Math.abs(wp.atKm - km) }))
       .filter((x) => x.d <= 0.25)
@@ -3305,6 +3312,35 @@ export default function TrailAnalyzer() {
     </Card>
   );
 
+  // ---------- Play the hike: one hiker walks the plan, or the chosen day of it ----------
+  const heightsKnown = has && hasHeights(analysis);
+  const hiker = useMemo(() => (playOpen && timeProfile && dayPlan.legs.length ? plannedHiker({ analysis, dayPlan, t: timeProfile.t }) : null), [playOpen, analysis, dayPlan, timeProfile]);
+  const playDay = selectedLeg ? weatherDays.indexOf(selectedLeg) : null;
+  // The tooltips tell about what the map shows: a point or climb hidden in the legend has none. These lists are new at every drawing, hence the key
+  const playPoints = hiker ? {
+    sections: heightsKnown ? profSections : [],
+    water: profWater.map((wp) => ({ id: wp.id, atKm: wp.atKm, type: wp.type, name: wp.name, hours: wp.hours, offTrailM: wp.offTrailM, color: waterColor(wp), note: wp.drinkable === false ? 'Not drinking water' : wp.confidence ? `Water ${wp.confidence}` : '' })),
+    resupply: profResupply.map((r) => ({ id: r.id, atKm: r.atKm, type: r.type, name: r.name, hours: resupplyHours(r), offTrailM: r.offTrailM, color: r.color })),
+  } : null;
+  const playKey = JSON.stringify(playPoints);
+  const playing = useMemo(() => (hiker ? playPlan({
+    hiker, day: playDay,
+    events: playEvents({ hiker, legs: dayPlan.legs, daylight, heights: heightsKnown, colors: SECTION_COLOR, clock: (ms) => clock(new Date(ms)), ...JSON.parse(playKey) }),
+  }) : null), [hiker, playDay, dayPlan, daylight, heightsKnown, playKey]);
+  // On a phone an open panel covers the profile, so the hiker waits until it is closed
+  const playShown = Boolean(playing) && ready && !editRoute && !comparing && !(tile && !wide);
+  const startPlay = () => {
+    if (!wide || tile === 'route') openTile(null);
+    setEditRoute(false);
+    setHover(null);
+    player.reset();
+    setPlayFor(analysis);
+  };
+  const playBar = playShown && (
+    <PlayBar player={player} plan={playing} sections={playPoints.sections} multiDay={multiDay} heights={heightsKnown}
+      startKm={selectedSection ? Math.max(0, selectedSection.fromKm - 0.3) : null} zoom={zoomNow} onZoom={setProfZoom} onClose={() => setPlayFor(null)} />
+  );
+
   // ---------- One screen: what the map shows of the results ----------
   // While the route is being changed, a tap on a point of the plan counts as a tap on the map: the route can pass a spring
   const tapThrough = editRoute ? '-under' : ''; // Leaflet sets this once, so the shape is made again
@@ -3471,6 +3507,7 @@ export default function TrailAnalyzer() {
                       </CircleMarker>
                     </>
                   )}
+                  {playShown && <PlayOnMap player={player} plan={playing} movingAt={timing.movingAt} heights={heightsKnown} />}
                   <PanToPosition pos={gps?.status === 'ok' ? gps : null} tick={followTick} />
                   <MapHover points={data} onHover={handleMapHover} />
                   <KeepTogether focus={mapFocus} zoom={zoomNow} points={data} bounds={map.bounds} onRange={setProfZoom} />
@@ -3553,7 +3590,6 @@ export default function TrailAnalyzer() {
                 );
 
   // ---------- One screen: the elevation profile below the map ----------
-  const heightsKnown = has && hasHeights(analysis);
   const kind = wide ? 'wide' : 'narrow';
   const usualHeight = Math.max(118, Math.min(230, Math.round(box.h * (wide ? 0.25 : 0.19))));
   const profileShown = profileOpen && heightsKnown;
@@ -3596,6 +3632,12 @@ export default function TrailAnalyzer() {
           Elevation
           <svg viewBox="0 0 16 16" className={`h-4 w-4 text-slate-500 ${profileOpen ? '' : 'rotate-180'}`} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
         </button>
+        {ready && weatherDays.length > 0 && !playShown && (
+          <button type="button" data-help="profile-play" onClick={startPlay} title={selectedLeg ? `Play day ${selectedLeg.day} of the hike` : 'Play the hike'}
+            className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-0.5 font-semibold text-white hover:bg-emerald-700">
+            <svg viewBox="0 0 24 24" className="h-3 w-3" fill="currentColor" aria-hidden="true"><path d="M6 3v18l15-9z" /></svg>Play
+          </button>
+        )}
         <div className="min-w-0 flex-1">
           {multiDay && (
             <div className={`flex gap-1 overflow-x-auto min-w-0 text-xs ${landscape === 'rotated' ? 'touch-pan-y' : 'touch-pan-x'}`} role="group" aria-label="Show a hiking day" data-help="profile-days">
@@ -3761,7 +3803,7 @@ export default function TrailAnalyzer() {
                   {ready && measured?.map((p, i) => (
                     <ReferenceDot key={`measured-${i}`} x={p.km} y={p.elevation} r={6} fill="#facc15" stroke="#0f172a" strokeWidth={2} />
                   ))}
-                  <GraphLabels items={graphLabels} />
+                  {playShown ? <PlayOnGraph player={player} plan={playing} items={graphLabels} /> : <GraphLabels items={graphLabels} />}
                 </LineChart>
               </ResponsiveContainer>
             </div>
@@ -4742,6 +4784,7 @@ export default function TrailAnalyzer() {
             onCompare={compareFound}
           />
           </div>
+          {playBar}
           {profileStrip}
         </div>
         {!wide && panel}
