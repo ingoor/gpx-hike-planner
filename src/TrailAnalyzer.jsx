@@ -3507,7 +3507,7 @@ export default function TrailAnalyzer() {
                       </CircleMarker>
                     </>
                   )}
-                  {playShown && <PlayOnMap player={player} plan={playing} />}
+                  {playShown && <PlayOnMap player={player} plan={playing} movingAt={timing.movingAt} heights={heightsKnown} />}
                   <PanToPosition pos={gps?.status === 'ok' ? gps : null} tick={followTick} />
                   <MapHover points={data} onHover={handleMapHover} />
                   <KeepTogether focus={mapFocus} zoom={zoomNow} points={data} bounds={map.bounds} onRange={setProfZoom} />

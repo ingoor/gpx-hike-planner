@@ -6,7 +6,7 @@ import { Marker, Tooltip as MapTooltip, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import { ZIndexLayer, usePlotArea, useXAxisScale, useYAxisScale } from 'recharts';
 import { HIKER_STATE, hikerAt } from './compare.js';
-import { SPEEDS, advance, jumpTo, msAtKm, sectionNow } from './playHike.js';
+import { SPEEDS, advance, jumpTo, msAtKm, paceAt, sectionNow } from './playHike.js';
 import { panRange } from './profileZoom.js';
 import { GraphLabels, RANK } from './Labels.jsx';
 
@@ -123,7 +123,7 @@ export function PlayBar({ player, plan, sections, multiDay, heights, startKm, zo
       </button>
       <div className="min-w-0 flex-1 basis-40 leading-tight tabular-nums">
         <p className="truncate"><strong className="text-sm text-slate-900">{when(ms, multiDay)}</strong> · km {pos.km.toFixed(1)}{heights && ` · ${Math.round(pos.elevation)} m`}</p>
-        <p className="truncate text-slate-600">{sectionNow(sections, plan.hiker.points, pos) ?? (ended && pos.state === 'night' ? 'End of the day' : HIKER_STATE[pos.state])}</p>
+        <p className="truncate text-slate-600">{sectionNow(sections, plan.hiker.points, pos) ?? (ended && pos.state === 'night' ? 'End of the day' : pos.state === 'level' ? 'On gentle ground' : HIKER_STATE[pos.state])}</p>
       </div>
       <button type="button" onClick={onClose} aria-label="Close the player" title="Close the player" className="order-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 sm:order-2">
         <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
@@ -146,27 +146,36 @@ const hikerIcon = L.divIcon({
 // How far it still is: "in 150 m", or nothing when the hiker is there
 const ahead = (tip, km) => { const m = Math.round(((tip.km - km) * 1000) / 50) * 50; return tip.lead && m > 0 ? ` in ${m < 1000 ? `${m} m` : `${(m / 1000).toFixed(1)} km`}` : ''; };
 
-export function PlayOnMap({ player, plan }) {
+// The bubble above the hiker: km, clock time, speed and slope, and below them what the tooltips tell.
+// One box for both, so they never cover each other. movingAt: planned moving hours at each point
+export function PlayOnMap({ player, plan, movingAt, heights }) {
   const map = useMap();
-  const { pos, tips } = usePlay(player, plan);
+  const { ms, pos, tips } = usePlay(player, plan);
+  const { kmh, slope } = paceAt(plan.hiker, movingAt, pos);
+  const percent = slope === null ? null : Math.round(slope);
   const label = useRef(null);
   const text = tips.map((t) => t.title + ahead(t, pos.km)).join('|');
   // Leaflet measures a label only when told to; then the labels of the map make room again
   useEffect(() => { label.current?.update(); }, [text]);
-  useEffect(() => { if (text) map.fire('labelsmoved'); }, [map, text, pos]);
+  useEffect(() => { map.fire('labelsmoved'); }, [map, text, pos]);
   return (
     <Marker position={[pos.lat, pos.lon]} icon={hikerIcon} interactive={false} keyboard={false} zIndexOffset={3000}>
-      {tips.length > 0 && (
-        <MapTooltip ref={label} permanent rank={RANK.play} direction="top" offset={[0, -14]}>
-          {tips.map((t, i) => (
-            <span key={t.id} className={`block ${i ? 'mt-1 border-t border-slate-200 pt-1' : ''}`}>
+      <MapTooltip ref={label} permanent rank={RANK.play} direction="top" offset={[0, -14]}>
+        {/* A fixed width, so the box keeps still while the numbers change */}
+        <span className="play-facts grid w-36 grid-cols-2 gap-x-2 whitespace-nowrap text-[13px] font-semibold leading-snug tabular-nums">
+          <span>{pos.km.toFixed(1)} km</span>
+          <span className="text-right">{when(ms, false)}</span>
+          <span>{kmh === null ? '–' : `${kmh.toFixed(1)} km/h`}</span>
+          {heights && <span className="text-right">{percent === null ? '–' : `${percent > 0 ? '↗ +' : percent < 0 ? '↘ −' : '→ '}${Math.abs(percent)} %`}</span>}
+        </span>
+        {tips.map((t) => (
+            <span key={t.id} className="mt-1 block border-t border-slate-200 pt-1">
               <span className="mr-1.5 inline-block h-2.5 w-2.5 rounded-full" style={{ background: t.color }} />
               <strong>{t.title}</strong>{ahead(t, pos.km)}
               {t.text && <span className="block">{t.text}</span>}
             </span>
-          ))}
-        </MapTooltip>
-      )}
+        ))}
+      </MapTooltip>
     </Marker>
   );
 }

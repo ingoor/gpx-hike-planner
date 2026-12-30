@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { plannedHiker, hikerAt } from '../src/compare.js';
-import { advance, jumpTo, msAtKm, playEvents, playPlan, sectionNow } from '../src/playHike.js';
+import { advance, jumpTo, msAtKm, paceAt, playEvents, playPlan, sectionNow } from '../src/playHike.js';
 
 // 20 km in 10 hours: up to km 5, down to km 10, then level. Two days of 10 km, each from 8:00 to 13:00
 const points = Array.from({ length: 201 }, (_, i) => ({ distance: i / 10, elevation: i <= 50 ? i * 10 : i <= 100 ? 1000 - i * 10 : 0, lat: 32 + i / 1000, lon: 35, segment: 0 }));
@@ -97,4 +97,15 @@ test('the clock runs evenly, so tooltips never change the pace', () => {
     assert.ok(Math.abs(next.ms - state.ms - 0.08 * plan.perSecond) < 1e-3);
     state = next;
   }
+});
+
+test('speed and slope in the bubble: the moving speed, without breaks', () => {
+  const movingAt = points.map((p) => (p.distance <= 5 ? p.distance / 3 : 5 / 3 + (p.distance - 5) / 4));
+  const up = paceAt(hiker, movingAt, hikerAt(hiker, msAtKm(hiker, 3)));
+  assert.ok(Math.abs(up.kmh - 3) < 1e-6);
+  assert.equal(up.slope, 10);
+  const down = paceAt(hiker, movingAt, hikerAt(hiker, msAtKm(hiker, 7)));
+  assert.ok(Math.abs(down.kmh - 4) < 1e-6);
+  assert.equal(down.slope, -10);
+  assert.deepEqual(paceAt(hiker, movingAt, hikerAt(hiker, at(2, 14).getTime())), { kmh: null, slope: null });
 });
