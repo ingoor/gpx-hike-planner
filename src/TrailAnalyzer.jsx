@@ -40,7 +40,7 @@ import { useConnection, useRetryKey } from './useConnection.js';
 import { OfflineSign } from './OfflineSign.jsx';
 import PlanHike, { HandMarks, forgetDraft } from './PlanHike.jsx';
 import { answerTestPlans, testPlansMissing } from './testPlans.js';
-import { HeightHandle, LEAST_PANEL, Panel, Tile, useBoxSize } from './OneScreen.jsx';
+import { HeightHandle, Panel, Tile, useBoxSize } from './OneScreen.jsx';
 import { findHeights, hasHeights, putHeights } from './trailHeights.js';
 import { trackRoute } from './trackEdit.js';
 import { fetchResupply, RESUPPLY_LIST_VERSION, RESUPPLY_GROUPS, RESUPPLY_COLOR, RESUPPLY_MAX_M, PLACE_MAX_M } from './resupply.js';
@@ -3483,8 +3483,7 @@ export default function TrailAnalyzer() {
   const kind = wide ? 'wide' : 'narrow';
   const usualHeight = Math.max(118, Math.min(230, Math.round(box.h * (wide ? 0.25 : 0.19))));
   const profileShown = profileOpen && heightsKnown;
-  // On a phone an open panel gives way to the graph, down to LEAST_PANEL of the height below the top bar
-  const mostProfile = box.h - (full ? 0 : wide ? 64 : 108) - LEAST_MAP - (!wide && tile ? Math.ceil((box.h - 108) * LEAST_PANEL) : 0);
+  const mostProfile = box.h - (full ? 0 : wide ? 64 : 108) - LEAST_MAP;
   const profileHeight = profileShown ? Math.max(LEAST_PROFILE, Math.min(mostProfile, Math.round(profileShares[kind] ? profileShares[kind] * box.h : usualHeight))) : 36;
   const keepShare = (share) => {
     const next = { ...profileShares, [kind]: share };
@@ -3493,12 +3492,12 @@ export default function TrailAnalyzer() {
   };
   // Pulled down to almost nothing it folds, pulled up from there it opens again
   const setProfileHeight = (h) => {
-    if (!wide && tile && bigPanel) setBigPanel(false); // the large panel leaves no room to share out
     if (h < LEAST_PROFILE - 24) { setProfileOpen(false); return; }
     setProfileOpen(true);
     keepShare(Math.max(LEAST_PROFILE, h) / box.h);
   };
-  const profileStrip = has && (wide ? !(box.h < 520 && tile) : !tile || tile === 'climbs') && (
+  // On a phone an open panel takes the place of the graph
+  const profileStrip = has && !(tile && (!wide || box.h < 520)) && (
     <section aria-label="Elevation profile" className={`relative z-[900] flex min-h-9 flex-col border-t border-slate-200 bg-white px-2 pt-1 ${profileShown ? '' : 'shrink-0'} ${ready ? '' : 'opacity-60'}`}
       style={{ height: profileShown ? profileHeight : undefined }}>
       <HeightHandle active={heightsKnown} height={profileHeight} max={mostProfile} turned={landscape === 'rotated'}
@@ -4577,7 +4576,7 @@ export default function TrailAnalyzer() {
       )}
       <main className={`relative flex min-h-0 flex-1 ${wide ? '' : 'flex-col'}`}>
         {wide && panel}
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col" style={!wide && panel && profileStrip && !bigPanel ? { minHeight: LEAST_MAP + profileHeight } : undefined}>
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="relative flex-1" style={{ minHeight: LEAST_MAP }}>
             <PlanHike
             key={session.key ?? session.id}

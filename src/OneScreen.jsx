@@ -45,35 +45,21 @@ export function Tile({ label, value, sub, n = null, change, warn = '', open, wid
   );
 }
 
-// What a panel on a phone keeps when the elevation profile above it is made larger, of the height
-export const LEAST_PANEL = 0.3;
-
-// The open panel: beside the map, or below it on a phone, where its title can be pulled up and down
+// The open panel: beside the map, where it has two widths, or below it on a phone, always at its full height there
 export function Panel({ title, wide, big, onBig, onClose, panelKey, children }) {
-  const from = useRef(null);
   const body = useRef(null);
   useEffect(() => { body.current?.scrollTo({ top: 0 }); }, [panelKey]);
-  const release = (e) => {
-    if (from.current === null) return;
-    const by = e.clientY - from.current;
-    from.current = null;
-    if (by < -30) onBig(true);
-    else if (by > 30) { if (big) onBig(false); else onClose(); }
-  };
   const round = 'flex h-9 w-9 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100';
   return (
     <section aria-label={title} className={`relative z-[1100] flex min-h-0 min-w-0 flex-col bg-slate-50 ${wide ? 'border-r border-slate-200' : 'rounded-t-2xl border-t border-slate-300 shadow-[0_-4px_16px_rgba(0,0,0,.12)]'}`}
-      style={wide ? { width: big ? 'max(58%, 24rem)' : 'min(46%, 25rem)' } : { height: big ? '78%' : '52%' }}>
-      <div className={`flex shrink-0 items-center gap-1 pl-4 pr-1.5 ${wide ? 'py-1' : 'touch-none pt-2.5 pb-0.5'}`}
-        {...(!wide && {
-          onPointerDown: (e) => { if (e.target.closest('button')) return; from.current = e.clientY; e.currentTarget.setPointerCapture(e.pointerId); },
-          onPointerUp: release, onPointerCancel: () => { from.current = null; },
-        })}>
-        {!wide && <span className="absolute left-1/2 top-1.5 h-1 w-10 -translate-x-1/2 rounded-full bg-slate-300" aria-hidden="true" />}
+      style={wide ? { width: big ? 'max(58%, 24rem)' : 'min(46%, 25rem)' } : { height: '78%' }}>
+      <div className="flex shrink-0 items-center gap-1 py-1 pl-4 pr-1.5">
         <h2 className="flex-1 truncate text-base font-semibold text-slate-900">{title}</h2>
-        <button type="button" className={round} onClick={() => onBig(!big)} aria-label={big ? 'Smaller panel' : 'Larger panel'} title={big ? 'Smaller' : 'Larger'}>
-          <svg viewBox="0 0 24 24" className={`h-5 w-5 ${wide ? 'rotate-90' : ''}`} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={big ? 'M6 9l6 6 6-6' : 'M6 15l6-6 6 6'} /></svg>
-        </button>
+        {wide && (
+          <button type="button" className={round} onClick={() => onBig(!big)} aria-label={big ? 'Smaller panel' : 'Larger panel'} title={big ? 'Smaller' : 'Larger'}>
+            <svg viewBox="0 0 24 24" className="h-5 w-5 rotate-90" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={big ? 'M6 9l6 6 6-6' : 'M6 15l6-6 6 6'} /></svg>
+          </button>
+        )}
         <button type="button" className={round} onClick={onClose} aria-label="Close the panel" title="Close: only the map">
           <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
         </button>
