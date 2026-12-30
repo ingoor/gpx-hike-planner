@@ -308,12 +308,12 @@ function EditableRoute({ route, positions, color, under, editing, busy, edits, o
   const tap = (e) => { if (!busy) { const m = metresAlong(route.points, e.latlng); setHeld({ route, m, at: pointAlong(route.points, m) }); } };
   return (
     <>
-      <Polyline positions={positions} pathOptions={{ color, weight: under ? 9 : 6, opacity: under ? 0.6 : 0.9 }} interactive={false} />
+      <Polyline positions={positions} className="planned-line" pathOptions={{ color, weight: under ? 9 : 6, opacity: under ? 0.6 : 0.9 }} interactive={false} />
       <Pane name="handMarks" style={{ zIndex: 425 }}><HandMarks route={route} /></Pane>
       {editing && (
       <>
       {/* A wide invisible line is easier to take hold of */}
-      <Polyline positions={positions} className="route-line" pathOptions={{ color, weight: 26, opacity: 0 }} bubblingMouseEvents={false}
+      <Polyline positions={positions} className="route-line planned-line" pathOptions={{ color, weight: 26, opacity: 0 }} bubblingMouseEvents={false}
         eventHandlers={{ mousedown: grab, click: tap }} />
       {arrows.map(({ at, icon }, i) => <Marker key={`a${i}`} position={at} icon={icon} interactive={false} keyboard={false} zIndexOffset={-1000} />)}
       {shown && (
@@ -681,6 +681,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
     let trail = result;
     while (trail && !trail.loaded) trail = trail.before;
     setError(null);
+    setUnseen(false);
     setOthers(more);
     if (!more) { forgetRoutes(); setResult(trail); setChosen(0); setNames({}); setTicks([]); setPanel('find'); }
     setProgress({ stage: 'start' });
@@ -873,6 +874,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
     remember({ all: everything });
     setFarPlace(null);
     setProgress(null);
+    setUnseen(false);
     putEverything({ form: freshForm(), result: null, chosen: 0, ticks: [], names: {}, place: '' });
   };
 
@@ -896,6 +898,10 @@ export default function PlanHike({ session, prepared, current, currentName, reco
   }, []);
 
   const lines = useMemo(() => (result?.routes ?? []).map((r) => lineOf(r.points)), [result]);
+  // The eye button: without the route the ways of the map below it can be seen. It is not kept: a plan always opens with
+  // its route, and so do a new search and a map that was cleared
+  const [unseen, setUnseen] = useState(false);
+  const routeHidden = unseen && lines.length > 0;
   const pick = (at) => { if (!editable) return; if (point === 'start') setPlaceName(''); setPoint(point, at); };
   const drag = (part) => (e) => { const p = e.target.getLatLng(); changePoints(part([p.lat, p.lng])); };
   const finishName = type === 'back' ? 'turning point' : 'finish';
@@ -950,7 +956,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
 
   return (
     <>
-      <div className={`planner-map absolute inset-0 isolate ${editable ? 'is-editing' : ''}`}>
+      <div className={`planner-map absolute inset-0 isolate ${editable ? 'is-editing' : ''} ${routeHidden ? 'route-hidden' : ''}`}>
             <MapContainer center={firstView.center} zoom={firstView.zoom} attributionControl className="h-full w-full" scrollWheelZoom>
               <Pane name="dayBands" style={{ zIndex: 390 }} />
               <Pane name="slope" style={{ zIndex: 420 }} />
@@ -959,10 +965,10 @@ export default function PlanHike({ session, prepared, current, currentName, reco
               <OfflineMap />
               {/* After a change to another type of route, a tap on an old line sets a point like anywhere else on the map */}
               {!sameType && lines.map((positions, i) => (
-                <Polyline key={`o${i}`} positions={positions} pathOptions={{ color: ROUTE_COLORS[i], weight: 4, opacity: 0.4 }} interactive={false} />
+                <Polyline key={`o${i}`} positions={positions} className="planned-line" pathOptions={{ color: ROUTE_COLORS[i], weight: 4, opacity: 0.4 }} interactive={false} />
               ))}
               {sameType && lines.map((positions, i) => i !== chosen && (
-                <Polyline key={`r${i}`} positions={positions} pathOptions={{ color: ROUTE_COLORS[i], weight: 4, opacity: 0.55 }} bubblingMouseEvents={false} eventHandlers={{ click: () => setChosen(i) }} />
+                <Polyline key={`r${i}`} positions={positions} className="planned-line" pathOptions={{ color: ROUTE_COLORS[i], weight: 4, opacity: 0.55 }} bubblingMouseEvents={false} eventHandlers={{ click: () => setChosen(i) }} />
               ))}
               {route && sameType && <EditableRoute key={`c${chosen}`} route={route} positions={lines[chosen]} color={live && lines.length === 1 ? '#0f172a' : ROUTE_COLORS[chosen]} under={live} editing={editable} busy={Boolean(editing || progress) || drawNow} edits={edits} onEdit={edit} />}
               {drawNow && !editing && !progress && <DrawLine onDraw={edit} />}
@@ -1018,6 +1024,17 @@ export default function PlanHike({ session, prepared, current, currentName, reco
                 <path d={full ? 'M6 1v5H1M10 1v5h5M6 15v-5H1M10 15v-5h5' : 'M1 6V1h5M15 6V1h-5M1 10v5h5M15 10v5h-5'} />
               </MapButton>
               {onWhole && <MapButton label="Show the whole route" onClick={onWhole}><path d="M3.6 12.4C8 12.4 4.5 7.6 8 7.6S11 3.6 12.4 3.6" /><circle cx="2.6" cy="12.6" r="1.1" fill="currentColor" stroke="none" /><circle cx="13.4" cy="3.4" r="1.1" fill="currentColor" stroke="none" /><path d="M1 5V1h4M15 11v4h-4" strokeWidth="1.6" /></MapButton>}
+              {lines.length > 0 && (
+                <div className="relative">
+                  <MapButton label={routeHidden ? 'Show the route' : 'Hide the route, to see the map below it'} onClick={() => setUnseen(!routeHidden)}>
+                    <path d="M1 8c1.7-3 4.1-4.5 7-4.5S13.3 5 15 8c-1.7 3-4.1 4.5-7 4.5S2.7 11 1 8z" strokeWidth="1.5" /><circle cx="8" cy="8" r="2" strokeWidth="1.5" />
+                    {routeHidden && <><path d="M2.5 14.5l11-13" stroke="var(--color-white)" strokeWidth="4.5" /><path d="M2.5 14.5l11-13" stroke="#dc2626" strokeWidth="1.8" /></>}
+                  </MapButton>
+                  <span role="status" className="pointer-events-none absolute left-full top-1/2 ml-1.5 -translate-y-1/2 whitespace-nowrap">
+                    {routeHidden && <span className="block rounded-full bg-slate-900/85 px-2.5 py-1 text-xs font-semibold text-white shadow">Route hidden</span>}
+                  </span>
+                </div>
+              )}
               {editable && <>
               <MapButton label="Undo" disabled={!past.length || Boolean(editing || progress)} onClick={undo}><path d="M5 2L2 5l3 3M2 5h7.5a4 4 0 0 1 0 8H6" /></MapButton>
               <MapButton label="Redo" disabled={!future.length || Boolean(editing || progress)} onClick={redo}><path d="M11 2l3 3-3 3M14 5H6.5a4 4 0 0 0 0 8H10" /></MapButton>
