@@ -10,6 +10,7 @@ export function useHelpTips() {
   return {
     ...state,
     toggle: () => change(({ on }) => ({ on: !on, closed: [] })),
+    hide: () => change((old) => ({ ...old, on: false })),
     close: useCallback((ids) => change((old) => ({ ...old, closed: [...new Set([...old.closed, ...ids])] })), [change]),
   };
 }
@@ -50,7 +51,7 @@ const LOOK_MS = 250;
 const RING = 4; // px around the element
 
 // screen: see helpTips.js. paused: something is loading. turned: the app is drawn turned by 90 degrees (theme.js)
-export default function HelpTips({ tips: { on, closed, close }, screen: { tile, has, comparing, touch, byItself }, paused, turned }) {
+export default function HelpTips({ tips: { on, closed, close, hide }, screen: { tile, has, comparing, touch, byItself }, paused, turned }) {
   const layer = useRef(null);
   const bubble = useRef(null);
   const current = useRef(null); // { id, el } of the tip shown now
@@ -115,26 +116,32 @@ export default function HelpTips({ tips: { on, closed, close }, screen: { tile, 
 
   if (!active) return null;
   const at = visible && placeTip(visible.target, size, visible.room);
+  // Fixed colours, the same in dark mode, and the rest of the screen darker: the box must stand out from the app below it.
+  // The dark part does not block anything
   return createPortal(
     <div ref={layer} className={`no-print pointer-events-none fixed inset-0 z-[3500] ${turned ? 'force-landscape !overflow-hidden' : ''}`}>
       {visible && (
         <>
-          <span aria-hidden="true" className="absolute rounded-xl border-[3px] border-amber-500 shadow-[0_0_0_3px_rgba(255,255,255,.7)]"
+          <span aria-hidden="true" className="absolute rounded-xl border-[3px] border-[#fbbf24] shadow-[0_0_0_200vmax_rgba(15,23,42,.4)]"
             style={{ left: visible.target.left - RING, top: visible.target.top - RING, width: visible.target.width + 2 * RING, height: visible.target.height + 2 * RING }} />
           <div ref={bubble} key={id} role="dialog" aria-label={`Help: ${visible.tip.title}`} style={at}
-            className="help-tip pointer-events-auto absolute w-72 max-w-[calc(100%-16px)] rounded-2xl border border-slate-300 bg-white p-3 text-sm text-slate-800 shadow-xl">
+            className="help-tip pointer-events-auto absolute w-72 max-w-[calc(100%-16px)] rounded-2xl border-2 border-[#fbbf24] bg-[#1e3a8a] p-3 text-sm text-[#fff] shadow-2xl">
             <div className="flex items-start gap-2">
-              <p className="min-w-0 flex-1 font-semibold text-slate-900">{visible.tip.title}</p>
-              <button type="button" aria-label="Close this tip" onClick={() => close([id])} className="-mr-1.5 -mt-1.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100">
+              <p className="min-w-0 flex-1 text-base font-semibold">{visible.tip.title}</p>
+              <button type="button" aria-label="Close this tip" onClick={() => close([id])} className="-mr-1.5 -mt-1.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg hover:bg-[#fff]/15">
                 <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
               </button>
             </div>
             <p className="mt-0.5" aria-live="polite">{visible.tip.text}</p>
             <div className="mt-2 flex items-center justify-between gap-2">
               {visible.rest.length > 0
-                ? <button type="button" className="py-1.5 text-xs text-slate-600 underline" onClick={() => close([id, ...visible.rest])}>Skip {visible.tip.group} ({visible.rest.length + 1})</button>
-                : <span className="text-xs text-slate-500">{visible.tip.group}</span>}
-              <button type="button" className="shrink-0 rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-700" onClick={() => close([id])}>{visible.rest.length > 0 ? 'Next' : 'Got it'}</button>
+                ? <button type="button" className="py-1.5 text-left text-xs underline" onClick={() => close([id, ...visible.rest])}>Skip {visible.tip.group} ({visible.rest.length + 1})</button>
+                : <span className="text-xs text-[#dbeafe]">{visible.tip.group}</span>}
+              <button type="button" className="shrink-0 rounded-lg bg-[#fbbf24] px-4 py-1.5 font-semibold text-[#0f172a] hover:bg-[#fcd34d]" onClick={() => close([id])}>{visible.rest.length > 0 ? 'Next' : 'Got it'}</button>
+            </div>
+            <div className="mt-2 border-t border-[#fff]/30 pt-1.5 text-xs">
+              <button type="button" className="py-1 font-semibold underline" onClick={hide}>Hide all tooltips for now</button>
+              <p className="text-[#dbeafe]">You can always switch them on again in the menu ☰ at the top right.</p>
             </div>
           </div>
         </>
