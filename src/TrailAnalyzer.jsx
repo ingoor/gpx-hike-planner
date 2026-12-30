@@ -1651,6 +1651,8 @@ export default function TrailAnalyzer() {
   };
   const data = analysis?.points ?? [];
   const s = analysis?.stats;
+  const [measured, setMeasured] = useState(null); // [{ km, elevation }]: the ends of the measuring tape that lie on the trail
+  const trailToMeasure = useMemo(() => (analysis ? { points: analysis.points, heights: hasHeights(analysis) } : null), [analysis]);
   const hoverPoint = hover && data[hover.index] ? data[hover.index] : null;
 
   const handleMapHover = useCallback((index) => {
@@ -3490,6 +3492,12 @@ export default function TrailAnalyzer() {
                 );
 
   // ---------- One screen: the elevation profile below the map ----------
+  // Side of a measured point for its height: away from the other one, but inside the graph
+  const measuredSide = (p, other) => {
+    const [from, to] = profZoom ?? [0, s.totalDistance];
+    const at = (p.km - from) / (to - from);
+    return at < 0.12 ? 'right' : at > 0.88 ? 'left' : other && other.km < p.km ? 'right' : 'left';
+  };
   const heightsKnown = has && hasHeights(analysis);
   const kind = wide ? 'wide' : 'narrow';
   const usualHeight = Math.max(118, Math.min(230, Math.round(box.h * (wide ? 0.25 : 0.19))));
@@ -3682,6 +3690,12 @@ export default function TrailAnalyzer() {
                       label={{ value: `${hoverPoint.distance.toFixed(2)} km · ${hoverPoint.elevation.toFixed(0)} m`, position: hoverPoint.distance < s.totalDistance * 0.1 ? 'right' : hoverPoint.distance > s.totalDistance * 0.9 ? 'left' : 'top', fontSize: 12 }}
                     />
                   )}
+                  {/* The two points measured between on the map */}
+                  {ready && measured?.length === 2 && <ReferenceArea x1={Math.min(measured[0].km, measured[1].km)} x2={Math.max(measured[0].km, measured[1].km)} fill="#facc15" fillOpacity={0.25} ifOverflow="hidden" />}
+                  {ready && measured?.map((p, i) => (
+                    <ReferenceDot key={`measured-${i}`} x={p.km} y={p.elevation} r={6} fill="#facc15" stroke="#0f172a" strokeWidth={2}
+                      label={{ value: `${Math.round(p.elevation)} m`, position: measuredSide(p, measured[1 - i]), fontSize: 12, fontWeight: 700, fill: 'currentColor' }} />
+                  ))}
                 </LineChart>
               </ResponsiveContainer>
             </div>
@@ -4628,6 +4642,9 @@ export default function TrailAnalyzer() {
             full={full}
             onFull={setFull}
             onWhole={has ? showWhole : null}
+            trail={trailToMeasure}
+            trailRange={profZoom}
+            onMeasure={setMeasured}
             offlineButton={ready && shownPlan && <OfflineButton plan={shownPlan} offline={offline} online={online} onDrop={dropOffline} onUpdate={refreshData} />}
             overlays={mapOverlays}
             layers={mapLayers}
