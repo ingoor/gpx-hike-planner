@@ -145,6 +145,7 @@ const GROUPS = [
   ['Hike plan parameters', [
     ['paramSet', 'Parameter sets', 'Save the values below under a name and choose them again for a later hike.', { at: '#paramSet' }],
     ['movingSpeed', 'Moving speed', 'Your speed on flat ground without breaks. Slopes and your pack are added by the app.', { at: '#movingSpeed' }],
+    ['waySpeed', 'Speed by path type', 'Footpaths are slower than dirt roads and paved ways. The app finds the path types on the map.', { at: '#waySpeed0' }],
   ]],
   ['Share', [
     ['share-link', 'Link', 'Whoever has the link can open this plan, but not change yours.'],

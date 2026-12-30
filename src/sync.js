@@ -45,6 +45,7 @@ function keepData(plan, mine) {
     resupply: newer(plan.resupply, mine.resupply),
     net: old && last ? { ...last, weather: { ...old.weather, ...last.weather }, countries: { ...old.countries, ...last.countries } } : last ?? old ?? null,
     heights: plan.heights ?? mine.heights ?? null,
+    ways: plan.ways ?? mine.ways ?? null,
   };
 }
 

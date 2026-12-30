@@ -2,7 +2,7 @@
 // length or the time available. Pure calculation, so it can be tested without a browser.
 
 import {
-  DIFFICULTIES, besideItself, createWalked, edgesBeside, closedAlong, closedAt, cutTurnBack, drawRoute, edgeClimbs, edgeCosts, editRoute, fromTrack, isFootpath, isTooHard, isWanted, loopParts, marksOf, measure, metres, pieceLength, placeAt, placeOnLoops, placesNear, pointAt, realLoops, reversePieces, roundTrips, route, routeLine, routeNotes, sharedLength, simplify, snap, splitAt, tidyLoop, toTrack, trailheads, trimSpurs, vertexPlace, viaEnd, viaMover, viaStart, wayToLoops, withDrawn,
+  DIFFICULTIES, besideItself, createWalked, edgesBeside, closedAlong, closedAt, cutTurnBack, drawRoute, edgeClimbs, edgeCosts, editRoute, fromTrack, isFootpath, isTooHard, isWanted, loopParts, marksOf, measure, metres, pieceLength, placeAt, placeOnLoops, placesNear, pointAt, realLoops, reversePieces, roundTrips, route, routeLine, routeNotes, sharedLength, simplify, snap, splitAt, tidyLoop, toTrack, trailheads, trimSpurs, vertexPlace, viaEnd, viaMover, viaStart, wayToLoops, waysOfRoute, withDrawn,
 } from './router.js';
 import { profile, samplePlaces } from './elevation.js';
 import { drawTrack, editTrack, trackRoute } from './trackEdit.js';
@@ -222,10 +222,11 @@ export function bestOrders(a, stops, b, count, far = null) {
 const finish = (g, pieces, ctx) => {
   const line = routeLine(g, pieces);
   if (line.length < 2) return null;
+  const ways = waysOfRoute(g, pieces);
   const places = samplePlaces(line);
   const heights = ctx.heightAt ? places.map((p) => ctx.heightAt(p.lat, p.lon)) : null;
   const tooHard = pieces.reduce((m, x) => m + (isTooHard(g.ways[g.eWay[x.e]], ctx.hardest) ? pieceLength(g, x) : 0), 0);
-  return { pieces, line, tooHard, loud: loudAlong(g, line), ...measure(g, pieces), ...profile(line, places, heights?.includes(null) ? null : heights, ctx.pace) };
+  return { pieces, line, tooHard, loud: loudAlong(g, line), ...measure(g, pieces), ways, ...profile(line, places, heights?.includes(null) ? null : heights, ctx.pace, ways) };
 };
 
 // Metres on roads above what the person allows (roads: metres, 'min' = as little as possible, or null = roads do not matter)
@@ -959,7 +960,7 @@ export function describe(g, r, req) {
   const { notes, trails } = routeNotes(g, r.pieces);
   return {
     ...wildOf(g, r, req), towns: townsOf(g, r, req),
-    points: r.points, km: r.km, up: r.up, down: r.down, hours: r.hours,
+    points: r.points, km: r.km, up: r.up, down: r.down, hours: r.hours, ways: r.ways,
     roadM: r.road, crossingM: r.crossing, bigRoadM: r.big, pathM: r.path, ungradedM: r.ungraded, hardest: r.hardest, markedM: r.marked, unknownM: r.unknown, repeatM: r.repeat,
     overRoadM: leastRoad(req) ? 0 : overRoad(r, req), overUpM: overClimb(r, req), tooHardM: r.tooHard,
     overKm: Boolean(req.limit.km && r.km > req.limit.km * 1.0001), overTime: Boolean(req.limit.hours && r.hours > req.limit.hours * 1.0001),

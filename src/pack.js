@@ -6,6 +6,7 @@
 // same energy output as without the pack, and solve for the slower speed that costs the same.
 
 import { gradeSpeedFactor } from './timing.js';
+import { slowerBy } from './surface.js';
 
 // Ingo's latest Garmin Index S2 weight (16 Dec 2026)
 export const BODY_WEIGHT_DEFAULT_KG = 88.8;
@@ -87,25 +88,30 @@ export function sharedSlowdown(speedKmh, packKg, bodyKg, slowdown = null) {
   return { speed: speedKmh, pack: packKg, by: Array.from({ length: 241 }, (_, i) => { const v = speeds(i / 2 - 60); return Math.round((v.loaded / v.walk) * 10000); }) };
 }
 
-// Moving time over a trail, by the steepness of each piece and the pack.
+// Moving time over a trail, by the steepness of each piece, the kind of way and the pack.
 // points: [{ distance (km) }], slopes[i]: grade in percent for line i -> i+1, null across gaps.
 // speedKmh: moving speed on flat ground without a pack.
-// Returns { movingAt (hours at each point), hours, gradeFactor and packFactor (>= 1: how much steepness and
-// pack make the moving time longer) }.
-export function movingProfile(points, slopes, speedKmh, packKg, bodyKg, slowdown = null) {
+// ways, waySpeeds: the kinds of way along the trail and the speed on each, see surface.js, or null.
+// Returns { movingAt (hours at each point), hours, gradeFactor, wayFactor and packFactor (how much steepness, the
+// kinds of way and the pack make the moving time longer: 1 = not) }.
+export function movingProfile(points, slopes, speedKmh, packKg, bodyKg, slowdown = null, ways = null, waySpeeds = null) {
   const speeds = gradeSpeeds(speedKmh, packKg, bodyKg, slowdown);
+  const slower = slowerBy(ways, waySpeeds, points[points.length - 1]?.distance ?? 0);
   let flat = 0;
+  let steep = 0;
   let walk = 0;
   let loaded = 0;
   const movingAt = points.map((p, i) => {
     const d = i > 0 ? p.distance - points[i - 1].distance : 0;
     if (d > 0) {
       const v = speeds(slopes[i - 1] ?? 0);
+      const f = slower(points[i - 1].distance, p.distance);
       flat += d / speedKmh;
-      walk += d / v.walk;
-      loaded += d / v.loaded;
+      steep += d / v.walk;
+      walk += (f * d) / v.walk;
+      loaded += (f * d) / v.loaded;
     }
     return loaded;
   });
-  return { movingAt, hours: loaded, gradeFactor: flat > 0 ? walk / flat : 1, packFactor: walk > 0 ? loaded / walk : 1 };
+  return { movingAt, hours: loaded, gradeFactor: flat > 0 ? steep / flat : 1, wayFactor: steep > 0 ? walk / steep : 1, packFactor: walk > 0 ? loaded / walk : 1 };
 }

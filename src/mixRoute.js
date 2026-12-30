@@ -1,5 +1,6 @@
 // Best of both (Compare tab): where two routes meet, the branches between those places, and one new route
 // made of the branches chosen. No React, so it can be tested on its own.
+import { joinParts, sliceParts } from './surface.js';
 import { analyzePointGroups } from './trail.js';
 import { SAME_PATH_M, indexFrom } from './compare.js';
 
@@ -145,11 +146,13 @@ export function cutTrail(points, [from, to]) {
 // One route from the branches chosen. picks[i]: 'a' or 'b' for branch i. Where the routes run together it follows A.
 // The two files can give the same place a different height; a branch of B is raised or lowered so that it joins
 // A without a step, which would count as climbing.
-export function mixRoutes(ptsA, ptsB, branches, picks) {
+// ways: { a, b } the kinds of way along both, see surface.js; the new route has them when both are known.
+export function mixRoutes(ptsA, ptsB, branches, picks, ways = {}) {
   const parts = [];
+  const walked = []; // the parts as [side, from km, to km]
   let km = 0; // along A
   branches.forEach((branch, i) => {
-    if (branch.a[0] > km) parts.push(cutTrail(ptsA, [km, branch.a[0]]));
+    if (branch.a[0] > km) { parts.push(cutTrail(ptsA, [km, branch.a[0]])); walked.push(['a', km, branch.a[0]]); }
     if (picks[i] === 'b') {
       const cut = cutTrail(ptsB, branch.b);
       const step = (end) => placeAt(ptsA, branch.a[end]).elevation - placeAt(ptsB, branch.b[end]).elevation;
@@ -158,11 +161,12 @@ export function mixRoutes(ptsA, ptsB, branches, picks) {
       const rise = branch.kind === 'end' ? before : after;
       const length = branch.b[1] - branch.b[0] || 1;
       parts.push(cut.map((p) => ({ ...p, elevation: p.elevation + before + ((rise - before) * (p.km - branch.b[0])) / length })));
-    } else if (branch.a[1] > branch.a[0]) parts.push(cutTrail(ptsA, branch.a));
+      walked.push(['b', ...branch.b]);
+    } else if (branch.a[1] > branch.a[0]) { parts.push(cutTrail(ptsA, branch.a)); walked.push(['a', ...branch.a]); }
     km = branch.a[1];
   });
   const total = ptsA[ptsA.length - 1].distance;
-  if (total > km) parts.push(cutTrail(ptsA, [km, total]));
+  if (total > km) { parts.push(cutTrail(ptsA, [km, total])); walked.push(['a', km, total]); }
 
   // A gap inside one of the files stays a gap; the joins between the parts do not become gaps
   const groups = [[]];
@@ -173,7 +177,16 @@ export function mixRoutes(ptsA, ptsB, branches, picks) {
     if (last && last.lat === p.lat && last.lon === p.lon) return;
     group.push({ lat: p.lat, lon: p.lon, elevation: p.elevation, time: null });
   }));
-  return analyzePointGroups(groups);
+  const out = analyzePointGroups(groups);
+  if (out && ways.a && ways.b) {
+    let m = 0;
+    out.ways = joinParts(walked.flatMap(([side, from, to]) => {
+      const start = m;
+      m += (to - from) * 1000;
+      return sliceParts(ways[side], from * 1000, to * 1000).map(([kind, end]) => [kind, start + end]);
+    }));
+  }
+  return out;
 }
 
 const esc = (v) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
