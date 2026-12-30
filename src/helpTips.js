@@ -98,6 +98,7 @@ const GROUPS = [
     ['Steepness', 'Steepness', 'How much of each route is flat, steep or very steep.'],
     ['Days Side by Side', 'Days side by side', 'The hiking days of each route next to each other.'],
     ['compare-keep', 'Continue with one', 'Made up your mind? Keeps that route and removes the others.'],
+    ['compare-pdf', 'Share as PDF', 'A page with all routes and a page for each one, for hikers who do not use this app. You can add a comment.'],
     ['compare-back', 'Back to the map', 'Closes the comparison. Your plans stay as they are.'],
   ].map(([id, title, text, more]) => [id, title, text, { ...more, when: (x) => x.comparing }])],
   ['Top bar', [
@@ -145,6 +146,9 @@ const GROUPS = [
     ['share-file', 'Plan file', 'The whole plan as a file. Other map apps can open it as a normal GPX trail.'],
     ['exportFileName', 'File name', 'The name of the GPX file. Load it on a watch or in another map app.', { at: '#exportFileName' }],
     ['report', 'Save as PDF', 'This is your plan on paper. Choose “Save as PDF” as the printer, or print it.'],
+  ]],
+  ['Comparison as PDF', [
+    ['pdf-comment', 'Your comment', 'Say which route you prefer and why. It stands at the top of the first page.'],
   ]],
   ['Your data', [
     ['data-Sync between devices', 'Sync between devices', 'Pair your phone and computer once. Saved plans are then the same on both, and only your devices can read them.'],

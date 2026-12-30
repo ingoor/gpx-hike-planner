@@ -163,3 +163,9 @@ export function waterCovers(line, points) {
   if (!line?.length) return false;
   return samplePoints(points).every((p) => line.some((q) => metresApart(p, q) <= WATER_SEARCH_M - 2000));
 }
+
+// Colours of the water points on the map, the profile and in the PDFs
+export const WATER_POINT_COLOR = { true: '#0284c7', false: '#9ca3af', null: '#38bdf8' };
+// Points with a confidence are coloured by it; only lists saved with older plans have none
+export const CONFIDENCE_COLOR = { confirmed: '#0284c7', likely: '#38bdf8', possible: '#f59e0b' };
+export const waterColor = (wp) => (wp.confidence && wp.drinkable !== false ? CONFIDENCE_COLOR[wp.confidence] : WATER_POINT_COLOR[wp.drinkable]);
