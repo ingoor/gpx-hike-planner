@@ -849,7 +849,8 @@ export default function PlanHike({ session, prepared, current, currentName, reco
   };
   const goOn = (to) => { if (outdated) setAsking(to); else leave(); };
   const canGoOn = Boolean(route) && !editing && !progress;
-  useEffect(() => { onShown(route ?? null, canGoOn); }, [route, canGoOn, onShown]);
+  const picked = picks.length > 1 ? picks.length : 0;
+  useEffect(() => { onShown(route ?? null, canGoOn, picked); }, [route, canGoOn, picked, onShown]);
   useImperativeHandle(ref, () => ({ goOn, choose: setChosen }));
 
   // ---------- Live: every route shown gets its results at once ----------

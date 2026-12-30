@@ -7,7 +7,13 @@ import OfflineButton from './OfflineButton.jsx';
 import { BackupFile } from './YourData.jsx';
 
 const ICON = { viewBox: '0 0 24 24', className: 'w-5 h-5', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true };
-export const Bookmark = ({ filled }) => <svg {...ICON} fill={filled ? 'currentColor' : 'none'}><path d="M6 4h12v16l-6-4-6 4z" /></svg>;
+// offline: with a check mark, because the plan is also available offline
+export const Bookmark = ({ filled, offline = false }) => (
+  <svg {...ICON} className={offline ? 'w-6 h-6' : ICON.className} fill={filled ? 'currentColor' : 'none'}>
+    <path d={offline ? 'M4.5 3h15v18L12 16.5 4.5 21z' : 'M6 4h12v16l-6-4-6 4z'} />
+    {offline && <path d="M8.3 9.8l2.7 2.7 4.8-5.2" fill="none" className={filled ? 'stroke-white' : ''} strokeWidth="2.2" />}
+  </svg>
+);
 const SMALL = 'px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40';
 
 // ticked: ids of the plans to compare, or null when there is nothing to compare with
@@ -37,7 +43,7 @@ function PlanRow({ plan: p, busy, paired, ticked, onTick, onOpen, onKeep, onDele
         </button>
         <button type="button" data-help="plan-keep" className={`px-3 py-3 hover:text-emerald-700 ${p.saved ? 'text-emerald-600' : 'text-slate-400'}`} disabled={busy}
           onClick={() => onKeep(p.id, !p.saved)} aria-label={p.saved ? `Move ${name} back to Recent` : `Keep ${name} in Saved`} title={p.saved ? 'Move back to Recent' : 'Keep in Saved'}>
-          <Bookmark filled={p.saved} />
+          <Bookmark filled={p.saved} offline={Boolean(offline.areas[p.id]?.done)} />
         </button>
         <button type="button" data-help="plan-delete" className="pl-2 pr-4 py-3 text-slate-400 hover:text-red-600" disabled={busy}
           onClick={() => (p.saved ? setAsking(true) : onDelete(p.id))} aria-label={`Delete ${name}`} title="Delete">
