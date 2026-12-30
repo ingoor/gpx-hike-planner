@@ -2,10 +2,11 @@
 // length or the time available. Pure calculation, so it can be tested without a browser.
 
 import {
-  DIFFICULTIES, besideItself, createWalked, closedAlong, closedAt, cutTurnBack, drawRoute, edgeClimbs, edgeCosts, editRoute, fromTrack, isFootpath, isTooHard, isWanted, loopParts, marksOf, measure, metres, pieceLength, placeOnLoops, placesNear, pointAt, realLoops, reversePieces, roundTrips, route, routeLine, routeNotes, sharedLength, simplify, snap, tidyLoop, toTrack, trailheads, trimSpurs, vertexPlace, wayToLoops, withDrawn,
+  DIFFICULTIES, besideItself, createWalked, edgesBeside, closedAlong, closedAt, cutTurnBack, drawRoute, edgeClimbs, edgeCosts, editRoute, fromTrack, isFootpath, isTooHard, isWanted, loopParts, marksOf, measure, metres, pieceLength, placeAt, placeOnLoops, placesNear, pointAt, realLoops, reversePieces, roundTrips, route, routeLine, routeNotes, sharedLength, simplify, snap, splitAt, tidyLoop, toTrack, trailheads, trimSpurs, vertexPlace, viaEnd, viaMover, viaStart, wayToLoops, withDrawn,
 } from './router.js';
 import { profile, samplePlaces } from './elevation.js';
 import { drawTrack, editTrack, trackRoute } from './trackEdit.js';
+import { LOUD_RATE, TOWN, TOWN_RATE, longestShare, loudAlong, loudEdges, loudMetres, townAt, townStretches, wildFigures, wildLevel } from './wild.js';
 
 export const ROUTES_SHOWN = 3;
 const LOOP_SEARCH_MS = 25000;
@@ -31,14 +32,135 @@ const hasAim = (req) => Boolean(req.limit.km || req.limit.hours);
 
 // Costs of all ways. road: how much dearer a road is than a trail. With a maximum climb, going up costs extra;
 // ways of routes the person has seen already cost more, when they ask for others.
-function costsOf(g, req, ctx, road, big = road * 2, hilly = 1) {
+// wild: how strongly loud places are avoided with "Wild route" on, 0 = not at all
+function costsOf(g, req, ctx, road, big = road * 2, hilly = 1, wild = 1) {
   const costs = edgeCosts(g, { kinds: req.kinds, hardest: DIFFICULTIES[req.difficulty], footpaths: req.footpaths, road, big });
   if (req.limit.up && ctx.heightAt) {
     ctx.climbs ??= edgeClimbs(g, ctx.heightAt);
     for (let e = 0; e < g.nE; e++) costs.cost[e] += ctx.climbs[e] * CLIMB_COST * hilly;
   }
-  return (ctx.seen ?? []).reduce((c, pieces) => dearer(c, pieces, 2.5), costs);
+  return (ctx.seen ?? []).reduce((c, pieces) => dearer(c, pieces, 2.5), wilder(g, req, costs, wild));
 }
+// The same costs, with a price on every metre in loud places: so many metres of detour is it worth to go around them
+function wilder(g, req, costs, share = 1) {
+  const level = wildLevel(req);
+  return level && share ? pricier(g, costs, level.mask, share) : costs;
+}
+function pricier(g, { cost, min }, mask, share = 1) {
+  const town = loudEdges(g, TOWN);
+  const other = mask & ~TOWN ? loudEdges(g, mask & ~TOWN) : null;
+  return { cost: cost.map((c, e) => c + share * (TOWN_RATE * (town[e] ?? 0) + (other ? LOUD_RATE * (other[e] ?? 0) : 0))), min };
+}
+// How strictly the search tries to avoid loud places. The strictest way is often too long; the best one that is not wins
+const STRICT = [1, 0.4, 0.15, 0.05, 0.02];
+// What the places that "Wild route" avoids count on a route, in metres of detour; 0 when it is off
+const avoided = (r, req) => { const level = wildLevel(req); return level ? TOWN_RATE * loudMetres(r.loud, TOWN) + LOUD_RATE * loudMetres(r.loud, level.mask & ~TOWN) : 0; };
+// Smaller is better. roadRate: how many metres of detour a metre of road above the limit is worth
+const wildValue = (r, req, roadRate) => r.length * comfort(r, req) + avoided(r, req) + roadRate * (overRoad(r, req) + r.tooHard);
+const MORE_TOWN_M = 500;
+const notTooLong = (r, base, req) => r === base || r.length <= base.length * longestShare(req) + 1;
+// Of the routes found with "Wild route", those within the accepted detour, the best first. base: the route the search
+// takes without it
+function wildest(list, base, req, roadRate) {
+  const over = (r) => Math.max(0, used(r, req.limit) - 1);
+  const sorted = list.filter((r) => notTooLong(r, base, req)).sort((a, b) => over(a) - over(b) || wildValue(a, req, roadRate) - wildValue(b, req, roadRate));
+  // Another one with clearly more town is only worth a look when it is clearly shorter
+  const [best] = sorted;
+  const town = (r) => loudMetres(r.loud, TOWN);
+  return sorted.filter((r) => r === best || town(r) < town(best) + MORE_TOWN_M || r.length < 0.95 * best.length);
+}
+
+// ---------- Around one town ----------
+const REACHES = [500, 2000, Infinity]; // how far before and behind the town the route may leave its way
+const ownPoints = (req) => [req.start, ...req.waypoints, req.finish].filter(Boolean);
+// The pieces and vias that belong together: of an out and back route only the way out
+const halfOf = (r) => r.half ?? r.pieces;
+const stretches = (g, r, req) => townStretches(g, r.half ? routeLine(g, r.half) : r.line, ownPoints(req), metres);
+const townM = (g, pieces) => loudMetres(loudAlong(g, routeLine(g, pieces)), TOWN);
+const LOOP_PART = 0.4; // a way around may replace at most this share of a loop
+const MOSTLY = 0.7; // a way around has to save at least this share of the town
+
+// The shortest way around one town on a route that keeps all points set and does not go back over its own way:
+// { pieces, vias, extra (metres longer) } or null. town: { lo, hi, m } from townStretches; costs: with towns made dear
+function aroundTown(g, r, town, costs) {
+  const pieces = halfOf(r);
+  const vias = r.vias ?? [];
+  const total = piecesLength(g, pieces);
+  if (vias.some((v) => viaEnd(v) > town.lo && viaStart(v) < town.hi)) return null;
+  const prev = vias.filter((v) => viaEnd(v) <= town.lo).reduce((m, v) => Math.max(m, viaEnd(v)), 0);
+  const next = vias.filter((v) => viaStart(v) >= town.hi).reduce((m, v) => Math.min(m, viaStart(v)), total);
+  const [first, end] = [pieces[0], pieces[pieces.length - 1]];
+  const loop = metres(...pointAt(g, first.e, first.from), ...pointAt(g, end.e, end.to)) < 50;
+  const before = { town: townM(g, pieces), again: again(g, pieces) };
+  let best = null;
+  let last = null;
+  for (const reach of REACHES) {
+    const lo = Math.max(prev, town.lo - reach); const hi = Math.min(next, town.hi + reach);
+    if (last && last[0] === lo && last[1] === hi) break;
+    // Between two places close together on a loop the shortest way would cut the loop off
+    if (loop && hi - lo > LOOP_PART * total) break;
+    last = [lo, hi];
+    const head = [...splitAt(g, pieces, lo)[0]];
+    const tail = [...splitAt(g, pieces, hi)[1]];
+    const [from, until] = [placeAt(g, pieces, lo), placeAt(g, pieces, hi)];
+    if (!from || !until) continue;
+    const mid = route(g, from, until, costs, walkedOver(g, [head, tail]), AGAIN)?.filter((x) => x.from !== x.to);
+    if (!mid) continue;
+    // Not at a point set by the person: the route has to touch it
+    if (lo > prev) cutTurnBack(head, mid);
+    if (hi < next) cutTurnBack(mid, tail);
+    const out = [...head, ...mid, ...tail];
+    const length = piecesLength(g, out);
+    if (!out.length || (best && length >= best.length) || townM(g, out) > before.town - MOSTLY * town.m || again(g, out) > before.again + 30) continue;
+    const move = viaMover(length - total);
+    best = { length, pieces: out, vias: vias.map((v) => (viaStart(v) >= town.hi ? move(v) : v)) };
+  }
+  return best && { pieces: best.pieces, vias: best.vias, extra: best.length - total };
+}
+const put = (g, r, { pieces, vias }, req, ctx) => {
+  const done = finish(g, req.type === 'back' ? [...pieces, ...reversePieces(pieces)] : pieces, ctx);
+  return done && { ...r, ...done, ...(r.half && { half: pieces }), vias, plain: false, beside: Math.max(0, besideItself(done.line) - 2 * done.repeat) };
+};
+// What a way around a town costs is found with the person's settings, but with every town avoided
+const aroundCosts = (g, req, ctx) => pricier(g, req.inOrder ? directCosts(g, ctx) : costsOf(g, { ...req, wild: 0 }, ctx, roadFactors(req)[0]), TOWN | (wildLevel(req)?.mask ?? 0));
+
+// Leads a route around one town after the other, first where a metre of town costs the least detour, as long as the
+// route stays within the accepted detour (`fits`). A search with one strictness for all towns can miss this.
+async function aroundTowns(g, r, req, ctx, costs, roadRate, fits) {
+  let now = r;
+  for (let step = 0; step < 8; step++) {
+    let best = null;
+    for (const town of stretches(g, now, req)) {
+      if (town.own || town.m < 30) continue;
+      await ctx.tick();
+      const way = aroundTown(g, now, town, costs);
+      if (!way) continue;
+      const price = way.extra / town.m;
+      if (best && price >= best.price) continue;
+      const next = put(g, now, way, req, ctx);
+      if (next && fits(next) && wildValue(next, req, roadRate) < wildValue(now, req, roadRate) - 1) best = { price, next };
+    }
+    if (!best) break;
+    now = best.next;
+  }
+  return now;
+}
+const IMPROVED = 3; // the best routes that are looked at again this way
+async function improve(g, list, base, req, ctx, roadRate) {
+  const costs = aroundCosts(g, req, ctx);
+  const over = (r) => Math.max(1, used(r, req.limit));
+  const better = new Map(); // route → the better one made of it
+  for (const r of list.slice(0, IMPROVED)) {
+    // A loop that uses up the wanted length has to go on doing so
+    const least = hasAim(req) && req.type === 'loop' ? Math.min(used(r, req.limit), LOOP_FULL) : 0;
+    const x = await aroundTowns(g, r, req, ctx, costs, roadRate, (y) => (!base || notTooLong(y, base, req)) && used(y, req.limit) <= over(r) + 1e-6 && used(y, req.limit) >= least);
+    if (x !== r) better.set(r, x);
+  }
+  return better;
+}
+
+// Whether the route found without "Wild route" is worth showing beside the others: clearly shorter
+const worthBase = (base, out) => out.length > 0 && !out.includes(base) && base.length < 0.95 * Math.min(...out.map((r) => r.length));
 const CLIMB_COST = 12; // metres of detour for each metre of climb saved
 
 // The same costs, but higher on the ways of one route
@@ -103,7 +225,7 @@ const finish = (g, pieces, ctx) => {
   const places = samplePlaces(line);
   const heights = ctx.heightAt ? places.map((p) => ctx.heightAt(p.lat, p.lon)) : null;
   const tooHard = pieces.reduce((m, x) => m + (isTooHard(g.ways[g.eWay[x.e]], ctx.hardest) ? pieceLength(g, x) : 0), 0);
-  return { pieces, line, tooHard, ...measure(g, pieces), ...profile(line, places, heights?.includes(null) ? null : heights, ctx.pace) };
+  return { pieces, line, tooHard, loud: loudAlong(g, line), ...measure(g, pieces), ...profile(line, places, heights?.includes(null) ? null : heights, ctx.pace) };
 };
 
 // Metres on roads above what the person allows (roads: metres, 'min' = as little as possible, or null = roads do not matter)
@@ -134,6 +256,62 @@ function distinct(g, list, steps) {
   return out;
 }
 
+// ---------- Never the same way twice ----------
+// Going back the way one came is only for places that have no other way out. So a metre walked again, or right beside the
+// way before, counts as much as this many metres of detour: enough to rule it out, but not for a bridge both ways need
+const AGAIN = 30;
+const AGAIN_PASSES = 4;
+
+// What the route has walked on these parts of it, and what lies right beside them
+function walkedOver(g, parts) {
+  const walked = createWalked(g);
+  for (const part of parts) if (part?.length) { walked.add(part); for (const e of edgesBeside(g, part)) { walked.edges[e] = 1; walked.parts.delete(e); } }
+  return walked;
+}
+
+// The ways from each place to the next as pieces, one list per leg, or null when a place cannot be reached
+function legsThrough(g, places, costs) {
+  const ends = places.slice(1).map((b, i) => [places[i], b]);
+  const alone = ends.map(([a, b]) => route(g, a, b, costs)?.filter((x) => x.from !== x.to));
+  if (alone.some((x) => !x)) return null;
+  if (alone.length < 2 || again(g, alone.flat()) < 1) return alone;
+  const off = (i, others) => {
+    return route(g, ...ends[i], costs, walkedOver(g, others), AGAIN).filter((x) => x.from !== x.to);
+  };
+  const value = (legs) => legs.flat().reduce((sum, x) => sum + (pieceLength(g, x) / (g.eLen[x.e] || 1)) * costs.cost[x.e], 0) + AGAIN * again(g, legs.flat());
+  const same = (a, b) => a.length === b.length && a.every((x, i) => x.e === b[i].e && x.from === b[i].from && x.to === b[i].to);
+  let best = null;
+  // One leg after the other keeps off those before it, from the start and from the end; then each one is looked at again
+  // with all others known, because an early leg can take the only way that a later one needs
+  const forward = ends.map((_, i) => i);
+  for (const order of [forward, [...forward].reverse()]) {
+    const legs = ends.map(() => null);
+    for (const i of order) legs[i] = off(i, legs);
+    for (let pass = 0, changed = true; changed && pass < AGAIN_PASSES; pass++) {
+      changed = false;
+      for (const i of order) {
+        const leg = off(i, legs.filter((_, k) => k !== i));
+        if (!same(leg, legs[i])) { legs[i] = leg; changed = true; }
+      }
+    }
+    const v = value(legs);
+    if (!best || v < best.v) best = { v, legs };
+  }
+  return best.legs;
+}
+// Metres of a route that go back over its own way, or right beside it
+function again(g, pieces) {
+  if (!pieces.length) return 0;
+  const { repeat } = measure(g, pieces);
+  return repeat + Math.max(0, besideItself(routeLine(g, pieces)) / 2 - repeat);
+}
+// Without the routes that go back over their own way more than the best one has to. Out and back: only the way out counts
+function onceOnly(g, list) {
+  const rated = list.map((r) => ({ r, twice: again(g, r.half) }));
+  const best = rated.reduce((x, y) => (y.r.length + AGAIN * y.twice < x.r.length + AGAIN * x.twice ? y : x), rated[0]);
+  return rated.filter((x) => x.twice <= best.twice + 30).map((x) => x.r);
+}
+
 export class PlanError extends Error {
   constructor(code, n, why) { super(code); this.code = code; this.n = n; this.why = why; }
 }
@@ -157,6 +335,7 @@ export async function findDirect(g, req, ctx) {
   let ends = null;
   const flexible = req.startWithin > 0;
   const { waypoints } = req;
+  const wild = wildLevel(req);
   const roadCosts = req.roads === null ? [1, 1.5, 2.5, 5] : flexible ? [2.5, 7, 25] : [1.5, 2.5, 4, 7, 12, 25, 60];
   for (const from of flexible ? startsFor(g, req, ctx, 0) : [{ lat: req.start[0], lon: req.start[1] }]) {
     const at = snap(g, [[from.lat, from.lon], ...waypoints, req.finish]);
@@ -164,41 +343,33 @@ export async function findDirect(g, req, ctx) {
     const s = at.places[0];
     const t = at.places[at.places.length - 1];
     const mine = [];
-    const add = (way) => {
+    const add = (way, plain) => {
       if (!way) return;
       const { pieces, marks } = way;
       const r = pieces.length ? finish(g, req.type === 'back' ? [...pieces, ...reversePieces(pieces)] : pieces, ctx) : null;
-      if (r && !mine.some((x) => Math.abs(x.length - r.length) < 20 && Math.abs(x.road - r.road) < 20)) mine.push({ ...r, half: pieces, vias: marks, from });
+      if (r && !mine.some((x) => Math.abs(x.length - r.length) < 20 && Math.abs(x.road - r.road) < 20)) mine.push({ ...r, half: pieces, vias: marks, from, plain });
     };
     const orders = bestOrders([from.lat, from.lon], waypoints, req.finish, waypoints.length > 1 ? 2 : 1);
-    for (const road of roadCosts) {
-      const costs = costsOf(g, req, ctx, road, Math.max(road * 2, req.roads === null ? 4 : 12), road / 5);
+    // With "Wild route" the plain search comes first, to know how long the way is without it
+    const tries = [...roadCosts.map((road) => [road, 0]), ...(wild ? roadCosts.filter((_, i) => i % 2 === 0).flatMap((road, i) => STRICT.filter((_, k) => !i || k % 2 === 0).map((x) => [road, x])) : [])];
+    for (const [road, wildness] of tries) {
+      const costs = costsOf(g, req, ctx, road, Math.max(road * 2, req.roads === null ? 4 : 12), road / 5, wildness);
       for (const order of orders) {
         await ctx.tick();
         const through = (c) => {
-          const pieces = [];
-          const marks = [];
-          const walked = createWalked(g);
-          let here = s;
+          const legs = legsThrough(g, [s, ...order.map((i) => at.places[1 + i]), t], c);
+          if (!legs) return null;
           let m = 0;
-          for (const i of [...order, null]) {
-            const to = i === null ? t : at.places[1 + i];
-            const leg = route(g, here, to, c, walked, 5);
-            if (!leg) return null;
-            walked.add(leg);
-            pieces.push(...leg);
-            m += leg.reduce((sum, x) => sum + pieceLength(g, x), 0);
-            if (i !== null) marks.push({ m, lo: m, hi: m, fixed: true });
-            here = to;
-          }
-          return { pieces, marks };
+          const marks = legs.slice(0, -1).map((leg) => { m += piecesLength(g, leg); return { m, lo: m, hi: m, fixed: true }; });
+          return { pieces: legs.flat(), marks };
         };
         const way = through(costs);
         if (!way) break;
-        add(way);
+        add(way, !wildness);
+        if (wildness && wildness < 1) continue;
         // A second way that keeps off the first one where it can
         await ctx.tick();
-        add(through(dearer(costs, way.pieces, 1.6)));
+        add(through(dearer(costs, way.pieces, 1.6)), !wildness);
       }
       ctx.onProgress({ stage: 'search', found: all.length + mine.length });
     }
@@ -208,7 +379,20 @@ export async function findDirect(g, req, ctx) {
   if (!all.length) throw new PlanError('noRoute');
   const size = (r) => (req.limit.hours ? r.hours : r.km) * comfort(r, req);
   const over = (r) => Math.max(0, used(r, req.limit) - 1);
-  const list = unseen(g, all, ctx).sort((a, b) => (leastRoad(req) ? over(a) - over(b) : 0) || overRoad(a, req) + a.tooHard - overRoad(b, req) - b.tooHard || over(a) - over(b) || size(a) - size(b));
+  const plainly = (a, b) => (leastRoad(req) ? over(a) - over(b) : 0) || overRoad(a, req) + a.tooHard - overRoad(b, req) - b.tooHard || over(a) - over(b) || size(a) - size(b);
+  const fresh = unseen(g, onceOnly(g, all), ctx);
+  if (wild) {
+    const [base] = onceOnly(g, all.filter((r) => r.plain)).sort(plainly);
+    const found = wildest(fresh, base, req, TOWN_RATE);
+    const best = wildest([...found, ...(await improve(g, found, base, req, ctx, TOWN_RATE)).values()], base, req, TOWN_RATE);
+    if (!best.length) throw new PlanError('noOther');
+    // The way without "Wild route" is shown too when it is clearly shorter, so the person can weigh them
+    const routes = distinct(g, best, [
+      { share: 0.85, only: (r, out) => out.length < 2 && (r !== base || r === best[0]) }, { share: 0.97, only: (r, out) => r === base && worthBase(base, out) }, { share: 0.85 },
+    ]);
+    return { routes, base, moved: movedPoints(req, ends) };
+  }
+  const list = fresh.sort(plainly);
   // Also show a clearly shorter way that goes over the road limit, so the person can weigh it
   const shortest = Math.min(...list.map(size));
   const routes = distinct(g, list, [
@@ -220,8 +404,8 @@ export async function findDirect(g, req, ctx) {
 }
 
 // ---------- Waypoints in the order the person set them ----------
-// The route goes from one to the next by the shortest way, whatever kind it is, also where it was walked before: whoever sets many waypoints
-// traces a hike they know. Limits are only checked, they do not lead to detours.
+// The route goes from one to the next by the shortest way, whatever kind it is, but never back over the way it came when there
+// is another one. Limits are only checked, they do not lead to detours.
 const DIRECT = { road: 1.2, big: 2 }; // hardly any preference: a path instead of a street next to it
 const SET_BESIDE_M = 25; // a waypoint may be meant for a way this much farther away than the nearest one
 const SET_WAYS = 4;
@@ -284,31 +468,10 @@ export async function findInOrder(g, req, ctx) {
   }
   if (!set) throw new PlanError('noRoute');
 
-  // The route through the chosen places: always the shortest way to the next one, also where it was walked before.
-  // With factors, for "Show other routes": it keeps off its own way, but not at the price of a long way round, and
-  // not where the person set waypoints along it
-  const through = (costs, factors = []) => {
-    const walked = createWalked(g);
-    const parts = [];
-    let onWalked = true; // whether the place the leg starts from had been passed before
-    for (let i = 1; i < set.places.length; i++) {
-      const [a, b] = [set.places[i - 1], set.places[i]];
-      const short = route(g, a, b, costs);
-      if (!short) return null;
-      let leg = short.filter((x) => x.from !== x.to);
-      const passed = walked.has(b) || (loop && i === set.places.length - 1);
-      if (factors.length && !(onWalked && passed)) {
-        const l = piecesLength(g, leg);
-        const longest = 50 + l * (1.3 + 1.2 * Math.max(0, Math.min(1, (l - 300) / 700)));
-        for (const factor of factors) {
-          const other = route(g, a, b, costs, walked, factor).filter((x) => x.from !== x.to);
-          if (piecesLength(g, other) <= longest) { leg = other; break; }
-        }
-      }
-      walked.add(leg);
-      parts.push([...leg]);
-      onWalked = passed;
-    }
+  // The route through the chosen places: the shortest way to the next one that does not go back over the way before it
+  const through = (costs) => {
+    const parts = legsThrough(g, set.places, costs)?.map((x) => [...x]);
+    if (!parts) return null;
     for (let i = 1; i < parts.length; i++) {
       const [a, b] = [[...parts[i - 1]], [...parts[i]]];
       const before = piecesLength(g, a) + piecesLength(g, b);
@@ -322,35 +485,33 @@ export async function findInOrder(g, req, ctx) {
     return r && { ...r, half: pieces, vias, from: set.from, legs: parts.map((x) => piecesLength(g, x)) };
   };
   const list = [];
-  // Keeping off the own way early on can cost more later, so it is tried more and less strictly
-  const cost = (r) => r.length + 2 * r.repeat;
-  const addClean = async (costs) => {
-    let best = null;
-    for (const factors of loop ? [[TWICE_FACTOR, 4], [8, 3], [3, 2], [2]] : [[3]]) {
-      await ctx.tick();
-      const r = through(costs, factors);
-      if (r && (!best || cost(r) < cost(best) - 1)) best = r;
-    }
-    list.push(best);
-  };
   const add = async (costs) => { await ctx.tick(); list.push(through(costs)); };
-  const more = Boolean(ctx.seen?.length);
-  if (more) await addClean(direct); else await add(direct);
-  for (const road of roadFactors(req)) await (more ? addClean : add)(costsOf(g, req, ctx, road));
-  const all = unseen(g, list.filter(Boolean), ctx);
+  // "Show other routes" keeps off those shown before
+  const straight = (ctx.seen ?? []).reduce((c, pieces) => dearer(c, pieces, 2.5), direct);
+  await add(straight);
+  const [base] = list; // the shortest way
+  const wild = wildLevel(req);
+  // "Wild route" is the one setting that leads the route off the shortest way between the waypoints
+  if (wild) for (const share of STRICT) await add(wilder(g, req, straight, share));
+  for (const road of roadFactors(req)) await add(costsOf(g, req, ctx, road));
+  const fresh = unseen(g, onceOnly(g, list.filter(Boolean)), ctx);
+  const near = wild ? wildest(fresh, base, req, 0.5) : fresh;
+  const all = wild ? wildest([...near, ...(await improve(g, near, base, req, ctx, 0.5)).values()], base, req, 0.5) : near;
+  if (!all.length) throw new PlanError('noOther');
   const [main] = all;
   // Another one only if it has clearly less road, or more of the footpaths wanted, and is no long way round
-  const worth = (r, out) => !out.length || (r.length < 1.5 * main.length
+  const worth = (r, out) => !out.length || (r === base && wild && worthBase(base, out)) || (r.length < 1.5 * main.length
     && (overRoad(r, req) < overRoad(main, req) - 100 || r.tooHard < main.tooHard - 50 || (req.footpaths && r.path / r.length > main.path / main.length + 0.1)));
   const routes = distinct(g, all, [{ share: 0.9, only: worth }]);
   // Where the map has no direct way from one point to the next
   const points = [[set.from.lat, set.from.lon], ...goals.map((p) => p ?? [set.from.lat, set.from.lon])];
-  const detours = main.legs.flatMap((m, i) => {
+  const legLengths = set.places.slice(1).map((b, i) => piecesLength(g, route(g, set.places[i], b, direct)));
+  const detours = legLengths.flatMap((m, i) => {
     const line = metres(...points[i], ...points[i + 1]);
-    return m > 3 * line && m > line + 300 ? [{ from: i, to: i + 1 === main.legs.length ? null : i + 1, m, line }] : [];
+    return m > 3 * line && m > line + 300 ? [{ from: i, to: i + 1 === legLengths.length ? null : i + 1, m, line }] : [];
   });
   return {
-    routes, detours, shortest: { km: Math.min(...routes.map((r) => r.km)), hours: Math.min(...routes.map((r) => r.hours)) },
+    routes, detours, base: wild ? base : null, shortest: { km: Math.min(...routes.map((r) => r.km)), hours: Math.min(...routes.map((r) => r.hours)) },
     moved: movedPoints(req, loop ? set.places.slice(0, -1) : set.places),
   };
 }
@@ -385,9 +546,25 @@ export async function findLoops(g, req, ctx) {
   if (!all.length) {
     throw new PlanError(g.militaryShare > 0.3 ? 'noLoopMilitary' : ctx.deadEnd ? 'deadEnd' : ctx.lost !== undefined ? 'waypoint' : 'noLoop', ctx.lost);
   }
-  const answer = (routes) => ({ routes, shortest: { km: Math.min(...list.map((r) => r.km)), hours: Math.min(...list.map((r) => r.hours)) }, // to tell when a limit cannot be kept
-    moved: movedPoints(req, [starts[0].place, ...routes[0].touched]) });
+  let base = null; // without "Wild route"
+  const answer = async (found) => {
+    const routes = wildLevel(req) ? await wilderLoops(found) : found;
+    return { routes, base, shortest: { km: Math.min(...list.map((r) => r.km)), hours: Math.min(...list.map((r) => r.hours)) }, // to tell when a limit cannot be kept
+    moved: movedPoints(req, [starts[0].place, ...routes[0].touched]) };
+  };
+  const wilderLoops = async (found) => {
+    const better = await improve(g, found, base, req, ctx, TOWN_RATE);
+    return better.size ? distinct(g, found.map((r) => better.get(r) ?? r), [{ share: 0.85 }]) : found;
+  };
   let list = unseen(g, all, ctx);
+  // Without a length to use up, "Wild route" may make the loop only so much longer
+  if (wildLevel(req) && !aim) {
+    const plain = { ...req, wild: 0 };
+    const clean = all.filter((r) => r.repeat - r.stems <= TWICE_M);
+    [base] = rate([...(clean.length ? clean : all)], plain);
+    const near = list.filter((r) => notTooLong(r, base, req));
+    if (near.length) list = near;
+  }
   // Loops that go a stretch both ways only if there is no other
   const least = Math.min(...list.map((r) => r.repeat - r.stems));
   if (req.waypoints.length) list = list.filter((r) => r.repeat - r.stems <= Math.max(TWICE_M, least * 1.3));
@@ -415,7 +592,7 @@ function nearest(g, list, req) {
   const shortest = Math.min(...list.map((r) => r.length * comfort(r, req)));
   const aim = hasAim(req) || Boolean(req.limit.up);
   const over = (r) => (aim ? Math.max(0, used(r, req.limit) - 1) : (r.length * comfort(r, req)) / shortest - 1);
-  const road = (r) => (overRoad(r, req) + r.tooHard * 2 + (req.roads === null ? 0 : r.big)) / (leastRoad(req) ? ROAD_WEIGHT / 3 : ROAD_WEIGHT);
+  const road = (r) => (overRoad(r, req) + r.tooHard * 2 + (req.roads === null ? 0 : r.big)) / (leastRoad(req) ? ROAD_WEIGHT / 3 : ROAD_WEIGHT) + loudShare(r, req);
   const twice = (r) => ((r.repeat + 2 * r.beside) / r.length) * 2;
   const by = (value) => [...list].sort((a, b) => value(a) - value(b));
   const tracks = (r) => (aim ? comfort(r, req) : 0);
@@ -431,15 +608,18 @@ function nearest(g, list, req) {
 }
 const ROAD_WEIGHT = 1500; // this many metres on roads too many count as much as a loop half as long again as allowed
 
+// What the loud places on a loop count, as a share of its length
+const loudShare = (r, req) => avoided(r, req) / r.length;
+
 // Best loops first
 function rate(list, req) {
   const shortest = Math.min(...list.map((r) => r.length * comfort(r, req)));
   for (const r of list) {
     const over = overRoad(r, req) + r.tooHard + (req.roads === null ? 0 : r.big);
     const size = hasAim(req) ? Math.abs(1 - used(r, req.limit)) + comfort(r, req) : (r.length * comfort(r, req)) / shortest - 1;
-    r.score = size * 1.2 + ((r.repeat + 2 * r.beside) / r.length) * 2 + over / 150 + overClimb(r, req) / 40;
+    r.score = size * 1.2 + ((r.repeat + 2 * r.beside) / r.length) * 2 + over / 150 + overClimb(r, req) / 40 + 1.2 * loudShare(r, req);
   }
-  list.sort((a, b) => a.score - b.score);
+  return list.sort((a, b) => a.score - b.score);
 }
 
 // Loops from one start, added to `all`. First the shortest rounds through the waypoints, then rounds with extra
@@ -447,12 +627,15 @@ function rate(list, req) {
 // `enough` good loops.
 async function loopsFrom(g, req, ctx, from, target, ms, enough, all) {
   const aim = hasAim(req);
-  const roadCosts = roadFactors(req).map((road, i) => costsOf(g, req, ctx, road, road * 2, i ? 2.5 : 1));
+  const roadCosts = roadFactors(req).map((road, i) => costsOf(g, req, ctx, road, road * 2, i ? 2.5 : 1, i ? 0.05 : 0.4));
   // Among waypoints the only short round may be along roads: that one is looked for as well
   const stopCosts = !req.waypoints.length || req.roads === null ? [...roadCosts] : [...roadCosts, costsOf(g, req, ctx, 2, 12)];
   // And the really shortest one, whatever kind of path it is on: it tells whether the length or time can be kept at all
   const plain = edgeCosts(g, { kinds: [], hardest: ctx.hardest, road: 1, big: 2 });
   if (req.waypoints.length) stopCosts.unshift(plain);
+  // And the one without "Wild route", to know how much longer it makes the loop
+  const wild = wildLevel(req);
+  if (req.waypoints.length && wild) stopCosts.push(costsOf(g, req, ctx, roadFactors(req)[0], undefined, 1, 0));
   // From a dead end, the way to the nearest loops is walked both ways. All corners must lie on those loops
   const entry = wayToLoops(g, from.place, target / 2, roadCosts[0]);
   if (!entry) return;
@@ -486,6 +669,8 @@ async function loopsFrom(g, req, ctx, from, target, ms, enough, all) {
       if (isWanted(w, req.kinds) && (!req.footpaths || isFootpath(w))) chosen = true;
     }
     const i = g.vNode[v];
+    // A corner in a loud place would lead the loop there
+    if (wild && g.loudAt(g.lat[i], g.lon[i]) & wild.mask) continue;
     if (!trail || area.every((p) => metres(g.lat[i], g.lon[i], ...p) >= target / 2)) continue;
     corners.push(v);
     if (chosen) wanted.push(v);
@@ -653,7 +838,7 @@ export function changeRoute(g, req, edit, ctx) {
   if (!pieces?.length) throw new PlanError('noEdit');
   const [road] = roadFactors(req);
   // What is put somewhere by hand goes there, whatever the settings say; letting go of a point leaves the way to them
-  const costs = edit.to ? handCosts(g, edit) : req.inOrder ? directCosts(g, ctx) : costsOf(g, req, ctx, road);
+  const costs = edit.to ? handCosts(g, edit) : req.inOrder ? wilder(g, req, directCosts(g, ctx)) : costsOf(g, req, ctx, road);
   // Out and back: the way out is changed, and the way back follows it
   const back = req.type === 'back';
   const half = back ? pieces.reduce((m, x) => m + pieceLength(g, x), 0) : 0;
@@ -718,15 +903,67 @@ export async function changeTrack(g, req, edit, ctx, heightsAt) {
 const linesOf = (g, pieces) => Object.fromEntries(pieces.map((x) => g.ways[g.eWay[x.e]]).filter((w) => w.c === 'H')
   .map((w) => [w.id, [...w.nodes].map((i) => [g.lat[i], g.lon[i]])]));
 
+// The waypoints where the route turns back over the way it came: their numbers
+function turningPoints(g, r) {
+  const at = r.vias.map((v) => v.m);
+  const before = new Map(); // edge -> [{ leg, lo, hi }] walked so far
+  const out = new Map();
+  let m = 0;
+  for (const x of r.half) {
+    const l = pieceLength(g, x);
+    const leg = at.filter((v) => v <= m + l / 2).length;
+    const [lo, hi] = [Math.min(x.from, x.to), Math.max(x.from, x.to)];
+    const list = before.get(x.e) ?? [];
+    for (const y of list) {
+      const part = { e: x.e, from: Math.max(lo, y.lo), to: Math.min(hi, y.hi) };
+      if (y.leg === leg - 1 && part.to > part.from) out.set(leg, (out.get(leg) ?? 0) + pieceLength(g, part));
+    }
+    before.set(x.e, [...list, { leg, lo, hi }]);
+    m += l;
+  }
+  return [...out].filter(([, metresBack]) => metresBack > 50).map(([n]) => n).sort((a, b) => a - b);
+}
+
+// How quiet a route is
+const wildOf = (g, r, req) => wildFigures(g, r.line, ownPoints(req), metres);
+export const figures = (g, r, req) => ({ km: r.km, ...wildOf(g, r, req) });
+
+// The towns on a route, for "Go around": [{ name (null = not known), m, lo, hi, own, extraM (how much longer the way around
+// is; null when there is none) }]
+const TOWN_MIN_M = 50;
+function townsOf(g, r, req) {
+  const list = stretches(g, r, req).filter((x) => x.m >= TOWN_MIN_M);
+  if (!list.length) return list;
+  const costs = aroundCosts(g, req, { hardest: DIFFICULTIES[req.difficulty] });
+  return list.map((x) => {
+    const way = x.own ? null : aroundTown(g, r, x, costs);
+    return { ...x, name: townAt(g.store, x.at, metres), extraM: way ? way.extra * (req.type === 'back' ? 2 : 1) : null };
+  });
+}
+// "Go around": edit: { track, vias, around: { lo, hi } }
+export function goAround(g, req, edit, ctx) {
+  ctx.hardest = DIFFICULTIES[req.difficulty];
+  const pieces = fromTrack(g, edit.track);
+  if (!pieces?.length) throw new PlanError('noEdit');
+  const whole = req.type === 'back' ? [...pieces, ...reversePieces(pieces)] : pieces;
+  const r = { ...finish(g, whole, ctx), half: pieces, vias: edit.vias };
+  const { lo, hi } = edit.around;
+  const town = stretches(g, r, req).find((x) => x.lo < hi && x.hi > lo);
+  const way = town && aroundTown(g, r, town, aroundCosts(g, req, ctx));
+  if (!way) throw new PlanError('noAround');
+  return put(g, r, way, req, ctx);
+}
+
 // What the planner screen needs of a route
 export function describe(g, r, req) {
   const { notes, trails } = routeNotes(g, r.pieces);
   return {
+    ...wildOf(g, r, req), towns: townsOf(g, r, req),
     points: r.points, km: r.km, up: r.up, down: r.down, hours: r.hours,
     roadM: r.road, crossingM: r.crossing, bigRoadM: r.big, pathM: r.path, ungradedM: r.ungraded, hardest: r.hardest, markedM: r.marked, unknownM: r.unknown, repeatM: r.repeat,
     overRoadM: leastRoad(req) ? 0 : overRoad(r, req), overUpM: overClimb(r, req), tooHardM: r.tooHard,
     overKm: Boolean(req.limit.km && r.km > req.limit.km * 1.0001), overTime: Boolean(req.limit.hours && r.hours > req.limit.hours * 1.0001),
-    short: req.type === 'loop' && !req.inOrder && hasAim(req) && used(r, req.limit) <= LOOP_FULL, stemM: r.stems ?? 0, notes, trails,
+    short: req.type === 'loop' && !req.inOrder && hasAim(req) && used(r, req.limit) <= LOOP_FULL, stemM: r.stems ?? 0, backAt: req.inOrder ? turningPoints(g, r) : [], notes, trails,
     track: toTrack(g, r.half ?? r.pieces), vias: r.vias ?? [],
     // What the person did by hand: { road, drawn } as parts of the route, and the drawn lines of `track` by their id
     marks: marksOf(g, r.pieces), drawn: linesOf(g, r.half ?? r.pieces),

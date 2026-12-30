@@ -6,6 +6,7 @@ import { OfflineError, isOnline, netFetch, reachable } from './connection.js';
 import { OVERPASS_URLS } from './overpass.js';
 import { metres } from './router.js';
 import { FRESH_MS, readCells, storedCells } from './offlineArea.js';
+import { loudQuery } from './wild.js';
 
 export const CELL = 0.05; // degrees, about 5.5 km north-south and 4.7 km east-west in Israel
 export const FULL_CELLS = 50; // up to this many cells every kind of way is loaded (about 1,250 km²)
@@ -137,7 +138,8 @@ export function networkQuery(box, detail) {
     + `relation["type"="route"]["route"~"^(hiking|foot)$"]${b};out body qt;`
     + `(way["landuse"="military"]${b};way["military"]${b};relation["landuse"="military"]${b};relation["military"]${b};);out geom qt;`
     // Only to tell why a route cannot be put there
-    + `(way["highway"~"^motorway(_link)?$"]${b};way["highway"]["foot"="no"]${b};);out geom qt;`;
+    + `(way["highway"~"^motorway(_link)?$"]${b};way["highway"]["foot"="no"]${b};);out geom qt;`
+    + loudQuery(b);
 }
 
 // One request. A server that has not begun to answer after a while gets company from the next one; the first whole
@@ -220,10 +222,14 @@ export async function askPatiently(query, signal, onBytes, onWait) {
 
 // Loads what is missing of `cells`. have: Map cell -> detail already loaded (updated here, part by part, so the next
 // try goes on after the last part that came in). An error carries { done, parts }.
-export async function loadCells(cells, have, addElements, signal, onProgress) {
-  const missingNow = () => new Map([...cells].filter(([k, d]) => have.get(k) !== d && have.get(k) !== 'full'));
+// surveyed: Set of the cells whose towns, industry and power lines are known (updated here too). Maps stored on this device
+// before "Wild route" came lack them. survey: load such cells again, when there is a connection
+export async function loadCells(cells, have, addElements, signal, onProgress, surveyed = new Set(), survey = false) {
+  const again = survey && isOnline();
+  const lacks = ([k, d]) => have.get(k) !== d && have.get(k) !== 'full';
+  const missingNow = () => new Map([...cells].filter((x) => lacks(x) || (again && !surveyed.has(x[0]))));
   // First what is stored on this device for use offline
-  const takeStored = (maxAge) => readCells([...missingNow().keys()], maxAge, (k, elements) => { addElements(elements); have.set(k, 'full'); });
+  const takeStored = (maxAge) => readCells([...missingNow().keys()], maxAge, (k, elements, wild) => { addElements(elements); have.set(k, 'full'); if (wild) surveyed.add(k); });
   await takeStored(isOnline() ? FRESH_MS : Infinity);
   signal.throwIfAborted();
   const requests = requestsFor(missingNow());
@@ -240,12 +246,12 @@ export async function loadCells(cells, have, addElements, signal, onProgress) {
       if (signal.aborted) throw e;
       // Older paths are better than none
       await takeStored(Infinity);
-      if (!missingNow().size) return true;
+      if (![...cells].some(lacks)) return true;
       Object.assign(e, { done: i, parts: requests.length });
       throw e;
     }
     before += size;
-    keys.forEach((k) => have.set(k, detail));
+    keys.forEach((k) => { have.set(k, detail); surveyed.add(k); });
   }
   return requests.length > 0;
 }

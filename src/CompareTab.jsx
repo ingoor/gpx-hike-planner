@@ -71,6 +71,8 @@ function Answer({ sums, names, keys, onKeys, loading }) {
   const result = judgeAll(sums, keys);
   const { winner, total } = result;
   const chosen = keys.length > 0;
+  const criteria = criteriaFor(sides.map((side) => sums[side]));
+  const extras = criteria.filter((c) => c.onlyChosen);
   const toggle = (key) => onKeys(keys.includes(key) ? keys.filter((k) => k !== key) : [...keys, key]);
   return (
     <div className={CARD}>
@@ -92,13 +94,14 @@ function Answer({ sums, names, keys, onKeys, loading }) {
       <fieldset className="mt-4">
         <legend data-help="compare-keys" className="text-sm font-medium text-slate-700">What matters most to you? {chosen && <button type="button" className="ml-1 font-normal text-emerald-700 underline" onClick={() => onKeys([])}>Count everything</button>}</legend>
         <div className="mt-2 flex flex-wrap gap-2">
-          {criteriaFor(sides.map((side) => sums[side])).map((c) => (
+          {criteria.map((c) => (
             <button key={c.key} type="button" aria-pressed={keys.includes(c.key)} onClick={() => toggle(c.key)}
               className={`px-3 py-1.5 rounded-full text-sm border ${keys.includes(c.key) ? 'bg-emerald-600 border-emerald-600 text-white' : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'}`}>
               {c.chip}
             </button>
           ))}
         </div>
+        {!chosen && extras.length > 0 && <p className="mt-1.5 text-xs text-slate-500">{extras.map((c) => `“${c.chip}”`).join(' and ')} count{extras.length === 1 && 's'} only when you choose {extras.length === 1 ? 'it' : 'them'}: “Quieter” and “Less time” already say much the same.</p>}
       </fieldset>
 
       <div className={`mt-4 grid gap-4 ${three ? 'md:grid-cols-3' : 'md:grid-cols-2'}`}>

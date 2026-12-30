@@ -4,7 +4,7 @@
 // (savedPlans.js) must stay as they are.
 
 const DB = 'hike-planner-offline';
-const CELLS = 'cells'; // "y/x" -> { at, data: compressed Overpass elements }
+const CELLS = 'cells'; // "y/x" -> { at, data: compressed Overpass elements, wild: whether towns, industry and power lines are among them }
 const HEIGHTS = 'heights'; // "x/y" -> { at, data: the picture of the tile }
 const AREAS = 'areas'; // { id: the plan's, at, done, cells: [key], heights: [key], bytes, ... }
 
@@ -92,6 +92,8 @@ export function splitByCell(elements, keys, cellSize) {
   }
   // Points come twice when they have a barrier: once with the position, once with the tags
   const result = new Map(keys.map((k) => [k, []]));
+  // The name of a town belongs to no way
+  for (const el of elements) if (el.type === 'node' && el.tags?.place) for (const c of cellsOf([el])) c.others.push(el);
   for (const el of elements) if (el.type === 'node') for (const [k, c] of out) if (c.nodes.has(el.id)) result.get(k).push(el);
   for (const [k, c] of out) result.get(k).push(...c.ways, ...c.others);
   return result;
@@ -99,7 +101,7 @@ export function splitByCell(elements, keys, cellSize) {
 
 export async function storeCells(parts) {
   const packed = await Promise.all([...parts].map(async ([k, elements]) => [k, await squeeze(elements)]));
-  await run(CELLS, 'readwrite', (s) => packed.map(([k, data]) => s.put({ at: Date.now(), data }, k)));
+  await run(CELLS, 'readwrite', (s) => packed.map(([k, data]) => s.put({ at: Date.now(), data, wild: true }, k)));
 }
 
 // The records of these keys that are stored, a few at a time: together they can be large. take(key, record)
@@ -112,11 +114,11 @@ async function eachOf(store, keys, take) {
   }
 }
 
-// Calls use(key, elements) for each of these cells that is stored and not older than maxAge. Without a store: none
+// Calls use(key, elements, wild) for each of these cells that is stored and not older than maxAge. Without a store: none
 export const readCells = (keys, maxAge, use) => eachOf(CELLS, keys, async (k, x) => {
   if (Date.now() - x.at > maxAge) return;
   const elements = await unsqueeze(x.data).catch(() => null);
-  if (elements) use(k, elements);
+  if (elements) use(k, elements, Boolean(x.wild));
 }).catch(() => {});
 
 async function storedKeys(store, keys, maxAge = Infinity) {

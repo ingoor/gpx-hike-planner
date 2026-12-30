@@ -30,7 +30,7 @@ const isRtl = (text) => /^[^A-Za-z\u00C0-\u024F\u0370-\u052F]*[\u0590-\u08FF]/.t
 // ---------- What the first page says ----------
 // The figures of the first page, out of all those of the Compare screen, in this order
 export const FIRST_PAGE_ROWS = [
-  'Distance', 'Ascent', 'Difficulty', 'Along roads', 'Steeper than 15 %', 'Hiking days', 'Total time', 'Temperature', 'Hottest moment, in the sun', 'Chance of rain',
+  'Distance', 'Ascent', 'Difficulty', 'Along roads', 'Quiet', 'Through towns', 'Extra length for “Wild route”', 'Walked twice', 'Steeper than 15 %', 'Hiking days', 'Total time', 'Temperature', 'Hottest moment, in the sun', 'Chance of rain',
   'Water needed', 'Water points', 'Longest stretch without a water point', 'Resupply points',
 ];
 export function firstPageRows(sums, shared) {

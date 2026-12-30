@@ -5,6 +5,8 @@
 // P private, X not for walking. Each class and option turns into a cost factor: 1 is wanted, more is avoided.
 // Private ways, locked or private gates and mapped military areas are never used.
 
+import { isPowerLine, isTownName, loudArea, loudness, townNameOf } from './wild.js';
+
 const M_PER_DEG = 111195;
 const RAD = Math.PI / 180;
 const CROSSING_M = 30; // a road touched for no more than this is a crossing, not walking along it
@@ -12,7 +14,7 @@ const CROSSING_M = 30; // a road touched for no more than this is a crossing, no
 // ---------- Collected map data ----------
 
 export function createStore() {
-  return { index: new Map(), lat: [], lon: [], nodeTags: new Map(), ways: new Map(), hiking: new Map(), relations: new Set(), military: new Map(), barred: new Map() };
+  return { index: new Map(), lat: [], lon: [], nodeTags: new Map(), ways: new Map(), hiking: new Map(), relations: new Set(), military: new Map(), barred: new Map(), loud: new Map(), power: new Map(), places: new Map() };
 }
 
 const MILITARY = /^(danger_area|training_area|range|base|naval_base|airfield|barracks|ammunition|nuclear_explosion_site)$/;
@@ -22,6 +24,7 @@ const isMilitary = (t) => t?.landuse === 'military' || MILITARY.test(t?.military
 export function addElements(store, elements) {
   for (const el of elements) {
     if (el.type !== 'node') continue;
+    if (isTownName(el.tags)) { store.places.set(`node/${el.id}`, { lat: el.lat, lon: el.lon, ...townNameOf(el.tags) }); continue; }
     let i = store.index.get(el.id);
     if (i === undefined) {
       i = store.lat.length;
@@ -41,7 +44,9 @@ export function addElements(store, elements) {
         if (m.type !== 'way') continue;
         if (store.hiking.has(m.ref)) store.hiking.get(m.ref).push(name); else store.hiking.set(m.ref, [name]);
       }
-    } else if (isMilitary(tags) && !tags.highway && el.type !== 'node') {
+    } else if (el.type === 'way' && isPowerLine(tags) && el.geometry) {
+      store.power.set(el.id, el.geometry.filter(Boolean));
+    } else if ((isMilitary(tags) || loudArea(tags)) && !tags.highway && el.type !== 'node') {
       const key = `${el.type}/${el.id}`;
       const lines = el.type === 'way' ? [el.geometry] : (el.members || []).map((m) => m.geometry);
       const segs = [];
@@ -55,7 +60,9 @@ export function addElements(store, elements) {
           if (k > 0) segs.push(pts[k - 1].lat, pts[k - 1].lon, p.lat, p.lon);
         }
       }
-      if (segs.length) store.military.set(key, { segs, box });
+      if (segs.length && isMilitary(tags)) store.military.set(key, { segs, box });
+      if (segs.length && loudArea(tags)) store.loud.set(key, { segs, kind: loudArea(tags) });
+      if (segs.length && loudArea(tags) && isTownName(tags)) store.places.set(key, { lat: (box[0] + box[2]) / 2, lon: (box[1] + box[3]) / 2, ...townNameOf(tags) });
     } else if (el.type === 'way' && tags.highway && el.geometry) {
       // Motorways, and ways where walking is forbidden: only to tell why the route cannot go there
       store.barred.set(el.id, { tags, line: el.geometry.filter(Boolean) });
@@ -186,6 +193,7 @@ export function buildGraph(store) {
     partLen.push(sum);
   }
   return {
+    loudAt: loudness(store), // what is loud at a place, see wild.js
     militaryShare: walked ? military / walked : 0, wayIndex: new Map(ways.map((w, i) => [w.id, i])),
     store, ways, lat, lon, cosLat, closed, bigNodes, nV, nE, vNode: Int32Array.from(vNode), first, adj, part, partLen,
     v1: Int32Array.from(v1), v2: Int32Array.from(v2), eWay: Int32Array.from(eWay), eA: Int32Array.from(eA), eB: Int32Array.from(eB),
@@ -782,7 +790,7 @@ export const reversePieces = (pieces) => pieces.map((x) => ({ ...x, from: x.to, 
 const lengthOf = (g, pieces) => pieces.reduce((s, x) => s + pieceLength(g, x), 0);
 
 // The pieces before and after `m` metres
-function splitAt(g, pieces, m) {
+export function splitAt(g, pieces, m) {
   let at = 0;
   for (let i = 0; i < pieces.length; i++) {
     const x = pieces[i];
@@ -828,7 +836,7 @@ export const drawnAt = (vias, m) => vias.find((v) => v.drawn && m > v.lo && m < 
 export const viaMover = (shift) => (v) => ({ ...v, m: v.m + shift, lo: Math.max(v.lo + shift, 0), hi: v.hi + shift });
 
 // The place on the network `m` metres along the route. Where a drawn line begins or ends that is on the way beside it
-function placeAt(g, pieces, m) {
+export function placeAt(g, pieces, m) {
   const [head, tail, place] = splitAt(g, pieces, m);
   if (place.e < g.nE) return place;
   const last = head[head.length - 1]; const next = tail[0];
@@ -1202,6 +1210,63 @@ export function besideItself(line) {
     return false;
   };
   return pts.filter(near).length * STEP;
+}
+
+// Edges that run right beside a stretch of route, in about the same direction: a track next to a road, or the other
+// carriageway. Going back along one of those is going back the same way. The network is sampled once, when first asked.
+const PARALLEL_M = 30; const PARALLEL_STEP = 20; const PARALLEL_SHARE = 0.7;
+const PARALLEL_COS = Math.cos(35 * RAD);
+const samplesOf = new WeakMap();
+const cellKey = (x, y) => Math.floor(x / PARALLEL_M) * 1e7 + Math.floor(y / PARALLEL_M);
+function sampleEdges(g) {
+  if (samplesOf.has(g)) return samplesOf.get(g);
+  const edge = []; const xs = []; const ys = []; const dx = []; const dy = [];
+  const count = new Uint32Array(g.nE);
+  const cells = new Map();
+  for (let e = 0; e < g.nE; e++) {
+    if (g.eShut[e]) continue;
+    const { nodes, cum } = g.ways[g.eWay[e]];
+    for (let k = g.eA[e]; k < g.eB[e]; k++) {
+      const [i, j] = [nodes[k], nodes[k + 1]];
+      const l = cum[k + 1] - cum[k];
+      if (!(l > 0)) continue;
+      const [ax, ay] = [g.lon[i] * g.cosLat * M_PER_DEG, g.lat[i] * M_PER_DEG];
+      const [bx, by] = [g.lon[j] * g.cosLat * M_PER_DEG, g.lat[j] * M_PER_DEG];
+      const n = Math.max(1, Math.round(l / PARALLEL_STEP));
+      for (let q = 0; q < n; q++) {
+        const f = (q + 0.5) / n;
+        const [x, y] = [ax + f * (bx - ax), ay + f * (by - ay)];
+        const key = cellKey(x, y);
+        if (cells.has(key)) cells.get(key).push(edge.length); else cells.set(key, [edge.length]);
+        edge.push(e); xs.push(x); ys.push(y); dx.push((bx - ax) / l); dy.push((by - ay) / l);
+        count[e]++;
+      }
+    }
+  }
+  const all = { edge, xs, ys, dx, dy, count, cells };
+  samplesOf.set(g, all);
+  return all;
+}
+export function edgesBeside(g, pieces) {
+  const { edge, xs, ys, dx, dy, count, cells } = sampleEdges(g);
+  const own = new Set(pieces.map((x) => x.e));
+  const hit = new Set();
+  const near = new Map(); // edge -> samples of it near the route
+  const line = routeLine(g, pieces, PARALLEL_STEP);
+  for (let i = 1; i < line.length; i++) {
+    const [a, b] = [line[i - 1], line[i]];
+    const l = b.m - a.m;
+    const [x, y] = [((a.lon + b.lon) / 2) * g.cosLat * M_PER_DEG, ((a.lat + b.lat) / 2) * M_PER_DEG];
+    const [ux, uy] = [((b.lon - a.lon) * g.cosLat * M_PER_DEG) / l, ((b.lat - a.lat) * M_PER_DEG) / l];
+    for (let p = -1; p <= 1; p++) for (let q = -1; q <= 1; q++) {
+      for (const s of cells.get(cellKey(x + p * PARALLEL_M, y + q * PARALLEL_M)) ?? []) {
+        if (hit.has(s) || own.has(edge[s]) || Math.hypot(xs[s] - x, ys[s] - y) > PARALLEL_M || Math.abs(dx[s] * ux + dy[s] * uy) < PARALLEL_COS) continue;
+        hit.add(s);
+        near.set(edge[s], (near.get(edge[s]) ?? 0) + 1);
+      }
+    }
+  }
+  return [...near].filter(([e, n]) => n >= PARALLEL_SHARE * count[e]).map(([e]) => e);
 }
 
 // Metres of route a that route b walks too
