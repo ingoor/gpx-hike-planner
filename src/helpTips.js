@@ -48,6 +48,8 @@ const GROUPS = [
     ['route-card', 'A route', 'Press a route to choose it. The map and all results then show that one.'],
     ['route-turn', 'Reverse', 'Walk the route the other way round. Climbs become descents, and the times change.'],
     ['route-save', 'Save for later', 'Puts this route in Saved under Plans.'],
+    ['route-remove', 'Remove', 'Takes a route away that you do not want. “Undo” brings it back.'],
+    ['route-keep', 'Continue with this one', 'Keeps this route and removes all others.'],
     ['route-tick', 'Compare', 'Tick two or three routes, then press Compare at the top.'],
     ['route-name', 'Name', 'Give the route your own name. You will find it under this name in Plans.', { at: '#planName' }],
   ]],
@@ -88,12 +90,14 @@ const GROUPS = [
   ['Compare', [
     ['compare-second', 'Choose the second route', 'Open a file or take one of your plans, to compare it with the route you have open.', { at: '[data-help="compare-second"]' }],
     ['compare-pick', 'Routes to compare', 'Choose which routes stand side by side. Each has its own letter and colour.'],
+    ['compare-remove', 'Remove', 'Takes this route out of the comparison and off the map. “Undo” brings it back.'],
     ['compare-keys', 'What matters to you', 'Choose what counts for you, such as less ascent or more water. The answer above then follows your choice.'],
     ['Side by Side', 'Side by side', 'All numbers of the routes next to each other.'],
     ['Map, Profile and Ghost Race', 'Ghost race', 'Play it to see hikers walk all routes at the same time.'],
     ['Best of Both Route', 'Best of both', 'Where the routes cross, take the better part of each and make a new route of them.'],
     ['Steepness', 'Steepness', 'How much of each route is flat, steep or very steep.'],
     ['Days Side by Side', 'Days side by side', 'The hiking days of each route next to each other.'],
+    ['compare-keep', 'Continue with one', 'Made up your mind? Keeps that route and removes the others.'],
     ['compare-back', 'Back to the map', 'Closes the comparison. Your plans stay as they are.'],
   ].map(([id, title, text, more]) => [id, title, text, { ...more, when: (x) => x.comparing }])],
   ['Top bar', [
@@ -107,6 +111,7 @@ const GROUPS = [
     ['map-clear', 'Clear all', 'Removes the route, all points and all limits, to start again.', { when: hasRoute }],
   ]],
   ['Map', [
+    ['map-routes', 'The routes found', 'Press one to choose it. Hold it, or right-click it, to save it for later, to remove it, or to continue with it alone.', { when: mapOnly }],
     ['map-full', 'Full screen', 'Only the map and the elevation profile. Press it again to go back.', { when: mapOnly }],
     ['map-whole', 'Whole route', 'Moves and zooms the map so that you see the whole route.', { when: mapOnly }],
     ['map-eye', 'Hide the route', 'Hides the line, so that you see whether a road, a track or a path lies below it. Press the eye again to show the route.', { when: mapOnly }],

@@ -22,6 +22,8 @@ import { isLoopTrail } from './routePlan.js';
 import { landmarkKey, landmarkNear } from './landmark.js';
 import { trackPoint, turnRoute } from './trackEdit.js';
 import { metres } from './router.js';
+import { keepOnly, keepRoutes, noOf, searchKey } from './foundRoutes.js';
+import { BinIcon, KeepIcon, RemovedNote, RoutePills, SaveIcon, saveText } from './RoutePills.jsx';
 import { cancelPlan, findPlaces, loadPlannerForm, newHikeForm, planRoutes, savePlannerForm } from './planner.js';
 
 const ROUTE_COLORS = ['#dc2626', '#2563eb', '#9333ea'];
@@ -444,7 +446,8 @@ function MapButton({ help, label, onClick, disabled = false, pressed, children }
 
 // ticked: null, or whether the route is one of those to compare; onTick is missing when enough are ticked.
 // onTurn is missing where it makes no difference. saved: '', 'busy', 'yes' or 'no'
-function RouteCard({ route, title, index, chosen, onChoose, type, mixed, byTime, start, back, ticked, onTick, onTurn, onSave, saved }) {
+// index: the number of the route, for its colour. onRemove, onKeep (remove the others): missing for a single route, 'busy' while a route changes
+function RouteCard({ route, title, index, chosen, onChoose, type, mixed, byTime, start, back, ticked, onTick, onTurn, onSave, saved, onRemove, onKeep }) {
   const untouched = route.vias.every((v) => v.fixed); // not changed by hand
   const over = [
     route.overRoadM > 0 && `${metresText(route.overRoadM)} more on roads than your limit`, route.overUpM >= 1 && `${Math.round(route.overUpM)} m more ascent than your limit`,
@@ -487,14 +490,25 @@ function RouteCard({ route, title, index, chosen, onChoose, type, mixed, byTime,
         </button>
       )}
       <button type="button" data-help="route-save" className={action} disabled={saved === 'busy' || saved === 'yes'} onClick={onSave} aria-label={`Save ${title} for later`} title="Puts this route in Saved under Plans, where it stays until you delete it">
-        <svg viewBox="0 0 16 16" className="w-4 h-4" fill={saved === 'yes' ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true"><path d="M4 2h8v12l-4-3-4 3z" /></svg>
-        {{ busy: 'Saving…', yes: 'Saved' }[saved] ?? 'Save for later'}
+        <SaveIcon filled={saved === 'yes'} />
+        {saveText(saved === 'no' ? '' : saved)}
       </button>
+      {onRemove && (
+        <button type="button" data-help="route-remove" className={`${action} !text-red-700 hover:!bg-red-600/10`} disabled={onRemove === 'busy'} onClick={onRemove === 'busy' ? undefined : onRemove} aria-label={`Remove ${title}`} title="Remove this route. You can undo it">
+          <BinIcon />
+        </button>
+      )}
       {ticked !== null && (
         <label data-help="route-tick" className={`${action} ml-auto ${onTick ? 'cursor-pointer' : 'opacity-50'}`}>
           <input type="checkbox" className="accent-emerald-600" checked={ticked} disabled={!onTick} onChange={onTick} aria-label={`Compare ${title}`} />
           Compare
         </label>
+      )}
+      {chosen && onKeep && (
+        <div className="mt-0.5 w-full px-1 pb-1"><button type="button" data-help="route-keep" className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-emerald-600 bg-white px-3 py-1.5 text-sm font-medium text-emerald-700 hover:bg-emerald-600/10 disabled:opacity-50"
+          disabled={onKeep === 'busy'} onClick={onKeep === 'busy' ? undefined : onKeep} title="Keeps this route and removes the others. You can undo it">
+          <KeepIcon />Continue with this one
+        </button></div>
       )}
       {saved === 'no' && <p className="w-full px-2 pb-1 text-sm text-red-700" role="alert">This browser could not save the route.</p>}
     </div>
@@ -534,9 +548,10 @@ function RouteDetails({ route }) {
 // switches: more lines for the legend while the route is edited.
 // editing: whether taps change the route; onEditing turns that on and off. overlays, layers, legend: what the results show on
 // the map. ready: the results are those of the chosen route. onOpen is called at once for every route shown, onRename for its name.
+// covered: Compare lies over the map. onShowRoutes opens the panel with the routes. onRoutes is told all routes there are, onPlanner what to save with the open one when others were removed
 // trail: { points, heights } of the results, trailRange: the part [fromKm, toKm] the elevation profile shows; onMeasure: see Measure.jsx
 // recorded: the loaded file is a recorded hike. heightsFound: its heights were looked up. note: shown on top (a shared, read-only plan)
-export default function PlanHike({ session, prepared, current, currentName, recorded, heightsFound, note, pace, startDateTime, onStartDateTime, stopBeforeSunset, times, baseLayer, onBaseLayer, online, onShown, onOpen, onSave, onCompare, onRename, slot, editing: wantsEdit, onEditing, overlays, layers, legend: resultsLegend, switches, ready: live, full, onFull, onWhole, offlineButton, trail, trailRange, onMeasure, ref }) {
+export default function PlanHike({ session, prepared, current, currentName, recorded, heightsFound, note, pace, startDateTime, onStartDateTime, stopBeforeSunset, times, baseLayer, onBaseLayer, online, onShown, onOpen, onSave, onCompare, onRename, slot, editing: wantsEdit, onEditing, overlays, layers, legend: resultsLegend, switches, ready: live, full, onFull, onWhole, offlineButton, trail, trailRange, onMeasure, covered, onRoutes, onPlanner, onShowRoutes, ref }) {
   const { loaded } = session;
   const [first] = useState(() => firstDraft(session));
   const [form, setForm] = useState(first.form);
@@ -556,7 +571,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
     setHistory(({ past }) => ({ past: [...past.slice(-99), entry], future: [] }));
     setUnseen(false); // what was changed is shown
   };
-  const forgetRoutes = () => setHistory(({ past, future }) => ({ past: past.filter((x) => !x.route), future: future.filter((x) => !x.route) }));
+  const forgetRoutes = () => setHistory(({ past, future }) => ({ past: past.filter((x) => !x.route && !x.removed), future: future.filter((x) => !x.route && !x.removed) }));
   const points = { start, finish, waypoints };
   const changePoints = (part) => {
     remember({ points });
@@ -676,17 +691,22 @@ export default function PlanHike({ session, prepared, current, currentName, reco
   const editable = wantsEdit && !routeHidden; // nobody should change a route without seeing it
   const [names, setNames] = useState(first.names); // typed by the person, { [route number]: name }; others are made from the route
   const [ticks, setTicks] = useState(first.ticks); // of three or more routes: those to compare
-  useEffect(() => { drafts = { new: drafts.new, [session.id]: { form, result, chosen, ticks, place: placeName, names, history } }; }, [session.id, form, result, chosen, ticks, placeName, names, history]);
+  // A saved plan opens with its routes as they are, whatever settings differ from its search by then: { req, key (of the
+  // settings it opened with) }. Only what the person changes after that makes its routes outdated
+  const [opened] = useState(() => (first.opened !== undefined ? first.opened : first.result?.req ? { req: first.result.req, key: searchKey(req) } : null));
+  useEffect(() => { drafts = { new: drafts.new, [session.id]: { form, result, chosen, ticks, place: placeName, names, history, opened } }; }, [session.id, form, result, chosen, ticks, placeName, names, history, opened]);
   useEffect(() => () => cancelPlan(), []); // leaving the screen ends the search
   const onTrail = Boolean(result?.loaded) && result.type === type;
   const point = wanted === 'via' && !onTrail ? nextPoint(form) : wanted;
   // The panel beside the map: what to look for, or the routes found. A trail that is loaded opens on its route
   const [panel, setPanel] = useState(first.result ? 'routes' : 'find');
   const [others, setOthers] = useState(false); // the search is for other routes than those shown
-  // others: look for routes unlike all those shown so far with these settings
-  const run = async ({ wish = req, more = false } = {}) => {
+  // more: look for routes unlike all those shown so far with these settings. again: the settings were changed; the routes
+  // from before stay until there are new ones, and can be gone back to. Returns the new result, or null
+  const run = async ({ wish = req, more: unlike = false, again = false } = {}) => {
     const shown = [];
-    for (let r = more ? result : null; r; r = r.before) shown.push(...r.routes);
+    const more = unlike || again;
+    for (let r = unlike ? result : null; r && (r === result || (r.req && searchKey(r.req) === searchKey(result.req))); r = r.before) shown.push(...r.routes.map((x) => x.track), ...(r.gone ?? []));
     // The trail of the file stays, to go back to
     let trail = result;
     while (trail && !trail.loaded) trail = trail.before;
@@ -696,19 +716,23 @@ export default function PlanHike({ session, prepared, current, currentName, reco
     if (!more) { forgetRoutes(); setResult(trail); setChosen(0); setNames({}); setTicks([]); setPanel('find'); }
     setProgress({ stage: 'start' });
     try {
-      const { routes, moved, shortest, detours } = await planRoutes(wish, setProgress, { seen: shown.map((r) => r.track).filter(Boolean) });
-      setResult({ routes, moved, shortest, detours, byTime, startAt: startDateTime, type, req: wish, before: more ? result : trail });
+      const { routes, moved, shortest, detours } = await planRoutes(wish, setProgress, { seen: shown.filter(Boolean) });
+      const next = { routes, moved, shortest, detours, byTime, startAt: startDateTime, type, req: wish, before: more ? result : trail };
+      setResult(next);
       forgetRoutes();
       setNames({});
       setTicks([]);
       setChosen(0);
       setPanel('routes');
       setTarget({ bounds: boundsOf(routes) });
+      setProgress(null);
+      return next;
     } catch (e) {
-      if (e.code === 'cancelled') return;
+      if (e.code === 'cancelled') return null;
       setError(await looked(e));
     }
     setProgress(null);
+    return null;
   };
   // Changes the chosen route by hand: { at, to } a point dragged off the line, { index, to } a point set before
   const [editing, setEditing] = useState(null); // null, or { to (where the point goes), progress }
@@ -762,16 +786,33 @@ export default function PlanHike({ session, prepared, current, currentName, reco
   const step = (from, to) => {
     const entry = history[from][history[from].length - 1];
     if (!entry || editing || progress) return;
-    const now = entry.all ? { all: everything } : entry.route ? { i: entry.i, route: result.routes[entry.i] } : { points };
+    const now = entry.all ? { ...entry, all: everything } : entry.route ? { i: entry.i, route: result.routes[entry.i] } : { points };
     setHistory({ [from]: history[from].slice(0, -1), [to]: [...history[to], now] });
     setEditFailure(null);
     setEdits((n) => n + 1);
+    // Limits changed since then stay
+    if (entry.removed) { const x = entry.all; setResult(x.result); setChosen(x.chosen); setTicks(x.ticks); setNames(x.names); return; }
     if (entry.all) { putEverything(entry.all); return; }
     if (entry.route) { putRoute(entry.route, entry.i); return; }
     change(entry.points);
     setPicking(nextPoint({ ...form, ...entry.points }));
     if (entry.points.start !== start) setPlaceName('');
   };
+  // Removing routes found: at once and without a question, because Undo brings them back
+  const [removal, setRemoval] = useState(null); // { entry (in the history), text }: the note on the screen
+  const removeWith = (change, text) => {
+    if (editing || progress) return;
+    const entry = { all: everything, removed: true };
+    const left = change({ result, chosen, ticks, names });
+    remember(entry);
+    setDrawing(false);
+    setResult(left.result); setChosen(left.chosen); setTicks(left.ticks); setNames(left.names);
+    setRemoval({ entry, text });
+  };
+  const several = (result?.routes.length ?? 0) > 1;
+  const titleOf = (i) => (result.loaded ? loaded.name : `Route ${noOf(result, i) + 1}`);
+  const remove = (i) => { if (several && i >= 0) removeWith((x) => keepRoutes(x, x.result.routes.map((_, k) => k).filter((k) => k !== i)), `${titleOf(i)} removed`); };
+  const keep = (i) => { if (several && i >= 0) removeWith((x) => keepOnly(x, i), `Continuing with ${titleOf(i)}. The others are removed`); };
   const undo = () => step('past', 'future');
   const redo = () => step('future', 'past');
   const textOf = (progress) => progress && ({
@@ -787,7 +828,8 @@ export default function PlanHike({ session, prepared, current, currentName, reco
 
   // The time of a loaded trail follows the Hike Plan Parameters; those of planned routes are worked out by the search
   const paceKey = JSON.stringify(pace);
-  const trailHours = useMemo(() => (result?.loaded ? result.routes.map((r) => hikeHours(r.points, r.km, r.up ?? 0, JSON.parse(paceKey), r.slopes)) : null), [result, paceKey]);
+  // The same for routes found, when the pace is another one than in their search
+  const trailHours = useMemo(() => (result?.loaded || (result && !result.req?.limit?.hours && JSON.stringify(result.req?.pace) !== paceKey) ? result.routes.map((r) => hikeHours(r.points, r.km, r.up ?? 0, JSON.parse(paceKey), r.slopes)) : null), [result, paceKey]);
   const route = result?.routes[chosen];
   const canDraw = Boolean(route) && result.type === type;
   const drawNow = drawing && canDraw && editable;
@@ -797,7 +839,8 @@ export default function PlanHike({ session, prepared, current, currentName, reco
   const news = added && added.route === route && !editing ? [added.road && roadNote(route), added.drawn && drawnNote(route)].filter(Boolean) : [];
   const shownPanel = route ? panel : 'find';
   const openPanel = setPanel;
-  const outdated = Boolean(result?.req) && JSON.stringify(result.req) !== JSON.stringify(req);
+  const reqKey = searchKey(req);
+  const outdated = Boolean(result?.req) && searchKey(result.req) !== reqKey && !(opened?.req === result.req && opened.key === reqKey);
   const sameType = result?.type === type;
   const roadsEverywhere = result?.type === 'loop' && Boolean(result.req) && !result.req.inOrder && !outdated && !(result.req.startWithin > 0) && result.routes.every((r) => r.overRoadM > 0);
   // Even the shortest loop through the waypoints is over the length or the time: say how long it is
@@ -832,9 +875,9 @@ export default function PlanHike({ session, prepared, current, currentName, reco
     const r = result.routes[i];
     const title = names[i]?.trim() || auto;
     // Saved with the plan, so it can be edited the same way when it is opened again
-    const planner = { form, result: { ...result, before: null, routes: result.routes }, chosen: i, place: placeName };
+    const planner = { form, result: { ...result, before: null, gone: undefined }, chosen: i, place: placeName };
     const file = new File([buildRouteGpx(title, r.points)], `${safeFileName(title)}.gpx`, { type: 'application/gpx+xml' });
-    return { file, startAt: result.byTime ? result.startAt : null, route: r, name: title, planner };
+    return { file, startAt: result.byTime ? result.startAt : null, route: r, no: noOf(result, i) + 1, name: title, planner };
   };
 
   // ---------- Save for later ----------
@@ -862,15 +905,34 @@ export default function PlanHike({ session, prepared, current, currentName, reco
     onCompare(unchanged && result.routes.length === 1 ? null : result.routes.map((r, i) => packed(i)), picks.length > 1 ? picks : result.routes.map((_, i) => i).slice(0, MAX_COMPARED));
   };
   const goOn = (to) => { if (outdated) setAsking(to); else leave(); };
+  // "Calculate first": on to Compare with the new routes, or say why not
+  const [fresh, setFresh] = useState(null); // { result, had (how many routes there were), compare: still to be done }
+  const calculateFirst = async () => {
+    const had = result.routes.length;
+    const next = await run({ again: true });
+    if (!next) return;
+    setFresh({ result: next, had, compare: next.routes.length > 1 });
+    if (next.routes.length < 2) onShowRoutes();
+  };
+  const compareFresh = useEffectEvent(() => { setFresh(null); leave(); });
+  useEffect(() => { if (fresh?.compare && fresh.result === result && !progress) compareFresh(); }, [fresh, result, progress]);
+  const single = fresh && !fresh.compare && fresh.result === result ? fresh : null;
+  const goBack = () => { forgetRoutes(); setResult(result.before); setChosen(0); setNames({}); setTicks([]); setError(null); if (result.before.loaded) setPicking('via'); };
   const canGoOn = Boolean(route) && !editing && !progress;
   const picked = picks.length > 1 ? picks.length : 0;
   useEffect(() => { onShown(route ?? null, canGoOn, picked); }, [route, canGoOn, picked, onShown]);
-  useImperativeHandle(ref, () => ({ goOn, choose: setChosen }));
+  // For Compare, which knows the routes themselves
+  const withRoute = (go) => (r) => { const i = result?.routes.indexOf(r) ?? -1; if (i >= 0) go(i); };
+  useImperativeHandle(ref, () => ({ goOn, choose: withRoute(setChosen), remove: withRoute(remove), keep: withRoute(keep) }));
 
   // ---------- Live: every route shown gets its results at once ----------
   const [taken] = useState(() => new WeakSet()); // the routes handed over here; those the app has named get their landmark later
   const goLive = useEffectEvent(() => { taken.add(route); onOpen(packed(chosen)); });
   useEffect(() => { if (route && canGoOn && route !== current) goLive(); }, [route, canGoOn, current]);
+  // Others were removed or came back while this one stayed open: its plan is saved with the routes there are now
+  const allRoutes = result?.routes;
+  const tellRoutes = useEffectEvent(() => { onRoutes(allRoutes ?? null); if (route && route === current) onPlanner(packed(chosen).planner); });
+  useEffect(() => { tellRoutes(); }, [allRoutes]);
   const lateName = route && route === current && taken.has(route) && !result.loaded && !names[chosen]?.trim() ? appName(route) : null;
   const rename = useEffectEvent((name) => { if (name !== currentName) onRename(name); });
   useEffect(() => { if (lateName) rename(lateName); }, [lateName]);
@@ -896,13 +958,16 @@ export default function PlanHike({ session, prepared, current, currentName, reco
   const onKey = useRef(null);
   useEffect(() => {
     onKey.current = (e) => {
+      // Under Compare only a removal can be undone: anything else would change the map unseen
+      const key = e.key.toLowerCase();
+      const again = key === 'y' || e.shiftKey;
+      if (covered && !(again ? future : past).at(-1)?.removed) return;
       if (e.key === 'Escape') { if (drawing) setDrawing(false); else onFull(false); }
       if (!(e.ctrlKey || e.metaKey) || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName ?? '')) return;
-      const key = e.key.toLowerCase();
       if (key !== 'z' && key !== 'y') return;
       e.preventDefault();
       if (routeHidden) return;
-      if (key === 'y' || e.shiftKey) redo(); else undo();
+      if (again) redo(); else undo();
     };
   });
   useEffect(() => {
@@ -911,6 +976,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
     return () => window.removeEventListener('keydown', listen);
   }, []);
 
+  const colorOf = (i) => ROUTE_COLORS[noOf(result, i)];
   const lines = useMemo(() => (result?.routes ?? []).map((r) => lineOf(r.points)), [result]);
   const pick = (at) => { if (!editable) return; if (point === 'start') setPlaceName(''); setPoint(point, at); };
   const drag = (part) => (e) => { const p = e.target.getLatLng(); changePoints(part([p.lat, p.lng])); };
@@ -975,12 +1041,12 @@ export default function PlanHike({ session, prepared, current, currentName, reco
               <OfflineMap />
               {/* After a change to another type of route, a tap on an old line sets a point like anywhere else on the map */}
               {!sameType && lines.map((positions, i) => (
-                <Polyline key={`o${i}`} positions={positions} className="planned-line" pathOptions={{ color: ROUTE_COLORS[i], weight: 4, opacity: 0.4 }} interactive={false} />
+                <Polyline key={`o${i}`} positions={positions} className="planned-line" pathOptions={{ color: colorOf(i), weight: 4, opacity: 0.4 }} interactive={false} />
               ))}
               {sameType && lines.map((positions, i) => i !== chosen && (
-                <Polyline key={`r${i}`} positions={positions} className="planned-line" pathOptions={{ color: ROUTE_COLORS[i], weight: 4, opacity: 0.55 }} bubblingMouseEvents={false} eventHandlers={{ click: () => setChosen(i) }} />
+                <Polyline key={`r${noOf(result, i)}`} positions={positions} className="planned-line" pathOptions={{ color: colorOf(i), weight: 4, opacity: 0.55 }} bubblingMouseEvents={false} eventHandlers={{ click: () => setChosen(i) }} />
               ))}
-              {route && sameType && <EditableRoute key={`c${chosen}`} route={route} positions={lines[chosen]} color={live && lines.length === 1 ? '#0f172a' : ROUTE_COLORS[chosen]} under={live} editing={editable} busy={Boolean(editing || progress) || drawNow} edits={edits} onEdit={edit} />}
+              {route && sameType && <EditableRoute key={`c${noOf(result, chosen)}`} route={route} positions={lines[chosen]} color={live && lines.length === 1 ? '#0f172a' : colorOf(chosen)} under={live} editing={editable} busy={Boolean(editing || progress) || drawNow} edits={edits} onEdit={edit} />}
               {drawNow && !editing && !progress && <DrawLine onDraw={edit} />}
               {editing?.draw && <Polyline positions={editing.draw} pathOptions={{ color: '#0f172a', weight: 4, dashArray: '6 7' }} interactive={false} />}
               {(editable || !route) && <>
@@ -1093,23 +1159,17 @@ export default function PlanHike({ session, prepared, current, currentName, reco
                 {(farBox || apartBox) && <div className="pointer-events-auto max-w-lg shadow-lg">{farBox || apartBox}</div>}
                 {errorBox && !progress && <div className="pointer-events-auto max-w-lg rounded-xl border border-red-300 bg-white px-3 py-2 shadow">{errorBox}</div>}
                 {editable && !progress && !apart && ready && (!result || result.loaded || outdated) && (!result?.loaded || waypoints.length > 0) && (
-                  <button type="button" className={BTN_PRIMARY + ' pointer-events-auto shadow-lg'} onClick={() => run()}>{result && !result.loaded ? 'Search again' : 'Find routes'}</button>
+                  <button type="button" className={BTN_PRIMARY + ' pointer-events-auto shadow-lg'} onClick={() => run({ again: Boolean(result && !result.loaded) })}>{result && !result.loaded ? 'Search again' : 'Find routes'}</button>
                 )}
-                {(result?.routes.length ?? 0) > 1 && (
-                  <div className="pointer-events-auto flex max-w-full gap-1.5 overflow-x-auto rounded-full bg-white/90 p-1 text-xs shadow">
-                    {result.routes.map((r, i) => (
-                      <button key={i} type="button" aria-label={`Show route ${i + 1}`} aria-pressed={i === chosen} onClick={() => setChosen(i)}
-                        className={`flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1.5 ${i === chosen ? 'bg-emerald-50 font-semibold text-emerald-800 ring-1 ring-emerald-600' : 'text-slate-700'}`}>
-                        <span className="inline-block h-1.5 w-4 rounded-full" style={{ background: ROUTE_COLORS[i] }} aria-hidden="true" />{r.km.toFixed(1)} km{full && r.up !== null && ` · ↑ ${Math.round(r.up)} m`}
-                      </button>
-                    ))}
-                  </div>
+                {several && (
+                  <RoutePills chosen={chosen} busy={working} onChoose={setChosen} onSave={save} onRemove={remove} onKeep={keep}
+                    items={result.routes.map((r, i) => ({ key: r, title: titleOf(i), color: colorOf(i), saved: savedState(r, i), text: `${r.km.toFixed(1)} km${full && r.up !== null ? ` · ↑ ${Math.round(r.up)} m` : ''}` }))} />
                 )}
               </div>
             )}
             {wantsEdit ? (
             <MapLegend open={legendOpen} onToggle={setLegendOpen} baseLayer={baseLayer} switches={switches}
-              routes={(result?.routes ?? []).map((r, i) => ({ color: ROUTE_COLORS[i], label: `${result.loaded ? 'Your trail' : `Route ${i + 1}`}: ${r.km.toFixed(1)} km` }))}
+              routes={(result?.routes ?? []).map((r, i) => ({ color: colorOf(i), label: `${result.loaded ? 'Your trail' : titleOf(i)}: ${r.km.toFixed(1)} km` }))}
               placed={Boolean(route?.vias.some((v) => !v.fixed))} road={Boolean(route && roadNote(route))} drawn={Boolean(route && drawnNote(route))} />
             ) : resultsLegend}
       </div>
@@ -1265,11 +1325,18 @@ export default function PlanHike({ session, prepared, current, currentName, reco
 
           {shownPanel === 'routes' && (
             <div className={CARD}>
-              <h3 className="font-semibold text-slate-900 mb-2">{result.loaded ? (route.vias.length || !unchanged ? 'Your trail, changed' : 'Your trail') : result.routes.length === 1 ? 'One route found' : `${result.routes.length} routes to compare`}</h3>
+              <h3 className="font-semibold text-slate-900 mb-2">{result.loaded ? (route.vias.length || !unchanged ? 'Your trail, changed' : 'Your trail') : result.routes.length === 1 ? (result.nos ? 'Your route' : 'One route found') : `${result.routes.length} routes to compare`}</h3>
               {outdated && (
                 <div className="mb-3 flex items-center gap-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
                   <span className="flex-1">You changed the settings. These routes are from before.</span>
-                  <button type="button" className={BTN_PRIMARY + ' !py-1.5 !px-3 shrink-0'} disabled={!ready || Boolean(progress)} onClick={() => run()}>Search again</button>
+                  <button type="button" className={BTN_PRIMARY + ' !py-1.5 !px-3 shrink-0'} disabled={!ready || Boolean(progress)} onClick={() => run({ again: true })}>Search again</button>
+                </div>
+              )}
+              {outdated && others && (progressBox || errorBox) && <div className="mb-3">{progressBox || errorBox}</div>}
+              {single && (
+                <div role="status" className="mb-3 grid justify-items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+                  <span>With the changed settings only one route was found, so there is nothing to compare. Your {single.had} routes from before are kept.</span>
+                  <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3'} onClick={goBack}>Back to the routes before</button>
                 </div>
               )}
               {result.type === 'loop' && result.routes.every((r) => r.short) && (
@@ -1295,9 +1362,10 @@ export default function PlanHike({ session, prepared, current, currentName, reco
                 </p>
               ))}
               <div className="grid gap-2">
-                {result.routes.map((r, i) => <RouteCard key={i} route={trailHours ? { ...r, hours: trailHours[i] } : r} title={result.loaded ? loaded.name : `Route ${i + 1}`} index={i} chosen={i === chosen} onChoose={() => setChosen(i)} type={result.type} mixed={!result.routes.every((x) => x.short)} byTime={result.byTime} start={new Date(result.startAt)} back={result.type === 'direct' ? 'arrive' : 'back'}
+                {result.routes.map((r, i) => <RouteCard key={i} route={trailHours ? { ...r, hours: trailHours[i] } : r} title={titleOf(i)} index={noOf(result, i)} chosen={i === chosen} onChoose={() => setChosen(i)} type={result.type} mixed={!result.routes.every((x) => x.short)} byTime={result.byTime} start={new Date(result.startAt)} back={result.type === 'direct' ? 'arrive' : 'back'}
                   ticked={canTick ? ticks.includes(i) : null} onTick={ticks.includes(i) || ticks.length < MAX_COMPARED ? () => setTicks((old) => (old.includes(i) ? old.filter((x) => x !== i) : [...old, i].sort())) : null}
-                  onTurn={result.type === 'back' ? null : working ? 'busy' : () => turn(i)} onSave={() => save(i)} saved={savedState(r, i)} />)}
+                  onTurn={result.type === 'back' ? null : working ? 'busy' : () => turn(i)} onSave={() => save(i)} saved={savedState(r, i)}
+                  onRemove={several ? (working ? 'busy' : () => remove(i)) : null} onKeep={several ? (working ? 'busy' : () => keep(i)) : null} />)}
               </div>
               {!outdated && (
                 <div className="mt-3 grid gap-2">
@@ -1305,7 +1373,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
                     <div className="flex flex-wrap gap-2">
                       {!result.loaded && <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3'} disabled={!ready || Boolean(progress)} onClick={() => run({ more: true })}>Show other routes</button>}
                       {result.routes.length > 1 && <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3'} disabled={!canGoOn || picks.length < 2} onClick={() => goOn('compare')}>{picks.length > 1 && canTick ? `Compare ${picks.length} routes` : 'Compare the routes'}</button>}
-                      {result.before && <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3'} onClick={() => { forgetRoutes(); setResult(result.before); setChosen(0); setNames({}); setTicks([]); setError(null); if (result.before.loaded) setPicking('via'); }}>{result.before.loaded ? 'Back to your trail' : 'Back to the routes before'}</button>}
+                      {result.before && !single && <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3'} onClick={goBack}>{result.before.loaded ? 'Back to your trail' : 'Back to the routes before'}</button>}
                     </div>
                   )}
                   {canTick && picks.length < 2 && <p className={HINT + ' !mt-0'}>To compare, tick two or three routes.</p>}
@@ -1331,6 +1399,9 @@ export default function PlanHike({ session, prepared, current, currentName, reco
           )}
           </div>
         </div>, slot)}
+      {removal && past[past.length - 1] === removal.entry && !working && (
+        <RemovedNote key={past.length} text={removal.text} onUndo={undo} onClose={() => setRemoval(null)} />
+      )}
       {asking && (
         <div className="fixed inset-0 z-[3000] bg-black/40 flex items-end sm:items-center justify-center" onClick={() => setAsking(null)}>
           <div role="dialog" aria-modal="true" aria-labelledby="oldRouteTitle" className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl shadow-xl p-4 sm:p-6" onClick={(e) => e.stopPropagation()}>
@@ -1338,7 +1409,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
             <p className="text-sm text-slate-600">The route on the map is from before you changed points or settings. Do you want to calculate it first, or compare the routes as they are?</p>
             <div className="mt-4 flex flex-wrap justify-end gap-2">
               <button type="button" className={BTN_SECONDARY} onClick={() => { setAsking(null); leave(); }}>Compare as they are</button>
-              <button type="button" autoFocus className={BTN_PRIMARY} disabled={!ready} onClick={() => { setAsking(null); run(); }}>Calculate first</button>
+              <button type="button" autoFocus className={BTN_PRIMARY} disabled={!ready} onClick={() => { setAsking(null); calculateFirst(); }}>Calculate first</button>
             </div>
           </div>
         </div>

@@ -1,5 +1,5 @@
 // Measuring between two points on the map: the straight line, and the way along the trail when both lie on it.
-import { calculateDistance } from './trail.js';
+import { SLOPE_LEGEND, calculateDistance, computeSegmentSlopes, slopeColor } from './trail.js';
 
 const M_PER_DEG = 111195;
 
@@ -42,8 +42,33 @@ export function climbBetween(points, from, to) {
   return { up, down };
 }
 
+const slopesKept = new WeakMap(); // points -> slope (%) of the step from each point to the next, as in the colours of the trail
+function slopesOf(points) {
+  if (!slopesKept.has(points)) {
+    const slopes = [];
+    for (let from = 0, i = 1; i <= points.length; i++) {
+      if (i < points.length && points[i].segment === points[from].segment) continue;
+      slopes.push(...computeSegmentSlopes(points.slice(from, i)), 0);
+      from = i;
+    }
+    slopesKept.set(points, slopes);
+  }
+  return slopesKept.get(points);
+}
+
+// Steepness of the way between two distances (km): { average (%, up and down both count), steepest (%), level, color }.
+// level: the average in the classes of the map legend. null when the ends are at the same place
+export function steepness(points, from, to, { up, down }) {
+  if (!(to - from > 0.001)) return null;
+  const average = (up + down) / (to - from) / 10;
+  let steepest = average;
+  slopesOf(points).forEach((x, i) => { if (points[i + 1]?.distance > from && points[i].distance < to) steepest = Math.max(steepest, Math.abs(x)); });
+  const color = slopeColor(average);
+  return { average, steepest, color, level: SLOPE_LEGEND.find(([c]) => c === color)[1].replace(/ \(.*/, '') };
+}
+
 // a, b: { lat, lon, m }, m: how near to the trail (metres) counts as on it. range: [fromKm, toKm] the elevation profile shows, or null.
-// { ends: [a, b], straightKm, trail: { km, up, down } | null }; an end on the trail is moved onto it and has its km and elevation
+// { ends: [a, b], straightKm, trail: { km, up, down, steep (see steepness) } | null }; an end on the trail is moved onto it and has its km and elevation
 export function measure(points, a, b, range = null) {
   const [onA, onB] = [a, b].map((x) => spotsNear(points, x));
   let ends = [onA[0] ?? a, onB[0] ?? b];
@@ -55,7 +80,8 @@ export function measure(points, a, b, range = null) {
     const best = pairs.reduce((p, q) => (q.out < p.out || (q.out === p.out && q.km < p.km - 1e-6) ? q : p));
     ends = best.ends;
     const [from, to] = ends.map((x) => x.km).sort((x, y) => x - y);
-    trail = { km: best.km, ...climbBetween(points, from, to) };
+    const climb = climbBetween(points, from, to);
+    trail = { km: best.km, ...climb, steep: steepness(points, from, to, climb) };
   }
   return { ends, straightKm: calculateDistance(ends[0].lat, ends[0].lon, ends[1].lat, ends[1].lon), trail };
 }
@@ -85,7 +111,10 @@ export function placeLabels(a, b, { w, h }, end, mid, touch) {
   const x = clamp((a.x + b.x) / 2, 50 + mid.w / 2, w - 50 - mid.w / 2);
   const left = Math.min(...taken.map((t) => t.x - t.w / 2)); const right = Math.max(...taken.map((t) => t.x + t.w / 2));
   const beside = clamp((a.y + b.y) / 2, 50 + mid.h / 2, h - 24 - mid.h / 2);
-  const spots = [[x, (a.y + b.y) / 2], [x, top - mid.h / 2 - 4], [x, bottom + mid.h / 2 + 4], [right + mid.w / 2 + 4, beside], [left - mid.w / 2 - 4, beside]]
+  // One end above the other: the lower one's height takes some of the room between them
+  const [upper, lower] = a.y <= b.y ? [a, b] : [b, a];
+  const between = (upper.y + cover / 2 + lower.y - gap - end.h / 2) / 2;
+  const spots = [[x, (a.y + b.y) / 2], [x, between], [x, top - mid.h / 2 - 4], [x, bottom + mid.h / 2 + 4], [right + mid.w / 2 + 4, beside], [left - mid.w / 2 - 4, beside]]
     .map(([sx, y]) => ({ x: sx, y, w: mid.w, h: mid.h }));
   const fits = (s) => s.x - s.w / 2 >= 50 && s.x + s.w / 2 <= w - 50 && s.y - s.h / 2 >= 50 && s.y + s.h / 2 <= h - 24;
   const m = spots.find((s) => fits(s) && taken.every((t) => apart(s, t))) ?? { ...spots[1], y: clamp(spots[1].y, 50 + mid.h / 2, h - 24 - mid.h / 2) };

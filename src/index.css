@@ -232,3 +232,6 @@
 
 /* Measuring between two points with the mouse */
 .planner-map .measuring, .planner-map .measuring .leaflet-interactive, .planner-map .measuring .leaflet-marker-draggable { cursor: crosshair !important; }
+/* The note after a route was removed: above the tiles at the bottom of a phone */
+.one-screen .removed-note { bottom: 24px; }
+.one-screen.narrow .removed-note { bottom: 72px; }
