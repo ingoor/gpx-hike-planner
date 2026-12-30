@@ -5,7 +5,7 @@
 // P private, X not for walking. Each class and option turns into a cost factor: 1 is wanted, more is avoided.
 // Private ways, locked or private gates and mapped military areas are never used.
 
-import { isPowerLine, loudArea, loudness } from './wild.js';
+import { isPowerLine, isTownName, loudArea, loudness, townNameOf } from './wild.js';
 
 const M_PER_DEG = 111195;
 const RAD = Math.PI / 180;
@@ -14,7 +14,7 @@ const CROSSING_M = 30; // a road touched for no more than this is a crossing, no
 // ---------- Collected map data ----------
 
 export function createStore() {
-  return { index: new Map(), lat: [], lon: [], nodeTags: new Map(), ways: new Map(), hiking: new Map(), relations: new Set(), military: new Map(), barred: new Map(), loud: new Map(), power: new Map() };
+  return { index: new Map(), lat: [], lon: [], nodeTags: new Map(), ways: new Map(), hiking: new Map(), relations: new Set(), military: new Map(), barred: new Map(), loud: new Map(), power: new Map(), places: new Map() };
 }
 
 const MILITARY = /^(danger_area|training_area|range|base|naval_base|airfield|barracks|ammunition|nuclear_explosion_site)$/;
@@ -24,6 +24,7 @@ const isMilitary = (t) => t?.landuse === 'military' || MILITARY.test(t?.military
 export function addElements(store, elements) {
   for (const el of elements) {
     if (el.type !== 'node') continue;
+    if (isTownName(el.tags)) { store.places.set(`node/${el.id}`, { lat: el.lat, lon: el.lon, ...townNameOf(el.tags) }); continue; }
     let i = store.index.get(el.id);
     if (i === undefined) {
       i = store.lat.length;
@@ -61,6 +62,7 @@ export function addElements(store, elements) {
       }
       if (segs.length && isMilitary(tags)) store.military.set(key, { segs, box });
       if (segs.length && loudArea(tags)) store.loud.set(key, { segs, kind: loudArea(tags) });
+      if (segs.length && loudArea(tags) && isTownName(tags)) store.places.set(key, { lat: (box[0] + box[2]) / 2, lon: (box[1] + box[3]) / 2, ...townNameOf(tags) });
     } else if (el.type === 'way' && tags.highway && el.geometry) {
       // Motorways, and ways where walking is forbidden: only to tell why the route cannot go there
       store.barred.set(el.id, { tags, line: el.geometry.filter(Boolean) });
@@ -788,7 +790,7 @@ export const reversePieces = (pieces) => pieces.map((x) => ({ ...x, from: x.to, 
 const lengthOf = (g, pieces) => pieces.reduce((s, x) => s + pieceLength(g, x), 0);
 
 // The pieces before and after `m` metres
-function splitAt(g, pieces, m) {
+export function splitAt(g, pieces, m) {
   let at = 0;
   for (let i = 0; i < pieces.length; i++) {
     const x = pieces[i];
@@ -834,7 +836,7 @@ export const drawnAt = (vias, m) => vias.find((v) => v.drawn && m > v.lo && m < 
 export const viaMover = (shift) => (v) => ({ ...v, m: v.m + shift, lo: Math.max(v.lo + shift, 0), hi: v.hi + shift });
 
 // The place on the network `m` metres along the route. Where a drawn line begins or ends that is on the way beside it
-function placeAt(g, pieces, m) {
+export function placeAt(g, pieces, m) {
   const [head, tail, place] = splitAt(g, pieces, m);
   if (place.e < g.nE) return place;
   const last = head[head.length - 1]; const next = tail[0];

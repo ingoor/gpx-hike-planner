@@ -55,13 +55,13 @@ const sum = (over) => ({
   km: 12, ascent: 400, descent: 400, maxElevation: 500, minElevation: 100, difficulty: 'Moderate', hardestEffort: 16, slope: [9, 2, 1, 0], steepKm: 1, maxUp: 20, maxDown: 20,
   climb: null, descentPart: null, loop: true, countries: null, minutes: 300, movingMinutes: 240, breakMinutes: 60, kmh: 3, days: 1, finish: new Date(2027, 0, 2, 13), dark: 0, marginMin: 200,
   weather: { min: 8, max: 15, rain: 0, rainChance: 10, gust: 20, typical: false, warnings: [] }, peak: 18, heat: null, water: { perPerson: 3 }, maxDayWater: 3,
-  waterPoints: { count: 3, gap: { km: 5 }, source: 'osm' }, resupply: { count: 1, gap: { km: 8 }, source: 'osm' }, recorded: null, roadKm: 2, startMoved: false, tooLong: false, ...over,
+  waterPoints: { count: 3, gap: { km: 5 }, source: 'osm' }, resupply: { count: 1, gap: { km: 8 }, source: 'osm' }, recorded: null, roadKm: 2, quiet: 0.8, townKm: 1, extraKm: 2, repeatKm: 0, startMoved: false, tooLong: false, ...over,
 });
 
 test('the first page finds all its figures by name, and marks the best', () => {
   const sums = { a: sum(), b: sum({ km: 9, roadKm: 0.2, days: 2 }), c: sum({ ascent: 200 }) };
   const rows = firstPageRows(sums, { a: 1, b: 1, c: 1 });
-  assert.equal(rows.length, 14);
+  assert.equal(rows.length, 18);
   assert.deepEqual(rows[0].better, ['b']);
   assert.deepEqual(rows[1].better, ['c']);
   assert.ok(!firstPageRows({ a: sum(), b: sum() }, { a: 1, b: 1 }).some((r) => r.label === 'Hiking days'));

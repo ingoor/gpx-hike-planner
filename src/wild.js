@@ -4,14 +4,19 @@
 export const TOWN = 1; export const MAIN = 2; export const INDUSTRY = 4; export const POWER = 8;
 export const ALL_LOUD = TOWN | MAIN | INDUSTRY | POWER;
 
-// The stops of the slider. mask: what is avoided; rate: how many metres of detour one loud metre is worth; longer: how
-// much longer than without the slider a route may become
+// The stops of the slider. mask: what is avoided
 export const WILD = [
   { label: 'Off', text: 'Towns and main roads do not matter for the search.' },
-  { label: 'Avoid towns', text: 'Goes around towns and villages.', mask: TOWN, rate: 4, longer: 0.25 },
-  { label: 'Also main roads and industry', text: 'Goes around towns, villages, main roads, industrial areas and quarries.', mask: TOWN | MAIN | INDUSTRY, rate: 6, longer: 0.5 },
-  { label: 'Wildest', text: 'Goes around towns, villages, main roads, industrial areas, quarries and high-voltage power lines.', mask: ALL_LOUD, rate: 10, longer: 1 },
+  { label: 'Avoid towns', text: 'Goes around towns and villages.', mask: TOWN },
+  { label: 'Also main roads and industry', text: 'Goes around towns, villages, main roads, industrial areas and quarries.', mask: TOWN | MAIN | INDUSTRY },
+  { label: 'Wildest', text: 'Goes around towns, villages, main roads, industrial areas, quarries and high-voltage power lines.', mask: ALL_LOUD },
 ];
+// The stops of "Accepted detour": how much longer than without "Wild route" a route may become, in %
+export const DETOURS = [[10, '+10 %'], [25, '+25 %'], [50, '+50 %'], [100, '+100 %'], ['any', 'Any length']];
+export const DETOUR = 50;
+export const longestShare = (req) => (req.detour === 'any' ? Infinity : 1 + (req.detour ?? DETOUR) / 100);
+// Within that, how many metres of detour one metre is worth: in a town, and in another loud place
+export const TOWN_RATE = 50; export const LOUD_RATE = 10;
 export const wildLevel = (req) => (req.wild > 0 ? WILD[Math.min(req.wild, WILD.length - 1)] : null);
 
 export const NEAR_M = 100; // this near to a main road, an industrial area or a power line it is not quiet
@@ -24,13 +29,25 @@ export function loudArea(t) {
   return 0;
 }
 export const isPowerLine = (t) => t.power === 'line';
+// Names of towns: places on the map with how far (metres) their name reaches
+const REACH = { city: 6000, town: 3500, village: 1500, hamlet: 1000, suburb: 1200 };
+export const isTownName = (t) => Boolean(REACH[t?.place] && (t['name:en'] || t.name));
+export const townNameOf = (t) => ({ name: t['name:en'] || t.name, reach: REACH[t.place] });
+export function townAt(store, [lat, lon], metres) {
+  let best = null;
+  for (const p of store.places.values()) {
+    const off = metres(lat, lon, p.lat, p.lon) / p.reach;
+    if (off <= 1 && (!best || off < best.off)) best = { off, name: p.name };
+  }
+  return best?.name ?? null;
+}
 const isStreet = (t) => /^(residential|living_street)$/.test(t.highway || '');
 const isMainRoad = (t) => /^(motorway|trunk|primary|secondary)(_link)?$/.test(t.highway || '') && !(t.tunnel && t.tunnel !== 'no');
 
 // The part of the Overpass query that loads it. b: the box filter
 export const loudQuery = (b) => {
   const areas = ['["landuse"~"^(residential|commercial|retail|industrial|quarry|landfill)$"]', '["place"~"^(city|town|village|hamlet|suburb|quarter|neighbourhood)$"]["boundary"!="administrative"]'];
-  return `(${areas.map((x) => `way${x}${b};relation${x}${b};`).join('')}way["power"~"^(line|plant|substation)$"]${b};);out geom qt;`;
+  return `(${areas.map((x) => `way${x}${b};relation${x}${b};`).join('')}way["power"~"^(line|plant|substation)$"]${b};node["place"~"^(city|town|village|hamlet|suburb)$"]["name"]${b};);out geom qt;`;
 };
 
 // ---------- The loud places as a grid ----------
@@ -157,34 +174,41 @@ export function loudAlong(g, line) {
 }
 export const loudMetres = (byKind, mask) => byKind.reduce((sum, m, kind) => sum + (kind & mask ? m : 0), 0);
 
-// Metres of a line in the towns where the person set a point: the route has to get into and out of those
+// The stretches of a line [{ lat, lon, m }] through towns: [{ lo, hi (metres along the line), m (metres in the town), at
+// (a place in the middle), own (the person set a point there: the route has to get into and out of it) }]
 const OWN_M = 150; // so near to a point, the town around the route is that of the point
 const GAP_M = 100; // a shorter quiet stretch, such as a park, does not end a town
-export function ownTown(g, line, points, metres) {
-  let own = 0;
-  let run = null; // { town, gap (metres), own }
-  const end = () => { if (run?.own) own += run.town; run = null; };
+export function townStretches(g, line, points, metres) {
+  const out = [];
+  let run = null;
+  let along = 0;
+  const end = () => {
+    if (run) { const { spots, ...x } = run; out.push({ ...x, at: spots[Math.floor(spots.length / 2)] }); }
+    run = null;
+  };
   alongLine(line, (m, lat, lon) => {
     if (g.loudAt(lat, lon) & TOWN) {
-      run ??= { town: 0, gap: 0, own: false };
-      run.town += m;
-      run.gap = 0;
+      run ??= { lo: along, hi: along, m: 0, own: false, spots: [] };
+      run.m += m;
+      run.hi = along + m;
+      run.spots.push([lat, lon]);
       if (!run.own && points.some((p) => metres(lat, lon, ...p) <= OWN_M)) run.own = true;
-    } else if (run) { run.gap += m; if (run.gap > GAP_M) end(); }
+    } else if (run && along + m - run.hi > GAP_M) end();
+    along += m;
   });
   end();
-  return own;
+  return out;
 }
 
 // What a route says about it, and the same for a route that nothing is known about
-const UNKNOWN = { quiet: null, townM: null, ownTownM: null, mainM: null, industryM: null, powerM: null };
+const UNKNOWN = { quiet: null, townM: null, ownTownM: null, mainM: null, industryM: null, powerM: null, towns: [] };
 export const withoutLoud = (route) => ({ ...route, ...UNKNOWN });
 // line: [{ lat, lon, m }], own: the points set by the person
 export function wildFigures(g, line, own, metres) {
   const byKind = loudAlong(g, line);
   const total = byKind.reduce((sum, m) => sum + m, 0);
   return {
-    quiet: total > 0 ? byKind[0] / total : 1, townM: loudMetres(byKind, TOWN), ownTownM: ownTown(g, line, own, metres),
+    quiet: total > 0 ? byKind[0] / total : 1, townM: loudMetres(byKind, TOWN), ownTownM: townStretches(g, line, own, metres).reduce((sum, x) => sum + (x.own ? x.m : 0), 0),
     mainM: loudMetres(byKind, MAIN), industryM: loudMetres(byKind, INDUSTRY), powerM: loudMetres(byKind, POWER),
   };
 }

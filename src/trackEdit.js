@@ -38,6 +38,7 @@ export function turnRoute(r, pace, limits = {}) {
     ...r, points: back, up, down, turned: !r.turned,
     ...(slopes && { slopes }),
     vias: r.vias.map((v) => ({ ...v, m: m - v.m, lo: m - v.hi, hi: m - v.lo })).reverse(),
+    ...(r.towns && { towns: r.towns.map((x) => ({ ...x, lo: m - x.hi, hi: m - x.lo })).reverse() }),
     ...(r.marks && { marks: { road: turnParts(r.marks.road, m), drawn: turnParts(r.marks.drawn, m) } }),
   };
   if (r.loaded) return turned;

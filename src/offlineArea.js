@@ -92,6 +92,8 @@ export function splitByCell(elements, keys, cellSize) {
   }
   // Points come twice when they have a barrier: once with the position, once with the tags
   const result = new Map(keys.map((k) => [k, []]));
+  // The name of a town belongs to no way
+  for (const el of elements) if (el.type === 'node' && el.tags?.place) for (const c of cellsOf([el])) c.others.push(el);
   for (const el of elements) if (el.type === 'node') for (const [k, c] of out) if (c.nodes.has(el.id)) result.get(k).push(el);
   for (const [k, c] of out) result.get(k).push(...c.ways, ...c.others);
   return result;

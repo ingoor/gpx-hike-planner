@@ -24,7 +24,7 @@ import { trackPoint, turnRoute } from './trackEdit.js';
 import { metres } from './router.js';
 import { keepOnly, keepRoutes, noOf, searchKey } from './foundRoutes.js';
 import { BinIcon, KeepIcon, RemovedNote, RoutePills, SaveIcon, saveText } from './RoutePills.jsx';
-import { WILD } from './wild.js';
+import { DETOUR, DETOURS, WILD } from './wild.js';
 import { cancelPlan, findPlaces, loadPlannerForm, newHikeForm, planRoutes, savePlannerForm } from './planner.js';
 
 const ROUTE_COLORS = ['#dc2626', '#2563eb', '#9333ea'];
@@ -46,7 +46,7 @@ const FAR_KM = 50; // a place this far from the start is more likely a new start
 const WAYPOINT_COLOR = '#c2410c';
 
 // until: '' (no time limit), 'sunset' or 'HH:MM'. km, up, until: limits that can be left empty
-const DEFAULTS = { type: 'loop', km: '', up: '', until: '', roads: 500, kinds: [], footpaths: false, difficulty: 'any', startWithin: 0, waypoints: [], order: 'set', wild: 0 };
+const DEFAULTS = { type: 'loop', km: '', up: '', until: '', roads: 500, kinds: [], footpaths: false, difficulty: 'any', startWithin: 0, waypoints: [], order: 'set', wild: 0, detour: DETOUR };
 
 // Why the route cannot be put somewhere, see closedAt in router.js
 const CLOSED = {
@@ -64,6 +64,7 @@ const ERRORS = {
   deadEnd: 'The start is on a dead end, far from any loop. Choose another start, or "Best start within 3 km of the pin".',
   noLoopMilitary: 'No loop found. Much of this area is a mapped military area, and those are never used. Choose another start, or a shorter loop.',
   noEdit: 'No path leads through that point. The route was not changed.',
+  noAround: 'No way around this town was found. The route was not changed.',
   noOtherWay: 'The map has no other way between these two places, so this cannot be taken out. Undo goes back a step.',
   closed: ({ why }) => `${CLOSED[why] ?? CLOSED.private} The route was not changed.`,
   drawEnds: 'Start and end your line on the route or on a path of the map. The route was not changed.',
@@ -92,11 +93,11 @@ export function forgetDraft(id) {
 const freshForm = () => ({ ...DEFAULTS, start: null, finish: null, view: FIRST_VIEW });
 // The form for the trail of a file: its start and finish, and the kinds of path chosen last
 function formOf(route) {
-  const { roads, kinds, footpaths, difficulty, wild } = { ...DEFAULTS, ...loadPlannerForm() };
+  const { roads, kinds, footpaths, difficulty, wild, detour } = { ...DEFAULTS, ...loadPlannerForm() };
   const at = (p) => [p.lat, p.lon];
   const { points } = route;
   const loop = isLoopTrail(points);
-  return { ...freshForm(), roads, kinds, footpaths, difficulty, wild, type: loop ? 'loop' : 'direct', start: at(points[0]), finish: loop ? null : at(points[points.length - 1]) };
+  return { ...freshForm(), roads, kinds, footpaths, difficulty, wild, detour, type: loop ? 'loop' : 'direct', start: at(points[0]), finish: loop ? null : at(points[points.length - 1]) };
 }
 // What the screen shows first. session: { id, loaded: null (a new hike) or { route, name, planner (saved with the plan) } }
 function firstDraft({ id, loaded }) {
@@ -425,8 +426,8 @@ function LimitSlider({ id, label, unit, steps, value, onChange }) {
 }
 
 // "Wild route": how far the search keeps away from towns, roads, industry and power lines, see wild.js
-function WildSlider({ value, onChange, roads, inOrder, limited }) {
-  const { label, text, longer } = WILD[value] ?? WILD[0];
+function WildSlider({ value, onChange, roads, inOrder }) {
+  const { label, text } = WILD[value] ?? WILD[0];
   const limit = ROADS.find(([v]) => v === roads)?.[1];
   const roadNote = roads === null ? '“Walking along roads” below is set to “Roads do not matter”: quiet roads still count as wild.'
     : inOrder ? `Your setting for roads (“${limit}”) is only checked between waypoints in a fixed order.`
@@ -440,7 +441,27 @@ function WildSlider({ value, onChange, roads, inOrder, limited }) {
       </div>
       <input id="planWild" type="range" className="w-full h-8 accent-emerald-600 cursor-pointer" min={0} max={WILD.length - 1} step={1} value={value} aria-valuetext={label} onChange={(e) => onChange(Number(e.target.value))} />
       <div className="-mt-1 flex justify-between text-xs text-slate-500" aria-hidden="true"><span>Off</span><span>Wildest</span></div>
-      <p className={HINT}>{text}{longer > 0 && ` Routes may become up to ${longer === 1 ? 'twice as long' : `${longer * 100} % longer`}${limited ? ', within your maximum length' : ''}. ${roadNote}`}</p>
+      <p className={HINT}>{text}{value > 0 && ` ${roadNote}`}</p>
+    </div>
+  );
+}
+
+// "Accepted detour": how much longer "Wild route" may make a route. fills: the search is for a loop that uses up a length or time
+function DetourSlider({ value, onChange, limited, fills }) {
+  const index = Math.max(0, DETOURS.findIndex(([v]) => v === value));
+  const [, label] = DETOURS[index];
+  const hint = fills ? 'No effect now: with a maximum length or time, a loop uses up what you set, whatever is on the way.'
+    : value === 'any' ? `Towns are avoided however long the way around is${limited ? ', up to your maximum length' : ''}.`
+      : `A route may become up to ${value === 100 ? 'twice as long' : `${value} % longer`} than without “Wild route”${limited ? ', and never longer than your maximum length' : ''}.`;
+  return (
+    <div data-help="find-detour">
+      <div className="flex items-center justify-between gap-2">
+        <label className="text-sm font-medium text-slate-700" htmlFor="planDetour">Accepted detour</label>
+        <span className="text-right font-semibold text-slate-900">{label}</span>
+      </div>
+      <input id="planDetour" type="range" className="w-full h-8 accent-emerald-600 cursor-pointer" min={0} max={DETOURS.length - 1} step={1} value={index} aria-valuetext={label} onChange={(e) => onChange(DETOURS[Number(e.target.value)][0])} />
+      <div className="-mt-1 flex justify-between text-xs text-slate-500" aria-hidden="true"><span>+10 %</span><span>Any length</span></div>
+      <p className={HINT}>{hint}</p>
     </div>
   );
 }
@@ -469,7 +490,7 @@ function MapButton({ help, label, onClick, disabled = false, pressed, children }
 // ticked: null, or whether the route is one of those to compare; onTick is missing when enough are ticked.
 // onTurn is missing where it makes no difference. saved: '', 'busy', 'yes' or 'no'
 // index: the number of the route, for its colour. onRemove, onKeep (remove the others): missing for a single route, 'busy' while a route changes
-function RouteCard({ route, wild, base, title, index, chosen, onChoose, type, mixed, byTime, start, back, ticked, onTick, onTurn, onSave, saved, onRemove, onKeep }) {
+function RouteCard({ route, wild, base, title, index, chosen, onChoose, type, mixed, byTime, start, back, ticked, onTick, onTurn, onSave, saved, onRemove, onKeep, onAround }) {
   const untouched = route.vias.every((v) => v.fixed); // not changed by hand
   const over = [
     route.overRoadM > 0 && `${metresText(route.overRoadM)} more on roads than your limit`, route.overUpM >= 1 && `${Math.round(route.overUpM)} m more ascent than your limit`,
@@ -510,6 +531,7 @@ function RouteCard({ route, wild, base, title, index, chosen, onChoose, type, mi
       {over.length > 0 && <span className="mt-1 block text-sm text-amber-800">{over.join('; ')}</span>}
       {type === 'direct' && route.turned && <span className="mt-1 block text-sm text-slate-600">Walked from B to A</span>}
     </button>
+    {chosen && <TownList towns={route.towns} onAround={onAround} />}
     <div className="flex flex-wrap items-center gap-x-1 px-1 pb-1">
       {onTurn && (
         <button type="button" data-help="route-turn" className={action} disabled={onTurn === 'busy'} onClick={onTurn === 'busy' ? undefined : onTurn} aria-label={`Reverse ${title}`} title="Walk this route the other way round">
@@ -557,9 +579,27 @@ function wildNote(route, wild, base) {
     if (Math.abs(more) < 0.05 && Math.abs(less) < 50) out.push('The same as without “Wild route”');
     else out.push(`${Math.abs(more) < 0.05 ? 'As long as' : `${metresText(Math.abs(more) * 1000)} ${more > 0 ? 'longer' : 'shorter'} than`} without “Wild route”${less >= 50 ? `, ${metresText(less)} less through towns` : ''} (quiet ${Math.round(base.quiet * 100)} % there)`);
   }
-  const through = route.townM - route.ownTownM;
-  if (through >= 100) out.push(`No reasonable way around ${metresText(through)} of town`);
   return out.join('. ');
+}
+
+// The towns on the chosen route, each with the price of its way around. onAround: missing while the route changes
+function TownList({ towns, onAround }) {
+  if (!towns?.length) return null;
+  return (
+    <ul data-help="route-towns" className="mx-3 mb-2 divide-y divide-slate-200 border-y border-slate-200 text-sm text-slate-700" aria-label="Towns on this route">
+      {towns.map((x) => (
+        <li key={x.lo} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-1.5">
+          <span className="min-w-40 flex-1">
+            {metresText(x.m)} through {x.name ?? 'a town'} at km {(x.lo / 1000).toFixed(1)}.{' '}
+            {x.own ? 'Your own point is there.' : x.extraM === null ? 'No way around on the map.' : <>Way around: <strong className="font-semibold">{x.extraM < 50 ? 'about as long' : `+${metresText(x.extraM)}`}</strong></>}
+          </span>
+          {!x.own && x.extraM !== null && (
+            <button type="button" className="shrink-0 rounded-lg border border-emerald-600 bg-white px-3 py-1.5 font-medium text-emerald-700 hover:bg-emerald-600/10 disabled:opacity-50" disabled={!onAround} onClick={() => onAround(x)} aria-label={`Go around ${x.name ?? 'the town'} at km ${(x.lo / 1000).toFixed(1)}`}>Go around</button>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 function RouteDetails({ route }) {
@@ -710,7 +750,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
   const inOrder = waypoints.length > 1 && form.order === 'set';
   const req = {
     type, start, finish: type === 'loop' ? null : finish, waypoints, limit, startWithin: form.startWithin, maxKm: inOrder ? null : maxKm, inOrder,
-    roads: form.roads, kinds: form.kinds, footpaths: form.footpaths && !onlyTracks, difficulty: form.difficulty, wild: form.wild, pace,
+    roads: form.roads, kinds: form.kinds, footpaths: form.footpaths && !onlyTracks, difficulty: form.difficulty, wild: form.wild, detour: form.detour, pace,
   };
   const limitsOk = !byTime || hours >= 0.25;
   const planable = type === 'loop' ? Boolean(maxKm) || waypoints.length > 0 : Boolean(finish); // something says where to go or how far
@@ -801,7 +841,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
     remember({ i, route: old });
     putRoute({ ...turnRoute(old, result.req?.pace ?? pace, result.req?.limit), from: result.type === 'direct' ? null : old.from }, i);
   };
-  const edit = async ({ at = null, index = null, to = null, exact, draw = null, ends }) => {
+  const edit = async ({ at = null, index = null, to = null, exact, draw = null, ends, around = null }) => {
     const old = result.routes[chosen];
     const place = to && [to.lat, to.lng];
     const { track, vias, points: along, marks, drawn } = old;
@@ -809,13 +849,13 @@ export default function PlanHike({ session, prepared, current, currentName, reco
     setEditFailure(null);
     setAdded(null);
     try {
-      const hold = draw ? null : pointAlong(along, index === null ? at : vias[index].m);
-      const what = { vias, at, index, to: place, exact, draw, ends };
+      const hold = draw || around ? null : pointAlong(along, index === null ? at : vias[index].m);
+      const what = { vias, at, index, to: place, exact, draw, ends, around };
       const { route: changed } = await planRoutes(result.req ?? req, (p) => setEditing({ to: place, draw, progress: p }), {
         edit: old.loaded ? { ...what, points: along, marks } : { ...what, track, drawn, points: along.map((p) => [p.lat, p.lon]), hold },
       });
       remember({ i: chosen, route: old });
-      const next = { ...changed, from: old.from, turned: old.turned };
+      const next = { ...changed, from: old.from, turned: old.turned, baseKm: old.baseKm };
       putRoute(next);
       // What this change added by hand
       const more = (kind) => partsLength(next.marks?.[kind]) - partsLength(marks?.[kind]) > 1;
@@ -1289,7 +1329,8 @@ export default function PlanHike({ session, prepared, current, currentName, reco
               <LimitSlider id="planUp" label="Maximum ascent" unit="m" steps={UP_STEPS} value={form.up} onChange={(v) => change({ up: v })} />
             </div>
 
-            <WildSlider value={form.wild} onChange={(wild) => change({ wild })} roads={form.roads} inOrder={inOrder} limited={Boolean(km)} />
+            <WildSlider value={form.wild} onChange={(wild) => change({ wild })} roads={form.roads} inOrder={inOrder} />
+            {form.wild > 0 && <DetourSlider value={form.detour} onChange={(detour) => change({ detour })} limited={Boolean(km)} fills={type === 'loop' && !inOrder && Boolean(maxKm)} />}
             <details className="rounded-xl border border-slate-200 px-3 py-2">
               <summary data-help="find-paths" className="cursor-pointer text-sm font-medium text-slate-700">Roads, paths and difficulty
                 <span className="block text-xs font-normal text-slate-500">Roads: {ROADS.find(([v]) => v === form.roads)?.[1].toLowerCase()} · {form.kinds.length ? KINDS.filter(([k]) => form.kinds.includes(k)).map(([, x]) => x.toLowerCase()).join(', ') : 'any path'}{form.footpaths && !onlyTracks ? ', footpaths first' : ''} · {form.difficulty === 'any' ? 'any difficulty' : `up to ${DIFFICULTY_CHOICES.find(([v]) => v === form.difficulty)?.[1].split(':')[0]}`}</span>
@@ -1421,7 +1462,8 @@ export default function PlanHike({ session, prepared, current, currentName, reco
                 {result.routes.map((r, i) => <RouteCard key={i} route={trailHours ? { ...r, hours: trailHours[i] } : r} wild={result.req?.wild} base={result.base} title={titleOf(i)} index={noOf(result, i)} chosen={i === chosen} onChoose={() => setChosen(i)} type={result.type} mixed={!result.routes.every((x) => x.short)} byTime={result.byTime} start={new Date(result.startAt)} back={result.type === 'direct' ? 'arrive' : 'back'}
                   ticked={canTick ? ticks.includes(i) : null} onTick={ticks.includes(i) || ticks.length < MAX_COMPARED ? () => setTicks((old) => (old.includes(i) ? old.filter((x) => x !== i) : [...old, i].sort())) : null}
                   onTurn={result.type === 'back' ? null : working ? 'busy' : () => turn(i)} onSave={() => save(i)} saved={savedState(r, i)}
-                  onRemove={several ? (working ? 'busy' : () => remove(i)) : null} onKeep={several ? (working ? 'busy' : () => keep(i)) : null} />)}
+                  onRemove={several ? (working ? 'busy' : () => remove(i)) : null} onKeep={several ? (working ? 'busy' : () => keep(i)) : null}
+                  onAround={working ? null : ({ lo, hi, at }) => edit({ around: { lo, hi, at } })} />)}
               </div>
               {!outdated && (
                 <div className="mt-3 grid gap-2">

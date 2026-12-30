@@ -9,8 +9,9 @@ import { heightAt, loadHeights, onlineHeights, profile, samplePlaces } from './e
 import { OfflineError, isOnline, reachable, setConnection } from './connection.js';
 import { editStretch, trackPoint, trackSpots } from './trackEdit.js';
 import { withoutLoud } from './wild.js';
-import { PlanError, changeRoute, changeTrack, describe, drawOnRoute, figures, findDirect, findInOrder, findLoops } from './routeSearch.js';
+import { PlanError, changeRoute, changeTrack, describe, drawOnRoute, figures, goAround, findDirect, findInOrder, findLoops } from './routeSearch.js';
 
+const AROUND_M = 4500; // for a way around a town, the map this far around it is needed
 const KEEP_NODES = 1500000; // with more map points than this in memory, a new area starts with an empty map
 
 let store = createStore();
@@ -60,10 +61,10 @@ const someOf = (line, n = 12) => line.filter((_, i) => i % Math.ceil(line.length
 
 async function change(id, req, edit, signal) {
   const onProgress = (p) => postMessage({ id, type: 'progress', ...p });
-  const ctx = await prepare(await cellsToChange(edit.points, edit.draw ? someOf(edit.draw) : [edit.to, edit.hold].filter(Boolean)), req, signal, onProgress);
+  const ctx = await prepare(await cellsToChange(edit.points, edit.draw ? someOf(edit.draw) : [edit.to, edit.hold, edit.around?.at].filter(Boolean), edit.around ? AROUND_M : undefined), req, signal, onProgress);
   let g = withDrawn(graph, edit.drawn ?? {});
   let r;
-  if (edit.draw) ({ g, r } = drawOnRoute(graph, req, edit, ctx)); else r = changeRoute(g, req, edit, ctx);
+  if (edit.draw) ({ g, r } = drawOnRoute(graph, req, edit, ctx)); else if (edit.around) r = goAround(g, req, edit, ctx); else r = changeRoute(g, req, edit, ctx);
   if (!ctx.heightAt) await addClimb([r], req, signal, onProgress);
   return { route: told(describe(g, r, req)) };
 }
@@ -118,7 +119,8 @@ async function plan(id, req, seen, signal) {
     found = await search(2);
   }
   return {
-    routes: found.routes.map((r) => told(describe(graph, r, req))),
+    // baseKm: how long the route is without "Wild route"
+    routes: found.routes.map((r) => ({ ...told(describe(graph, r, req)), baseKm: found.base?.km ?? null })),
     base: found.base ? figures(graph, found.base, req) : null, // what the search finds without "Wild route"
     shortest: found.shortest ?? null, // { km, hours } of the shortest loop found
     detours: found.detours ?? [], // [{ from, to (points; to null = the end), m, line }] where the map has no direct way

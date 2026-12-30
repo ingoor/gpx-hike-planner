@@ -1,11 +1,12 @@
 // "Wild route": the search goes around towns, main roads, industry and power lines, and says how quiet a route is.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { judge } from '../src/compare.js';
 import { searchKey } from '../src/foundRoutes.js';
 import { splitByCell } from '../src/offlineArea.js';
 import { networkQuery } from '../src/routeData.js';
 import { addElements, buildGraph, createStore, metres } from '../src/router.js';
-import { describe, figures, findDirect, findInOrder, findLoops } from '../src/routeSearch.js';
+import { describe, figures, findDirect, findInOrder, findLoops, goAround } from '../src/routeSearch.js';
 import { supplyWarnings } from '../src/supply.js';
 import { INDUSTRY, MAIN, POWER, TOWN, WILD } from '../src/wild.js';
 
@@ -57,15 +58,65 @@ test('"Avoid towns" goes around the village, and shows what that costs', async (
   near(figures(g, plain, base).townM, 1400, 40);
 });
 
-test('a way around that is too long is not taken at the first step, but at a later one', async () => {
+test('"Accepted detour" decides how long the way around may be, whatever the step of the slider', async () => {
   const g = village(1200); // 2.4 km more: 40 %
-  assert.ok((await search(g, { ...base, wild: 1 })).routes.every((r) => r.km < 6 * 1.25));
-  near((await search(g, { ...base, wild: 2 })).routes[0].km, 8.4, 0.05);
+  for (const wild of [1, 2, 3]) {
+    near((await search(g, { ...base, wild, detour: 25 })).routes[0].km, 6, 0.05);
+    near((await search(g, { ...base, wild, detour: 50 })).routes[0].km, 8.4, 0.05);
+    near((await search(g, { ...base, wild })).routes[0].km, 8.4, 0.05); // +50 % when nothing is set
+  }
+  const far = village(5000); // 10 km more
+  near((await search(far, { ...base, wild: 1, detour: 100 })).routes[0].km, 6, 0.05);
+  near((await search(far, { ...base, wild: 1, detour: 'any' })).routes[0].km, 16, 0.05);
 });
 
-test('no detour that saves little', async () => {
+test('also a short bit of village is worth a detour, within the accepted one', async () => {
   const g = village(600, [[{ landuse: 'residential' }, box(-50, -200, 50, 200)]]); // 1.2 km around 100 m of village
-  near((await search(g, { ...base, wild: 1 })).routes[0].km, 6, 0.05);
+  near((await search(g, { ...base, wild: 1 })).routes[0].km, 7.2, 0.05);
+  near((await search(g, { ...base, wild: 1, detour: 10 })).routes[0].km, 6, 0.05);
+});
+
+// Three villages on the way: around the first +0.8 km, the second +2 km, the third +6 km
+const three = () => network([
+  [path, [-6000, 0], [-5000, 0], [-3000, 0], [-1000, 0], [1000, 0], [3000, 0], [5000, 0], [6000, 0]],
+  [path, [-5000, 0], [-5000, 400], [-3000, 400], [-3000, 0]], [path, [-1000, 0], [-1000, 1000], [1000, 1000], [1000, 0]], [path, [3000, 0], [3000, 3000], [5000, 3000], [5000, 0]],
+], [...[-4000, 0, 4000].map((x) => [{ landuse: 'residential' }, box(x - 500, -200, x + 500, 200)])]);
+
+test('as many villages as the accepted detour allows are gone around, the cheap ones first', async () => {
+  const req = { ...base, start: at(-6000, 0), finish: at(6000, 0), wild: 1 };
+  const km = async (detour) => { const [r] = (await search(three(), { ...req, detour })).routes; return [r.km, r.townM]; };
+  for (const [detour, km0, town0] of [[10, 12.8, 2000], [25, 14.8, 1000], [100, 20.8, 0]]) {
+    const [a, b] = await km(detour);
+    near(a, km0, 0.05);
+    near(b, town0, 60);
+  }
+});
+
+test('each village on a route has the price of its way around, and "Go around" takes it', async () => {
+  const g = three();
+  g.store.places.set('x', { lat: at(0, 0)[0], lon: at(0, 0)[1], name: 'Yanuh', reach: 1500 });
+  const req = { ...base, start: at(-6000, 0), finish: at(6000, 0), waypoints: [at(-5500, 0), at(5500, 0)], inOrder: true };
+  const { routes: [r] } = await search(g, req, findInOrder);
+  assert.deepEqual(r.towns.map((x) => [x.name, Math.round(x.extraM / 100)]), [[null, 8], ['Yanuh', 20], [null, 60]]);
+  const { lo, hi } = r.towns[1];
+  const changed = describe(g, goAround(g, req, { track: r.track, vias: r.vias, around: { lo, hi } }, ctx()), req);
+  near(changed.km, 14, 0.05);
+  assert.equal(changed.towns.length, 2);
+  assert.equal(changed.vias.length, 2);
+  near(changed.vias[1].m, 13500, 5);
+  near(changed.repeatM, 0, 1);
+  // Out and back: there and back again
+  const back = await search(g, { ...req, type: 'back', inOrder: false, waypoints: [] });
+  near(back.routes[0].towns[0].extraM, 1600, 20);
+});
+
+test('no way around a village that has only one way in and out, or that holds a waypoint', async () => {
+  const g = network([[path, [-3000, 0], [0, 0], [3000, 0]]], [[{ landuse: 'residential' }, box(-700, -200, 700, 200)]]);
+  const { routes: [r] } = await search(g, base);
+  assert.equal(r.towns[0].extraM, null);
+  const { routes: [own] } = await search(village(400), { ...base, waypoints: [at(-500, 0)] });
+  assert.equal(own.towns[0].own, true);
+  assert.equal(own.towns[0].extraM, null);
 });
 
 test('main roads, quarries and power lines count from their own step on', async () => {
@@ -109,7 +160,7 @@ test('loops keep out of the village as well', async () => {
   assert.ok(routes[0].km <= 9);
   // Around a waypoint, without a length
   const { routes: [r], base: plain } = await search(g, { ...req, limit: {}, maxKm: null, waypoints: [at(0, 2100)], wild: 1 }, findLoops);
-  assert.ok(r.km <= plain.km * 1.25 + 0.01);
+  assert.ok(r.km <= plain.km * 1.5 + 0.01);
   assert.ok(r.townM <= figures(g, plain, req).townM);
 });
 
@@ -181,4 +232,15 @@ test('a map stored before the slider is loaded again for a search, but not for a
     assert.equal(asked.length, 1);
     assert.ok(surveyed.has('640/700'));
   } finally { globalThis.fetch = realFetch; }
+});
+
+test('Compare: fewer towns and a shorter detour count only when chosen; missing figures are no advantage', () => {
+  const s = (townKm, extraKm, repeatKm) => ({ days: 1, minutes: 300, ascent: 100, steepKm: 0, dark: 0, peak: null, weather: null, waterPoints: null, resupply: null, roadKm: 0, quiet: 0.8, townKm, extraKm, repeatKm });
+  const [a, b] = [s(0, 4, 0), s(1.2, 0, 2)];
+  const all = judge(a, b);
+  assert.equal(all.total, 1); // walked twice
+  assert.match(all.a[0], /^Nothing walked twice instead of 2.0 km/);
+  assert.match(judge(a, b, ['towns']).a[0], /^Nothing through towns instead of 1.2 km/);
+  assert.match(judge(a, b, ['extra']).b[0], /^No detour for “Wild route” instead of 4.0 km/);
+  assert.deepEqual(judge(a, { ...b, townKm: null }, ['towns']).unknown, ['Fewer towns']);
 });

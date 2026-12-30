@@ -382,9 +382,10 @@ function MapHover({ points, onHover }) {
 // ---------- Component ----------
 const NEW_HIKE = { id: 'new', loaded: null };
 // km along roads of a route made in this app; null for the trail of a file
-// What only a route made in this app tells: km along roads and through towns, and how quiet it is; null when not known
+// What only a route made in this app tells: km along roads, walked twice and through towns, how quiet it is, and how much
+// longer it is than without "Wild route"; null when not known
 const wayOf = (route) => (route && !route.loaded && Number.isFinite(route.roadM)
-  ? { roadKm: route.roadM / 1000, ...(Number.isFinite(route.quiet) && { quiet: route.quiet, townKm: route.townM / 1000 }) } : null);
+  ? { roadKm: route.roadM / 1000, repeatKm: (route.repeatM ?? 0) / 1000, extraKm: Number.isFinite(route.baseKm) ? route.km - route.baseKm : null, ...(Number.isFinite(route.quiet) && { quiet: route.quiet, townKm: route.townM / 1000 }) } : null);
 const DRAWN_KIND = ['drawn'];
 const foundAnalyses = new WeakMap(); // route of the planner -> its analysis, so its online data is not loaded again
 

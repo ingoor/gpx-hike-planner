@@ -99,6 +99,7 @@ function Answer({ sums, names, keys, onKeys, loading }) {
             </button>
           ))}
         </div>
+        {!chosen && criteriaFor(sides.map((side) => sums[side])).some((c) => c.onlyChosen) && <p className="mt-1.5 text-xs text-slate-500">“Fewer towns” and “Shorter detour” count only when you choose them, because “Quieter” and “Less time” already say much the same.</p>}
       </fieldset>
 
       <div className={`mt-4 grid gap-4 ${three ? 'md:grid-cols-3' : 'md:grid-cols-2'}`}>
