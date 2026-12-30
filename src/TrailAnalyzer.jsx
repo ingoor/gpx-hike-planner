@@ -1158,7 +1158,8 @@ export default function TrailAnalyzer() {
   const drawnRoute = current?.route?.marks?.drawn.length ? current.route : null;
   const [shownRoute, setShownRoute] = useState(null);
   const [canGoOn, setCanGoOn] = useState(false); // whether there is a route that is not being changed now
-  const onShown = useCallback((route, ok) => { setShownRoute(route); setCanGoOn(ok); }, []);
+  const [picked, setPicked] = useState(0); // how many of the routes found would be compared: 2 or 3, or 0
+  const onShown = useCallback((route, ok, count) => { setShownRoute(route); setCanGoOn(ok); setPicked(count); }, []);
   const plannerRef = useRef(null);
   const [showParams, setShowParams] = useState(false);
   // Menu at the top right: the actions that are rarely used, landscape view and dark mode
@@ -4470,7 +4471,7 @@ export default function TrailAnalyzer() {
       n: ready ? water.perPerson : null, change: unitChange('L', 1, 0.05), warn: !has ? '' : dryDays.length ? `No water points ${where(dryDays)}` : unsureDays.length ? `Only possible water points ${where(unsureDays)}` : '' },
   ];
   const tileBar = (
-    <nav aria-label="Results and settings" className={`flex min-w-0 flex-1 gap-0.5 ${wide ? 'justify-center' : ''}`}>
+    <nav aria-label="Results and settings" className={`flex min-w-0 flex-1 ${wide ? 'gap-1.5' : 'gap-[3px]'} ${wide ? 'justify-center' : ''}`}>
       {tiles.map(({ id, ...x }) => <Tile key={id} {...x} wide={wide} dim={has && !ready} open={tile === id && !comparing} onPress={() => pressTile(id)} />)}
     </nav>
   );
@@ -4487,7 +4488,14 @@ export default function TrailAnalyzer() {
     </Panel>
   );
   const compareReady = ticked.length ? ticked.length > 1 && !loading : canCompare;
-  const headButton = 'relative flex h-10 shrink-0 items-center justify-center gap-1 rounded-lg px-2 text-sm font-medium';
+  // Plans ticked in Plans come first, then the routes found. Green, when two or three are chosen: press here next
+  const compareCount = ticked.length || (canCompare ? picked : 0);
+  const compareNow = compareReady && compareCount > 1;
+  const compareText = ticked.length === 1 ? 'Tick one or two more plans to compare' : ticked.length ? `Compare the ${ticked.length} plans you ticked` : compareNow ? `Compare the ${picked} routes` : 'Compare routes';
+  const headButton = 'relative flex h-10 shrink-0 items-center justify-center gap-1 rounded-lg border px-2 text-sm font-medium';
+  const [headOn, headOff] = ['border-emerald-600 bg-emerald-600 text-white', 'border-slate-400 bg-white text-slate-700 hover:bg-slate-100'];
+  const keptOffline = shownPlan ? offline.areas[shownPlan.id] : null;
+  const offlineText = keptOffline?.done ? `Available offline${keptOffline.missing?.length ? `, except ${keptOffline.missing.join(', ')}` : ''}. ` : '';
   if (showReport && has && reportView) return reportView;
   return (
     <div ref={rootRef} className={`one-screen fixed inset-0 flex flex-col overflow-hidden bg-slate-50 text-slate-800 ${wide ? '' : 'narrow'} ${landscape === 'rotated' ? 'force-landscape' : ''}`}
@@ -4495,7 +4503,7 @@ export default function TrailAnalyzer() {
       <header className={`relative z-[1500] shrink-0 items-center gap-1 border-b border-slate-200 bg-white px-1.5 ${full ? 'hidden' : 'flex'} ${wide ? 'h-16' : 'h-12'}`}>
         <h1 className="sr-only">Hike Planner</h1>
         <button type="button" aria-pressed={tile === 'plans' && !comparing} onClick={() => pressTile('plans')} title="Your plans, open a file, or plan a new hike"
-          className={`${headButton} ${tile === 'plans' && !comparing ? 'bg-emerald-600 text-white' : 'text-slate-700 hover:bg-slate-100'}`}>
+          className={`${headButton} ${tile === 'plans' && !comparing ? headOn : headOff}`}>
           <svg viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 20l6-11 4 6 3-4 5 9z" /></svg>
           Plans
         </button>
@@ -4503,9 +4511,9 @@ export default function TrailAnalyzer() {
           {has && <button type="button" className="min-w-0 truncate px-1 text-left text-sm font-semibold text-slate-900 hover:text-emerald-700" title={`${trailName}: show the route`} onClick={() => openTile('route')}>{trailName}</button>}
           {has && shownPlan && ready && (
             <button type="button" className={`flex h-9 w-8 shrink-0 items-center justify-center rounded-lg hover:bg-slate-100 ${shownPlan.saved ? 'text-emerald-600' : 'text-slate-500'}`}
-              aria-pressed={shownPlan.saved} aria-label={shownPlan.saved ? 'Saved. Move back to Recent' : 'Save this plan'} onClick={() => keepPlan(shownPlan.id, !shownPlan.saved)}
-              title={shownPlan.saved ? 'In your Saved list. Press to move it back to Recent' : 'Recent plans are replaced by newer ones. Press to keep this plan in Saved'}>
-              <Bookmark filled={shownPlan.saved} />
+              aria-pressed={shownPlan.saved} aria-label={`${offlineText}${shownPlan.saved ? 'Saved. Move back to Recent' : 'Save this plan'}`} onClick={() => keepPlan(shownPlan.id, !shownPlan.saved)}
+              title={`${offlineText}${shownPlan.saved ? 'In your Saved list. Press to move it back to Recent' : 'Recent plans are replaced by newer ones. Press to keep this plan in Saved'}`}>
+              <Bookmark filled={shownPlan.saved} offline={Boolean(offlineText)} />
             </button>
           )}
         </div>
@@ -4514,9 +4522,9 @@ export default function TrailAnalyzer() {
           <OfflineSign />
           <button type="button" disabled={!compareReady && !comparing} aria-pressed={comparing}
             onClick={() => { if (comparing) setComparing(false); else if (ticked.length) comparePlans(); else plannerRef.current?.goOn('compare'); }}
-            title={ticked.length ? `Compare the ${ticked.length} plans you ticked` : 'Compare routes'} aria-label={ticked.length ? `Compare (${ticked.length})` : 'Compare'}
-            className={`${headButton} ${comparing ? 'bg-emerald-600 text-white' : ticked.length && compareReady ? 'bg-emerald-50 text-emerald-800 ring-2 ring-emerald-600' : compareReady ? 'text-slate-700 hover:bg-slate-100' : 'text-slate-400'}`}>
-            <CompareIcon />{ticked.length > 0 && <span>({ticked.length})</span>}
+            title={compareText} aria-label={compareCount ? `Compare (${compareCount})` : 'Compare'}
+            className={`${headButton} ${comparing || compareNow ? headOn : compareReady ? headOff : 'border-slate-300 text-slate-400'}`}>
+            <CompareIcon />{compareCount > 0 && <span>({compareCount})</span>}
           </button>
           {has && (
             <button
