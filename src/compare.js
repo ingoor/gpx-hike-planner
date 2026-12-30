@@ -1,6 +1,7 @@
 // Comparing two or three routes (Compare tab): the figures of each route, which one is easier and why, how much path
 // they share, and where a hiker is at any moment (ghost race). No React, so it can be tested on its own.
 import { clock24, computeFinish, formatDateTime, hm, roundUpHalf, waterL } from './trail.js';
+import { biggestSection } from './climbs.js';
 import { isLoopTrail } from './routePlan.js';
 import { levelRank, rateTrip } from './difficulty.js';
 import { HEAT_FROM_C, heatLevel } from './heat.js';
@@ -54,7 +55,7 @@ export function routeSummary(r) {
     km: s.totalDistance, ascent: s.totalAscent, descent: s.totalDescent, maxElevation: s.maxElevation, minElevation: s.minElevation,
     difficulty: rating.level, hardestEffort: rating.hardest.effort,
     slope, steepKm: slope[2] + slope[3], maxUp: s.maxAscentSlope, maxDown: s.maxDescentSlope,
-    climb: r.keySections.climbs[0] ?? null, descentPart: r.keySections.descents[0] ?? null,
+    climb: biggestSection(r.keySections.climbs), descentPart: biggestSection(r.keySections.descents),
     loop: isLoopTrail(r.analysis.points),
     countries: r.countries.status === 'ok' ? r.countries.list.map((c) => c.name) : null,
     minutes: r.timing.minutes, movingMinutes: r.timing.movingMinutes, breakMinutes: r.timing.breakMinutes, kmh: r.timing.packSpeed,
