@@ -63,7 +63,7 @@ import {
   sunTimes, STOP_BEFORE_SUNSET_MIN_DEFAULT, MORNING_START_DEFAULT,
   MAX_DAY_HOURS_DEFAULT, MAX_DAY_HOURS_MIN, MAX_DAY_HOURS_MAX, MAX_DAY_KM_DEFAULT, MAX_DAY_KM_MIN, MAX_DAY_KM_MAX,
 } from './daylight.js';
-import { findKeySections } from './climbs.js';
+import { findKeySections, KEY_SECTION_RULE, namedSections } from './climbs.js';
 import { describeCode, trailProfile, weatherIsOld } from './weather.js';
 import { EXTRA, ExtraSwitches, LIGHT_COLOR, LightNote, TrailLayers } from './extraLayers.jsx';
 import { hoursIn, routeLight } from './shade.js';
@@ -486,17 +486,18 @@ function ActualVsPlanned({ analysis, s, timing, recorded, onUseSpeed }) {
 }
 
 // ---------- Key climbs and descents (#21) ----------
-function KeySections({ sections, selected, onSelect }) {
+function KeySections({ sections, multiDay, selected, onSelect }) {
   // In order of appearance along the trail (#30)
   const rows = [...sections.climbs, ...sections.descents].sort((a, b) => a.fromKm - b.fromKm);
   if (rows.length === 0) {
-    return <p className="text-sm">No long steep sections (10 % or more over at least 20 m of height).</p>;
+    return <p className="text-sm">No key climbs or descents. {KEY_SECTION_RULE}</p>;
   }
   return (
     <div>
       <ul className="space-y-1 text-sm">
-        {rows.map((x) => (
+        {rows.map((x, i) => (
           <li key={x.id}>
+            {multiDay && x.day !== rows[i - 1]?.day && <p className="mt-2 mb-1 text-xs font-semibold text-slate-600">Day {x.day}</p>}
             <button
               type="button"
               onClick={() => onSelect(x.id)}
@@ -510,7 +511,7 @@ function KeySections({ sections, selected, onSelect }) {
         ))}
       </ul>
       <Note>
-        The 3 biggest climbs (C) and descents (D) of 10 % or more by height (flatter pieces under 100 m do not break a section), listed in trail order. Click one to show it on the profile and map.
+        {KEY_SECTION_RULE} Click one to show it on the profile and map.
       </Note>
     </div>
   );
@@ -614,7 +615,7 @@ function DaySplit({ legs, water, totalKm, selected, onSelect, onEndKm, onReset, 
     const w = weatherDays.find((x) => x.day === leg.day);
     const wx = w && !w.error ? w.summary : null;
     const daySections = sections
-      .filter((x) => x.fromKm < leg.toKm && x.toKm > leg.fromKm)
+      .filter((x) => x.day === leg.day)
       .sort((a, b) => a.fromKm - b.fromKm);
     return { leg, i, dl, wx, daySections, water: water[i], shops: resupply[i] ?? null, wps: waterPoints[i] ?? null };
   });
@@ -1833,21 +1834,24 @@ export default function TrailAnalyzer() {
   const selectedLeg = effectiveDays > 1 && selectedDay ? weatherDays.find((d) => d.day === selectedDay) : null;
 
   // Key climbs and descents (#21); clicking one highlights it on the profile and map
-  const keySections = useMemo(() => (analysis ? findKeySections(analysis.points, analysis.slopes) : { climbs: [], descents: [] }), [analysis]);
+  // of each hiking day. They change only when the trail or a day's end does, not with every new plan.
+  const dayBounds = weatherDays.map((d) => `${d.day}:${d.fromIndex}-${d.toIndex}`).join(' ');
+  const keySections = useMemo(() => {
+    if (!analysis) return { climbs: [], descents: [] };
+    const days = dayBounds.split(' ').filter(Boolean).map((x) => x.split(/[:-]/).map(Number)).map(([day, fromIndex, toIndex]) => ({ day, fromIndex, toIndex }));
+    return findKeySections(analysis.points, analysis.slopes, days.filter((d) => d.toIndex < analysis.points.length));
+  }, [analysis, dayBounds]);
   const [selectedSectionState, setSelectedSectionState] = useState({ for: null, id: null });
   // Water point picked in the table on Elevation & Map (#46); cleared when another trail loads
   const [selectedWaterState, setSelectedWaterState] = useState({ for: null, id: null });
-  const selectedSectionId = selectedSectionState.for === analysis ? selectedSectionState.id : null;
+  const selectedSectionId = selectedSectionState.for === keySections ? selectedSectionState.id : null;
   // Selecting a key climb or descent also selects its hiking day and clears a picked water point (#51)
   const selectSection = (id) => {
     const next = selectedSectionId === id ? null : id;
-    setSelectedSectionState({ for: analysis, id: next });
+    setSelectedSectionState({ for: keySections, id: next });
     setSelectedWaterState({ for: analysis, id: null });
     const sec = [...keySections.climbs, ...keySections.descents].find((x) => x.id === next);
-    // One that crosses into the chosen day keeps that day
-    const inChosen = sec && selectedLeg && sec.toKm > selectedLeg.fromKm && sec.fromKm < selectedLeg.toKm;
-    const day = sec && !inChosen && weatherDays.length > 1 ? weatherDays.find((d) => sec.fromKm >= d.fromKm && sec.fromKm < d.toKm) : null;
-    if (day) setSelectedDay(day.day);
+    if (sec && weatherDays.length > 1) setSelectedDay(sec.day);
   };
   const selectedSection = [...keySections.climbs, ...keySections.descents].find((x) => x.id === selectedSectionId) ?? null;
   // From the Key Climbs and Descents list: select it, then bring the map (zoomed to it) into view (#49)
@@ -1893,7 +1897,7 @@ export default function TrailAnalyzer() {
       return;
     }
     toggleProfile(key, show);
-    if (!show && selectedSection?.kind === key) setSelectedSectionState({ for: analysis, id: null });
+    if (!show && selectedSection?.kind === key) setSelectedSectionState({ for: keySections, id: null });
   };
   const handleChartClick = (_, event) => {
     if (event?.detail > 1) return; // the second click of a double-click, see resetZoom
@@ -1917,14 +1921,14 @@ export default function TrailAnalyzer() {
   // On the graph and the map a click on the chosen day keeps it. The screen stays where it is (#89)
   const showDay = (day) => {
     setSelectedDay(day);
-    setSelectedSectionState({ for: analysis, id: null });
+    setSelectedSectionState({ for: keySections, id: null });
     setSelectedWaterState({ for: analysis, id: null });
   };
   // Only the day's own button lets go of it, which shows the whole trail; from a climb, first its whole day
   const toggleDay = (day) => showDay(selectedDay === day && !selectedSection ? null : day);
   const showWhole = () => {
     setSelectedDay(null);
-    setSelectedSectionState({ for: analysis, id: null });
+    setSelectedSectionState({ for: keySections, id: null });
     setSelectedWaterState({ for: analysis, id: null });
     setProfZoom(null);
   };
@@ -2007,6 +2011,10 @@ export default function TrailAnalyzer() {
   const profWater = isHidden('water') ? [] : shownWaterPoints;
   const profResupply = isHidden('resupply') ? [] : shownResupply;
   const profSections = [...keySections.climbs, ...keySections.descents].filter((x) => !isHidden(x.kind));
+  // Their part of the zoomed graph, and the names that fit in it (about 28 px each); a selected one always has its name
+  const profParts = profSections.map((x) => [x, inZoom(x.fromKm, x.toKm)]).filter(([, [a, b]]) => b > a);
+  const profKm = profZoom ? profZoom[1] - profZoom[0] : s?.totalDistance ?? 0;
+  const profNamed = namedSections(profParts.map(([x, [from, to]]) => ({ id: x.id, heightM: x.id === selectedSectionId ? Infinity : x.heightM, from, to })), profKm * (wide ? 0.03 : 0.08));
   // The point picked in a table, on the map or the graph: a water point or a resupply point
   const selectedWater = selectedWaterState.for === analysis
     ? [...shownWaterPoints, ...shownResupply].find((wp) => wp.id === selectedWaterState.id) ?? null : null;
@@ -2781,7 +2789,7 @@ export default function TrailAnalyzer() {
       weatherDays={dayWeather.status === 'ok' ? dayWeather.days : []}
       sections={[...keySections.climbs, ...keySections.descents]}
       onOpenSection={(id) => {
-        setSelectedSectionState({ for: analysis, id });
+        setSelectedSectionState({ for: keySections, id });
       }}
     />
   );
@@ -3357,7 +3365,7 @@ export default function TrailAnalyzer() {
                       interactive={!editRoute}
                       position={[data[x.fromIndex].lat, data[x.fromIndex].lon]}
                       icon={badgeIcon(x.id, SECTION_COLOR[x.kind], 24)}
-                      opacity={x.id === selectedSectionId || (legLine && x.toKm > shownLeg.fromKm && x.fromKm < shownLeg.toKm) ? 1 : faded(x.fromKm)}
+                      opacity={x.id === selectedSectionId || (legLine && x.day === shownLeg.day) ? 1 : faded(x.fromKm)}
                       eventHandlers={{ click: () => { selectSection(x.id); follow('climbs'); } }}
                     >
                       <MapTooltip direction="top" offset={[0, -10]}>
@@ -3605,14 +3613,14 @@ export default function TrailAnalyzer() {
                   {multiDay && weatherDays.slice(1).map((d) => (
                     <ReferenceLine key={`dayline-${d.day}`} x={d.fromKm} stroke={DAY_COLORS[0]} strokeDasharray="5 3" />
                   ))}
-                  {profSections.map((x) => [x, inZoom(x.fromKm, x.toKm)]).filter(([, [a, b]]) => b > a).map(([x, [a, b]]) => (
+                  {profParts.map(([x, [a, b]]) => (
                     <ReferenceArea
                       key={x.id}
                       x1={a}
                       x2={b}
                       fill={SECTION_COLOR[x.kind]}
                       fillOpacity={x.id === selectedSectionId ? 0.18 : 0.06}
-                      label={{ value: x.id, position: 'insideTop', fontSize: 11 }}
+                      label={profNamed.has(x.id) ? { value: x.id, position: 'insideTop', fontSize: 11 } : undefined}
                     />
                   ))}
                   {/* Part being dragged across to zoom to (#103) */}
@@ -3866,7 +3874,7 @@ export default function TrailAnalyzer() {
         <Note>{rating.split && 'The hardest day decides. '}{RATING_RULE}</Note>
       </Card>
       <Card title="Key Climbs and Descents">
-        <KeySections sections={keySections} selected={selectedSectionId} onSelect={openSectionOnMap} />
+        <KeySections sections={keySections} multiDay={multiDay} selected={selectedSectionId} onSelect={openSectionOnMap} />
       </Card>
       <Card title="Climb Data">
         <dl className="grid grid-cols-2 @2xl:grid-cols-4 gap-x-4 gap-y-3">
@@ -4113,6 +4121,7 @@ export default function TrailAnalyzer() {
 
   // ---------- Plan report for print / PDF (#34) ----------
   const reportSections = [...keySections.climbs, ...keySections.descents].sort((a, b) => a.fromKm - b.fromKm);
+  const reportNamed = namedSections(reportSections.map((x) => ({ ...x, from: x.fromKm, to: x.toKm })), (s?.totalDistance ?? 0) * 0.04);
   const reportWeather = dayWeather.status === 'ok' ? dayWeather.days : [];
   const listDate = (cache) => `OpenStreetMap${cache ? `, ${new Date(cache.fetchedAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}` : ''}`;
   const planModeText = planMode === 'km' ? `By max ${dayKm} km per day`
@@ -4208,7 +4217,7 @@ export default function TrailAnalyzer() {
                 label={{ value: `Day ${d.day}`, position: 'insideBottomLeft', fontSize: 10, fill: dayColor(d.day) }} />
             ))}
             {reportSections.map((x) => (
-              <ReferenceArea key={`rsec-${x.id}`} x1={x.fromKm} x2={x.toKm} fill={SECTION_COLOR[x.kind]} fillOpacity={0.1} label={{ value: x.id, position: 'insideTop', fontSize: 10 }} />
+              <ReferenceArea key={`rsec-${x.id}`} x1={x.fromKm} x2={x.toKm} fill={SECTION_COLOR[x.kind]} fillOpacity={0.1} label={reportNamed.has(x.id) ? { value: x.id, position: 'insideTop', fontSize: 10 } : undefined} />
             ))}
             <Line type="monotone" dataKey="elevation" stroke={map ? 'url(#reportSlopeGradient)' : '#475569'} strokeWidth={2} dot={false} isAnimationActive={false} />
             {shownWaterPoints.map((wp) => data[wp.atIndex] && (
@@ -4267,7 +4276,7 @@ export default function TrailAnalyzer() {
                 const wx = reportWeather.find((x) => x.day === d.day);
                 const sm = wx && !wx.error ? wx.summary : null;
                 const dl = daylight[i];
-                const secs = reportSections.filter((x) => x.fromKm < d.toKm && x.toKm > d.fromKm).map((x) => x.id).join(' ');
+                const secs = reportSections.filter((x) => x.day === d.day).map((x) => x.id).join(' ');
                 const dark = darkness(dl).map((x) => x.short).join(', ');
                 const heatLevel = heatDays.find((h) => h.day === d.day)?.heat.level;
                 return (
@@ -4374,11 +4383,12 @@ export default function TrailAnalyzer() {
           <section className="report-section mt-4">
             <h2 className="report-h2">Key climbs and descents</h2>
             <table className="report-table report-grid">
-              <thead><tr><th></th><th>km</th><th>Length</th><th>Height</th><th>Average</th><th>Max</th></tr></thead>
+              <thead><tr><th></th>{multiDay && <th>Day</th>}<th>km</th><th>Length</th><th>Height</th><th>Average</th><th>Max</th></tr></thead>
               <tbody>
                 {reportSections.map((x) => (
                   <tr key={x.id}>
                     <td><strong style={{ color: SECTION_COLOR[x.kind] }}>{x.id}</strong></td>
+                    {multiDay && <td>{x.day}</td>}
                     <td>{x.fromKm.toFixed(1)}–{x.toKm.toFixed(1)}</td>
                     <td>{x.lengthKm.toFixed(1)} km</td>
                     <td>{x.kind === 'climb' ? '+' : '−'}{Math.round(Math.abs(x.heightM))} m</td>
@@ -4453,7 +4463,7 @@ export default function TrailAnalyzer() {
     { id: 'days', label: 'Days', value: has ? `${effectiveDays} ${effectiveDays === 1 ? 'day' : 'days'}` : '–',
       sub: !has || !finishAt ? '' : effectiveDays > 1 ? `to ${finishAt.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}` : daylight[0]?.sunset ? `${wide ? 'sunset' : '🌇'} ${clock(daylight[0].sunset)}` : '',
       n: ready ? effectiveDays : null, change: (by) => `${by} ${by === 1 ? 'day' : 'days'}`, warn: has && dayPlan.tooLong ? 'The trail needs more than 30 days at this pace' : '' },
-    { id: 'climbs', label: 'Climbs', value: has ? rating.level : '–', sub: has ? `${climbCount} steep` : '' },
+    { id: 'climbs', label: 'Climbs', value: has ? rating.level : '–', sub: has ? `${climbCount} marked` : '' },
     { id: 'weather', label: 'Weather', value: !has ? '–' : temps.length ? `${Math.round(Math.min(...temps))}–${Math.round(Math.max(...temps))}°` : dayWeather.status === 'loading' ? '…' : '–',
       sub: has && okDays[0] ? `${describeCode(okDays[0].summary.code).symbol}${rainChance >= 0 ? ` ${Math.round(rainChance)} %` : ''}` : '', warn: has ? weatherWarnings[0] ?? dayOldWeather(dayWeather) : '' },
     { id: 'water', label: 'Water', value: has ? waterL(water.perPerson) : '–', sub: !has ? '' : waterPoints.status === 'ok' ? `${shownWaterPoints.length} ${shownWaterPoints.length === 1 ? 'point' : 'points'}` : waterPoints.status === 'loading' ? '…' : '',
