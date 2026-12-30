@@ -28,6 +28,8 @@ import { isBackupFile, readBackup } from './planBackup.js';
 import PlanLists, { Bookmark } from './PlanLists.jsx';
 import { SYNC_ADDRESS, onPlansReceived, setOpenPlan, leavePairing, syncNow, syncProblem, useSync } from './syncControl.js';
 import YourData from './YourData.jsx';
+import About from './About.jsx';
+import { VERSION_TEXT } from './version.js';
 import { PAIR_PREFIX } from './syncCode.js';
 import { GARMIN_PREFIX, useGarminKey } from './garmin.js';
 import { ConnectGarmin, SendToGarmin } from './Garmin.jsx';
@@ -1225,6 +1227,7 @@ export default function TrailAnalyzer() {
   const [garminText, setGarminText] = useState(() => (window.location.hash.startsWith(GARMIN_PREFIX) ? window.location.hash : null));
   const garminKey = useGarminKey();
   const [garminSend, setGarminSend] = useState(false);
+  const [showAbout, setShowAbout] = useState(false);
   const [showData, setShowData] = useState(pairText !== null); // "Your data", opened from the menu
   useEffect(() => {
     const clear = () => window.history.replaceState(null, '', window.location.pathname + window.location.search);
@@ -4570,6 +4573,8 @@ export default function TrailAnalyzer() {
                   <MenuItem icon="landscape" checked={landscape !== null} onClick={() => { setMenuOpen(false); toggleLandscape(); }}
                     title="Turn the screen sideways, for the elevation profile and the map">Landscape view</MenuItem>
                   <MenuItem icon="dark" checked={dark} onClick={toggleDark}>Dark mode</MenuItem>
+                  <div className="my-1 border-t border-slate-200" role="separator" />
+                  <MenuItem icon="about" onClick={() => { setMenuOpen(false); setShowAbout(true); }}>About<span className="block text-xs text-slate-500">{VERSION_TEXT}</span></MenuItem>
                 </div>
               )}
             </div>
@@ -4673,6 +4678,7 @@ export default function TrailAnalyzer() {
           onGpx={() => { setGarminSend(false); setExportName({ kind: 'gpx', name: defaultExportName }); }} />
       )}
       {garminText && <ConnectGarmin key={garminText} text={garminText} onClose={() => setGarminText(null)} />}
+      {showAbout && <About onClose={() => setShowAbout(false)} />}
       {showData && (
         <YourData plans={savedPlans} busy={loading} note={backupNote} setNote={setBackupNote} onRestore={restoreBackup}
           ownSets={setNames(paramSets).filter((n) => n !== DEFAULT_SET)} actions={{ deletePlans: clearPlans, deleteSets, restorePlan }}
@@ -4694,6 +4700,7 @@ const MENU_ICONS = {
   data: <><ellipse cx="12" cy="5.5" rx="8" ry="3" /><path d="M4 5.5v13c0 1.7 3.6 3 8 3s8-1.3 8-3v-13M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" /></>,
   landscape: <><rect x="2" y="6" width="20" height="12" rx="2" /><path d="M18 10v4" /></>,
   dark: <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />,
+  about: <><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></>,
 };
 
 const MENU_ROW = 'w-full flex items-center gap-3 px-3 py-2.5 text-left text-slate-800 hover:bg-slate-100 disabled:opacity-40 disabled:hover:bg-transparent';
