@@ -183,8 +183,8 @@ export function planHeat({ dayWeather, t, keySections, legs, daylight, stopBefor
   return dayWeather.days.filter((d) => !d.error && d.weather?.allHours).map((d) => {
     const i = legs.findIndex((w) => w.day === d.day);
     const climbs = keySections.climbs
-      .filter((x) => x.toIndex > d.fromIndex && x.fromIndex < d.toIndex)
-      .map((x) => ({ id: x.id, fromH: t[Math.max(x.fromIndex, d.fromIndex)] - t[d.fromIndex], toH: t[Math.min(x.toIndex, d.toIndex)] - t[d.fromIndex] }));
+      .filter((x) => x.day === d.day)
+      .map((x) => ({ id: x.id, fromH: t[x.fromIndex] - t[d.fromIndex], toH: t[x.toIndex] - t[d.fromIndex] }));
     const args = { allHours: d.weather.allHours, start: d.start, hours: d.hours, climbs };
     const dl = daylight[i];
     const earliest = dl?.sunrise ? new Date(dl.sunrise.getTime() - 30 * 60000) : null;
@@ -204,7 +204,7 @@ export function planRoute(analysis, { pace, dayRules, dayEnds }) {
   return {
     analysis, timing, dayPlan, daylight,
     finishAt: planFinish(daylight, timing),
-    keySections: findKeySections(analysis.points, analysis.slopes),
+    keySections: findKeySections(analysis.points, analysis.slopes, dayPlan.legs),
     t: trailProfile(analysis.points, timing.hours, timing.timeAt).t,
   };
 }
