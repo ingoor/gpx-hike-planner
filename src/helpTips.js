@@ -2,8 +2,8 @@
 // HelpTips.jsx shows the first one that is not closed and whose element is on the screen.
 
 // A tip: [id, title, text, { at, when }]. The element it explains carries data-help="<id>", unless `at` gives another
-// selector. when(screen): only then, with screen = { tile, has, comparing }: the open panel, whether there is a
-// route, and whether routes are being compared. Never reuse the id of a removed tip: closed ones stay closed by id.
+// selector. when(screen): only then, with screen = { tile, has, comparing, touch }: the open panel, whether there
+// is a route, whether routes are being compared, and whether the device has no mouse. Never reuse the id of a removed tip: closed ones stay closed by id.
 const hasRoute = (x) => x.has;
 const mapInUse = (x) => x.has || x.tile === 'route' || x.tile === null; // not yet on the very first screen
 const GROUPS = [
@@ -94,8 +94,8 @@ const GROUPS = [
   ['Top bar', [
     ['bar-plans', 'Plans', 'Brings you back to your plans at any time, or closes them.'],
     ['bar-name', 'Name of the plan', 'The plan that is open now. Press it to see its route.'],
-    ['bar-save', 'Save this plan', 'Filled means that the plan is in Saved. Otherwise it is only in Recent, where newer plans push it out.'],
-    ['bar-compare', 'Compare', 'Puts two or three routes side by side.', { when: hasRoute }],
+    ['bar-save', 'Save this plan', 'Filled: the plan is in Saved. Empty: only in Recent, where newer plans push it out. With a check mark, it also works offline.'],
+    ['bar-compare', 'Compare', 'Puts two or three routes side by side. It turns green once you have ticked them: then press it.', { when: hasRoute }],
     ['bar-ontrail', 'On trail', 'Press this when you start walking. It follows your position and compares it with the plan.'],
     ['bar-menu', 'Menu', 'Share, offline use, your data, dark mode, and the switch for these help tooltips.'],
   ]],
@@ -104,6 +104,10 @@ const GROUPS = [
     ['map-done', 'Done', 'Ends changing the route, so that a tap on the map cannot move it by mistake.', { when: mapInUse }],
     ['map-full', 'Full screen', 'Only the map and the elevation profile. Press it again to go back.', { when: mapInUse }],
     ['map-whole', 'Whole route', 'Moves and zooms the map so that you see the whole route.', { when: mapInUse }],
+    ['map-eye', 'Hide the route', 'Hides the line, so that you see whether a road, a track or a path lies below it. Press the eye again to show the route.', { when: mapInUse }],
+    ['map-measure', 'Measure', 'Press the ruler, then two places on the map. You see the distance between them, the height of both, and the climb.', { when: mapInUse }],
+    ['map-measure-touch', 'Measure with two fingers', 'Hold two fingers still on the map: you see the distance between them and the height of both places. Touch the map again to remove it.',
+      { at: '.planner-map .leaflet-container', when: (x) => x.has && x.touch && x.tile === null }],
     ['map-undo', 'Undo', 'Takes back your last change. The arrow below it brings the change back.', { when: mapInUse }],
     ['map-draw', 'Draw a line', 'For places where the map has no path: draw the way yourself.', { when: mapInUse }],
     ['map-clear', 'Clear all', 'Removes the route, all points and all limits, to start again.', { when: mapInUse }],
@@ -123,6 +127,7 @@ const GROUPS = [
     ['menu-landscape', 'Landscape view', 'Turns the app sideways, which gives a wider elevation profile.'],
     ['menu-dark', 'Dark mode', 'A dark screen, easier on the eyes in the evening.'],
     ['menu-help', 'Show help tooltips', 'Switches these explanations off. Switch them on again to see all of them from the beginning.'],
+    ['menu-about', 'About', 'The version you use, who made the app, and what has changed lately.'],
   ]],
   ['Hike plan parameters', [
     ['paramSet', 'Parameter sets', 'Save the values below under a name and choose them again for a later hike.', { at: '#paramSet' }],

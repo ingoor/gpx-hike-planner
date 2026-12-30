@@ -71,18 +71,21 @@ import { describeCode, trailProfile, weatherIsOld } from './weather.js';
 import { EXTRA, ExtraSwitches, LIGHT_COLOR, LightNote, TrailLayers } from './extraLayers.jsx';
 import { hoursIn, routeLight } from './shade.js';
 import { loadDark, applyDark, enterLandscape, leaveLandscape } from './theme.js';
+import { GraphLabels, MapLabels, RANK } from './Labels.jsx';
 import { PROFILE_TOUCH, oneFinger, useProfileRelease } from './profileTouch.js';
 import { clampRange, zoomAround, panRange, elevationDomain, rangeInBox, sameRange, zoomTicks } from './profileZoom.js';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceDot, ReferenceArea, ComposedChart, Bar, BarChart, Cell, Legend } from 'recharts';
 
 // Pans the map to a picked water point (#46)
+// Once for each point: the app makes the point anew at every drawing, and the map has to stay where it is moved to
 function PanTo({ point }) {
   const map = useMap();
+  const { id, lat, lon } = point ?? {};
   useEffect(() => {
-    if (!point) return;
+    if (id === undefined) return;
     forgetFit(map);
-    map.setView([point.lat, point.lon], Math.max(map.getZoom(), 14), { animate: true });
-  }, [map, point]);
+    map.setView([lat, lon], Math.max(map.getZoom(), 14), { animate: true });
+  }, [map, id, lat, lon]);
   return null;
 }
 
@@ -269,13 +272,39 @@ function KeepTogether({ focus, zoom, points, bounds, onRange }) {
   return null;
 }
 
+// What the map tells about a water or resupply point (a resupply point has a color of its own)
+const PointFacts = ({ point: p }) => (
+  <>
+    <strong>{p.type}</strong>{p.name && ` · ${p.name}`}<br />
+    {!p.color ? <>{waterQuality(p)}<br /></> : p.confidence && <>Resupply {p.confidence}: {p.note}<br /></>}
+    {p.color ? resupplyHours(p) && <>Open: {resupplyHours(p)}<br /></> : p.confidence && p.hours && <>Open: {p.hours}<br /></>}
+    At {p.atKm.toFixed(1)} km, {Math.round(p.offTrailM)} m off the trail
+  </>
+);
+
 // Tooltip of the elevation profile: distance and elevation, plus any water point within 150 m along the trail (#59)
 const WATER_TOOLTIP_KM = 0.15;
-function ProfileTooltip({ active, payload, waterPoints = [], resupply = [] }) {
+// compact: on a phone, where the full box would hide the graph; a tap on the point tells the rest
+function ProfileTooltip({ active, payload, waterPoints = [], resupply = [], compact = false }) {
   const p = active && payload?.[0]?.payload;
   if (!p) return null;
   const near = waterPoints.filter((wp) => Math.abs(wp.atKm - p.distance) <= WATER_TOOLTIP_KM);
   const shops = resupply.filter((r) => Math.abs(r.atKm - p.distance) <= WATER_TOOLTIP_KM);
+  if (compact) {
+    const points = [...near.map((wp) => [wp, waterColor(wp)]), ...shops.map((x) => [x, x.color])];
+    return (
+      <div className="bg-white border border-slate-300 rounded shadow-sm px-2 py-1 text-xs max-w-[11rem]">
+        <div className="font-medium">{p.distance.toFixed(2)} km · {p.elevation.toFixed(0)} m</div>
+        {points.slice(0, 1).map(([x, color]) => (
+          <div key={x.id} className="flex items-center gap-1">
+            <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: color }} />
+            <span className="truncate">{x.type}{x.name && ` · ${x.name}`}</span>
+            {points.length > 1 && <span className="shrink-0">+{points.length - 1}</span>}
+          </div>
+        ))}
+      </div>
+    );
+  }
   return (
     <div className="bg-white border border-slate-300 rounded shadow-sm px-3 py-2 text-xs max-w-[16rem]">
       <div className="font-medium">Distance: {p.distance.toFixed(2)} km</div>
@@ -3275,12 +3304,7 @@ export default function TrailAnalyzer() {
                             pathOptions={{ color: '#fff', weight: 2, opacity: faded(wp.atKm), fillColor: waterColor(wp), fillOpacity: faded(wp.atKm) }}
                             eventHandlers={{ click: () => { pickWater(wp.id); follow('water'); } }}
                           >
-                            <MapTooltip direction="top" offset={[0, -6]}>
-                              <strong>{wp.type}</strong>{wp.name && ` · ${wp.name}`}<br />
-                              {waterQuality(wp)}<br />
-                              {wp.confidence && wp.hours && <>Open: {wp.hours}<br /></>}
-                              At {wp.atKm.toFixed(1)} km, {Math.round(wp.offTrailM)} m off the trail
-                            </MapTooltip>
+                            {wp.id !== selectedWater?.id && <MapTooltip direction="top" offset={[0, -6]}><PointFacts point={wp} /></MapTooltip>}
                           </CircleMarker>
                         ))}
                       </LayerGroup>
@@ -3289,12 +3313,7 @@ export default function TrailAnalyzer() {
                       <LayerGroup>
                         {has && shownResupply.map((r) => (
                           <Marker key={`${r.id}${tapThrough}`} interactive={!editRoute} position={[r.lat, r.lon]} icon={diamondIcon(r.color)} opacity={faded(r.atKm)} eventHandlers={{ click: () => { pickWater(r.id); follow('water'); } }}>
-                            <MapTooltip direction="top" offset={[0, -6]}>
-                              <strong>{r.type}</strong>{r.name && ` · ${r.name}`}<br />
-                              {r.confidence && <>Resupply {r.confidence}: {r.note}<br /></>}
-                              {resupplyHours(r) && <>Open: {resupplyHours(r)}<br /></>}
-                              At {r.atKm.toFixed(1)} km, {Math.round(r.offTrailM)} m off the trail
-                            </MapTooltip>
+                            {r.id !== selectedWater?.id && <MapTooltip direction="top" offset={[0, -6]}><PointFacts point={r} /></MapTooltip>}
                           </Marker>
                         ))}
                       </LayerGroup>
@@ -3390,8 +3409,8 @@ export default function TrailAnalyzer() {
                       pathOptions={{ color: '#0f172a', weight: 3, fillColor: selectedWater.color ?? waterColor(selectedWater), fillOpacity: 1 }}
                       eventHandlers={{ click: () => pickWater(selectedWater.id) }}
                     >
-                      <MapTooltip permanent direction="top" offset={[0, -10]}>
-                        <strong>{selectedWater.type}</strong>{selectedWater.name && ` · ${selectedWater.name}`} · {selectedWater.atKm.toFixed(1)} km
+                      <MapTooltip permanent rank={RANK.picked} direction="top" offset={[0, -10]}>
+                        <PointFacts point={selectedWater} />
                       </MapTooltip>
                     </CircleMarker>
                   )}
@@ -3404,7 +3423,7 @@ export default function TrailAnalyzer() {
                       pathOptions={{ color: '#fff', weight: 2, fillColor: '#2563eb', fillOpacity: 1 }}
                       interactive={false}
                     >
-                      <MapTooltip permanent direction="top" offset={[0, -8]}>
+                      <MapTooltip permanent rank={RANK.route} direction="top" offset={[0, -8]}>
                         {hoverPoint.distance.toFixed(2)} km · {hoverPoint.elevation.toFixed(0)} m
                       </MapTooltip>
                     </CircleMarker>
@@ -3421,6 +3440,7 @@ export default function TrailAnalyzer() {
                   <PanToPosition pos={gps?.status === 'ok' ? gps : null} tick={followTick} />
                   <MapHover points={data} onHover={handleMapHover} />
                   <KeepTogether focus={mapFocus} zoom={zoomNow} points={data} bounds={map.bounds} onRange={setProfZoom} />
+                  <MapLabels picked={selectedWater?.id ?? null} />
                   {!editRoute && arrows.map((a, k) => (
                     <Marker key={`arrow-${k}`} position={[a.lat, a.lon]} icon={arrowIcon(a.angle)} opacity={faded(a.km)} interactive={false} keyboard={false} zIndexOffset={-500} />
                   ))}
@@ -3499,12 +3519,6 @@ export default function TrailAnalyzer() {
                 );
 
   // ---------- One screen: the elevation profile below the map ----------
-  // Side of a measured point for its height: away from the other one, but inside the graph
-  const measuredSide = (p, other) => {
-    const [from, to] = profZoom ?? [0, s.totalDistance];
-    const at = (p.km - from) / (to - from);
-    return at < 0.12 ? 'right' : at > 0.88 ? 'left' : other && other.km < p.km ? 'right' : 'left';
-  };
   const heightsKnown = has && hasHeights(analysis);
   const kind = wide ? 'wide' : 'narrow';
   const usualHeight = Math.max(118, Math.min(230, Math.round(box.h * (wide ? 0.25 : 0.19))));
@@ -3522,6 +3536,21 @@ export default function TrailAnalyzer() {
     setProfileOpen(true);
     keepShare(Math.max(LEAST_PROFILE, h) / box.h);
   };
+  // Names in the graph, the most important first: where two would overlap the later one is left out
+  const onGraph = hover?.source === 'chart';
+  const middle = ([a, b]) => (a + b) / 2;
+  const graphLabels = [
+    ...(ready && measured ? measured : []).map((p, i) => ({ key: `measured-${i}`, text: `${Math.round(p.elevation)} m`, bold: true, km: p.km, elevation: p.elevation })),
+    // While a point of the graph is looked at, its box tells what is there
+    selectedWater && data[selectedWater.atIndex] && !onGraph
+      && { key: 'picked', text: `${selectedWater.type} · ${selectedWater.atKm.toFixed(1)} km`, bold: true, km: selectedWater.atKm, elevation: data[selectedWater.atIndex].elevation },
+    hover?.source === 'map' && hoverPoint
+      && { key: 'hover', text: `${hoverPoint.distance.toFixed(2)} km · ${hoverPoint.elevation.toFixed(0)} m`, km: hoverPoint.distance, elevation: hoverPoint.elevation },
+    gps?.status === 'ok' && data[gps.index] && { key: 'you', text: 'You', color: '#2563eb', km: gps.km, elevation: data[gps.index].elevation },
+    ...profParts.filter(([x]) => profNamed.has(x.id)).map(([x, part]) => ({ key: x.id, text: x.id, plain: true, row: 'top', km: middle(part) })),
+    ...(multiDay ? weatherDays : []).map((d) => [d, inZoom(d.fromKm, d.toKm)]).filter(([, [a, b]]) => b > a)
+      .map(([d, [a]]) => ({ key: `day-${d.day}`, text: `Day ${d.day}`, plain: true, row: 'bottom', start: true, color: dayColor(d.day), km: a })),
+  ].filter(Boolean);
   // On a phone an open panel takes the place of the graph
   const profileStrip = has && !(tile && (!wide || box.h < 520)) && (
     <section aria-label="Elevation profile" className={`relative z-[900] flex min-h-9 flex-col border-t border-slate-200 bg-white px-2 pt-1 ${profileShown ? '' : 'shrink-0'} ${ready ? '' : 'opacity-60'}`}
@@ -3590,7 +3619,8 @@ export default function TrailAnalyzer() {
                     domain={profYDomain ?? [Math.floor(s.minElevation / 50) * 50, Math.ceil(s.maxElevation / 50) * 50]}
                     allowDataOverflow={!!profYDomain}
                   />
-                  <Tooltip content={<ProfileTooltip waterPoints={profWater} resupply={profResupply} />} />
+                  {/* Only while the mouse or finger is on the graph itself: a point left from before gives way to one on the map */}
+                  <Tooltip cursor={onGraph} content={onGraph ? <ProfileTooltip waterPoints={profWater} resupply={profResupply} compact={!wide} /> : () => null} />
                   {map && (
                     <defs>
                       <linearGradient id="slopeGradient" x1="0" y1="0" x2="1" y2="0">
@@ -3618,7 +3648,6 @@ export default function TrailAnalyzer() {
                       x2={b}
                       fill={dayColor(d.day)}
                       fillOpacity={selectedLeg?.day === d.day ? 0.2 : 0.07}
-                      label={{ value: `Day ${d.day}`, position: 'insideBottomLeft', fontSize: 11, fill: dayColor(d.day) }}
                     />
                   ))}
                   {/* Shade of hills, and the dark, at the time of passing */}
@@ -3635,7 +3664,6 @@ export default function TrailAnalyzer() {
                       x2={b}
                       fill={SECTION_COLOR[x.kind]}
                       fillOpacity={x.id === selectedSectionId ? 0.18 : 0.06}
-                      label={profNamed.has(x.id) ? { value: x.id, position: 'insideTop', fontSize: 11 } : undefined}
                     />
                   ))}
                   {/* Part being dragged across to zoom to (#103) */}
@@ -3674,14 +3702,12 @@ export default function TrailAnalyzer() {
                       fill={selectedWater.color ?? waterColor(selectedWater)}
                       stroke="currentColor"
                       strokeWidth={3}
-                      label={{ value: `${selectedWater.type} · ${selectedWater.atKm.toFixed(1)} km`, position: data[selectedWater.atIndex].elevation > (s.minElevation + s.maxElevation) / 2 ? 'bottom' : 'top', offset: 14, fontSize: 12, fontWeight: 600 }}
                     />
                   )}
                   {/* The hiker's position (#55) */}
                   {gps?.status === 'ok' && data[gps.index] && <ReferenceLine x={gps.km} stroke="#2563eb" strokeWidth={2} />}
                   {gps?.status === 'ok' && data[gps.index] && (
-                    <ReferenceDot x={gps.km} y={data[gps.index].elevation} r={6} fill="#2563eb" stroke="#fff" strokeWidth={2}
-                      label={{ value: 'You', position: 'top', fontSize: 12, fill: '#1d4ed8' }} />
+                    <ReferenceDot x={gps.km} y={data[gps.index].elevation} r={6} fill="#2563eb" stroke="#fff" strokeWidth={2} />
                   )}
                   {/* Point hovered on the map, shown on the graph */}
                   {hover?.source === 'map' && hoverPoint && (
@@ -3694,15 +3720,14 @@ export default function TrailAnalyzer() {
                       r={5}
                       fill="#2563eb"
                       stroke="#fff"
-                      label={{ value: `${hoverPoint.distance.toFixed(2)} km · ${hoverPoint.elevation.toFixed(0)} m`, position: hoverPoint.distance < s.totalDistance * 0.1 ? 'right' : hoverPoint.distance > s.totalDistance * 0.9 ? 'left' : 'top', fontSize: 12 }}
                     />
                   )}
                   {/* The two points measured between on the map */}
                   {ready && measured?.length === 2 && <ReferenceArea x1={Math.min(measured[0].km, measured[1].km)} x2={Math.max(measured[0].km, measured[1].km)} fill="#facc15" fillOpacity={0.25} ifOverflow="hidden" />}
                   {ready && measured?.map((p, i) => (
-                    <ReferenceDot key={`measured-${i}`} x={p.km} y={p.elevation} r={6} fill="#facc15" stroke="#0f172a" strokeWidth={2}
-                      label={{ value: `${Math.round(p.elevation)} m`, position: measuredSide(p, measured[1 - i]), fontSize: 12, fontWeight: 700, fill: 'currentColor' }} />
+                    <ReferenceDot key={`measured-${i}`} x={p.km} y={p.elevation} r={6} fill="#facc15" stroke="#0f172a" strokeWidth={2} />
                   ))}
+                  <GraphLabels items={graphLabels} />
                 </LineChart>
               </ResponsiveContainer>
             </div>
@@ -4516,7 +4541,7 @@ export default function TrailAnalyzer() {
   const [headOn, headOff] = ['border-emerald-600 bg-emerald-600 text-white', 'border-slate-400 bg-white text-slate-700 hover:bg-slate-100'];
   const keptOffline = shownPlan ? offline.areas[shownPlan.id] : null;
   const offlineText = keptOffline?.done ? `Available offline${keptOffline.missing?.length ? `, except ${keptOffline.missing.join(', ')}` : ''}. ` : '';
-  const help = <HelpTips tips={helpTips} screen={{ tile, has, comparing }} paused={loading} turned={landscape === 'rotated' && !showReport} />;
+  const help = <HelpTips tips={helpTips} screen={{ tile, has, comparing, touch: !HAS_MOUSE }} paused={loading} turned={landscape === 'rotated' && !showReport} />;
   if (showReport && has && reportView) return <>{reportView}{help}</>;
   return (
     <div ref={rootRef} className={`one-screen fixed inset-0 flex flex-col overflow-hidden bg-slate-50 text-slate-800 ${wide ? '' : 'narrow'} ${landscape === 'rotated' ? 'force-landscape' : ''}`}
@@ -4721,6 +4746,9 @@ export default function TrailAnalyzer() {
   );
 }
 
+
+// The ruler on the map needs a mouse; without one, two fingers measure (as in PlanHike.jsx)
+const HAS_MOUSE = typeof window !== 'undefined' && !!window.matchMedia?.('(any-pointer: fine)').matches;
 
 const MENU_ICONS = {
   params: <><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12" /><circle cx="16" cy="6" r="2" /><circle cx="10" cy="12" r="2" /><circle cx="18" cy="18" r="2" /></>,
