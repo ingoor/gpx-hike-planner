@@ -1657,7 +1657,7 @@ export default function TrailAnalyzer() {
   }, []);
 
   const handleChartHover = (state) => {
-    const index = Number(state?.activeTooltipIndex);
+    const index = Number(state?.activeTooltipIndex ?? NaN);
     if (!state?.isTooltipActive || !Number.isInteger(index)) return;
     if (hover?.index !== index || hover.source !== 'chart') setHover({ index, source: 'chart' });
   };
@@ -1680,6 +1680,7 @@ export default function TrailAnalyzer() {
   useProfileRelease(profileEl, analysis);
   const [dragSel, setDragSel] = useState(null);
   const suppressClickRef = useRef(false);
+  const kmAtRef = useRef(null); // the km under a screen point of the profile, for a click
   useEffect(() => {
     const el = profileEl;
     if (!el) return undefined;
@@ -1694,6 +1695,7 @@ export default function TrailAnalyzer() {
       const f = Math.min(1, Math.max(0, frac));
       return { frac, f, km: a + f * (b - a), rawKm: a + frac * (b - a), width };
     };
+    kmAtRef.current = (x, y) => at(x, y).km;
     let raf = 0;
     let pending;
     const schedule = (range) => {
@@ -1839,7 +1841,9 @@ export default function TrailAnalyzer() {
     setSelectedSectionState({ for: analysis, id: next });
     setSelectedWaterState({ for: analysis, id: null });
     const sec = [...keySections.climbs, ...keySections.descents].find((x) => x.id === next);
-    const day = sec && weatherDays.length > 1 ? weatherDays.find((d) => sec.fromKm >= d.fromKm && sec.fromKm < d.toKm) : null;
+    // One that crosses into the chosen day keeps that day
+    const inChosen = sec && selectedLeg && sec.toKm > selectedLeg.fromKm && sec.fromKm < selectedLeg.toKm;
+    const day = sec && !inChosen && weatherDays.length > 1 ? weatherDays.find((d) => sec.fromKm >= d.fromKm && sec.fromKm < d.toKm) : null;
     if (day) setSelectedDay(day.day);
   };
   const selectedSection = [...keySections.climbs, ...keySections.descents].find((x) => x.id === selectedSectionId) ?? null;
@@ -1888,12 +1892,12 @@ export default function TrailAnalyzer() {
     toggleProfile(key, show);
     if (!show && selectedSection?.kind === key) setSelectedSectionState({ for: analysis, id: null });
   };
-  const handleChartClick = (state, event) => {
-    if (event?.detail > 1) return; // the second click of a double-click, which shows the whole trail
+  const handleChartClick = (_, event) => {
+    if (event?.detail > 1) return; // the second click of a double-click, see resetZoom
     if (suppressClickRef.current) { suppressClickRef.current = false; return; }
-    const index = Number(state?.activeTooltipIndex);
-    const km = Number.isInteger(index) && data[index] ? data[index].distance : null;
-    if (km === null) return;
+    // From the click itself: after a quick tap the chart does not know its point yet
+    const km = event && kmAtRef.current ? kmAtRef.current(event.clientX, event.clientY) : null;
+    if (!Number.isFinite(km)) return;
     const near = [...profWater, ...profResupply]
       .map((wp) => ({ wp, d: Math.abs(wp.atKm - km) }))
       .filter((x) => x.d <= 0.25)
@@ -1901,21 +1905,31 @@ export default function TrailAnalyzer() {
     if (near) { pickWater(near.wp.id); return; }
     const sec = profSections.find((x) => km >= x.fromKm && km <= x.toKm);
     if (sec) { selectSection(sec.id); return; }
-    const day = weatherDays.length > 1 ? weatherDays.find((d) => km >= d.fromKm && km <= d.toKm) : null;
-    if (day) pickDay(day.day);
+    // Where two days meet, the chosen one counts
+    const under = weatherDays.length > 1 ? weatherDays.filter((d) => km >= d.fromKm && km <= d.toKm) : [];
+    const day = under.find((d) => d.day === selectedLeg?.day) ?? under[0];
+    if (day) showDay(day.day);
   };
   // Picking a day selects it on the profile, the map and the day chips, and zooms the map and the profile to it (#51).
-  // Picking it again, anywhere, shows the whole trail. The screen stays where it is (#89)
-  const pickDay = (day) => {
-    setSelectedDay(selectedDay === day && !selectedSection ? null : day); // from a climb, first its whole day
+  // On the graph and the map a click on the chosen day keeps it. The screen stays where it is (#89)
+  const showDay = (day) => {
+    setSelectedDay(day);
     setSelectedSectionState({ for: analysis, id: null });
     setSelectedWaterState({ for: analysis, id: null });
   };
+  // Only the day's own button lets go of it, which shows the whole trail; from a climb, first its whole day
+  const toggleDay = (day) => showDay(selectedDay === day && !selectedSection ? null : day);
   const showWhole = () => {
     setSelectedDay(null);
     setSelectedSectionState({ for: analysis, id: null });
     setSelectedWaterState({ for: analysis, id: null });
     setProfZoom(null);
+  };
+  // Double-click on the graph: back to the chosen day, or to the whole trail when no day is chosen
+  const resetZoom = () => {
+    if (!selectedLeg) { showWhole(); return; }
+    showDay(selectedLeg.day);
+    setProfZoom([selectedLeg.fromKm, selectedLeg.toKm]);
   };
   // What the map zooms to: the selected climb or descent, else the selected day (#51)
   const mapFocus = selectedSection
@@ -2746,7 +2760,7 @@ export default function TrailAnalyzer() {
       water={dayWater}
       totalKm={s.totalDistance}
       selected={selectedDay}
-      onSelect={pickDay}
+      onSelect={toggleDay}
       onEndKm={readOnly ? null : (i, km) => {
         const next = Array.from({ length: Math.max(dayEnds.length, i + 1) }, (_, k) => dayEnds[k] ?? null);
         next[i] = km;
@@ -3285,7 +3299,7 @@ export default function TrailAnalyzer() {
                       bubblingMouseEvents={false}
                       positions={data.slice(d.fromIndex, d.toIndex + 1).map((p) => [p.lat, p.lon])}
                       pathOptions={{ color: dayColor(d.day), weight: 17, opacity: legLine ? 0.12 : 0.4 }}
-                      eventHandlers={{ click: () => { pickDay(d.day); follow('days'); } }}
+                      eventHandlers={{ click: () => { showDay(d.day); follow('days'); } }}
                     />
                   ))}
                   {/* Its own pane, over the faded rest of the route: also right where a trail goes there and back */}
@@ -3319,7 +3333,7 @@ export default function TrailAnalyzer() {
                       icon={legLine && shownLeg.day === d.day ? badgeIcon(d.day, CHOSEN_DAY, 30) : badgeIcon(d.day, dayColor(d.day))}
                       zIndexOffset={legLine && shownLeg.day === d.day ? 1000 : 0}
                       opacity={legLine && d.day !== shownLeg.day && d.day !== shownLeg.day + 1 ? FADED : 1}
-                      eventHandlers={{ click: () => { pickDay(d.day); follow('days'); } }}
+                      eventHandlers={{ click: () => { showDay(d.day); follow('days'); } }}
                     >
                       <MapTooltip direction="top" offset={[0, -10]}>
                         Day {d.day} starts at km {d.fromKm.toFixed(1)}, {d.distance.toFixed(1)} km that day{d.day === 1 && isLoop && ' (also the finish)'}
@@ -3501,7 +3515,7 @@ export default function TrailAnalyzer() {
                   <button
                     key={d.day}
                     type="button"
-                    onClick={() => pickDay(d.day)}
+                    onClick={() => toggleDay(d.day)}
                     aria-pressed={selectedLeg?.day === d.day}
                     className="shrink-0 px-2 py-0.5 rounded-full border whitespace-nowrap"
                     style={selectedLeg?.day === d.day
@@ -3519,7 +3533,7 @@ export default function TrailAnalyzer() {
       </HeightHandle>
       {!heightsKnown && <p className="pb-1.5 text-sm text-slate-600">No heights are known for this route.{!online && ' Looking them up needs the internet.'}</p>}
       {profileOpen && heightsKnown && (
-            <div ref={setProfileEl} style={{ touchAction: 'pan-y' }} onDoubleClick={showWhole}
+            <div ref={setProfileEl} style={{ touchAction: 'pan-y' }} onDoubleClick={resetZoom}
               className={`select-none min-h-0 flex-1 ${PROFILE_TOUCH}`}>
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart
