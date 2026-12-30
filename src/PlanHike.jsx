@@ -16,6 +16,7 @@ import { safeFileName } from './planShare.js';
 import { FULL_CELLS, cellsFor, partsOf, spreadOf } from './routeData.js';
 import { checkConnection, offlineText } from './connection.js';
 import { OfflineMap } from './OfflineSign.jsx';
+import { Measure } from './Measure.jsx';
 import { hikeHours } from './elevation.js';
 import { isLoopTrail } from './routePlan.js';
 import { landmarkKey, landmarkNear } from './landmark.js';
@@ -533,8 +534,9 @@ function RouteDetails({ route }) {
 // switches: more lines for the legend while the route is edited.
 // editing: whether taps change the route; onEditing turns that on and off. overlays, layers, legend: what the results show on
 // the map. ready: the results are those of the chosen route. onOpen is called at once for every route shown, onRename for its name.
+// trail: { points, heights } of the results, trailRange: the part [fromKm, toKm] the elevation profile shows; onMeasure: see Measure.jsx
 // recorded: the loaded file is a recorded hike. heightsFound: its heights were looked up. note: shown on top (a shared, read-only plan)
-export default function PlanHike({ session, prepared, current, currentName, recorded, heightsFound, note, pace, startDateTime, onStartDateTime, stopBeforeSunset, times, baseLayer, onBaseLayer, online, onShown, onOpen, onSave, onCompare, onRename, slot, editing: wantsEdit, onEditing, overlays, layers, legend: resultsLegend, switches, ready: live, full, onFull, onWhole, offlineButton, ref }) {
+export default function PlanHike({ session, prepared, current, currentName, recorded, heightsFound, note, pace, startDateTime, onStartDateTime, stopBeforeSunset, times, baseLayer, onBaseLayer, online, onShown, onOpen, onSave, onCompare, onRename, slot, editing: wantsEdit, onEditing, overlays, layers, legend: resultsLegend, switches, ready: live, full, onFull, onWhole, offlineButton, trail, trailRange, onMeasure, ref }) {
   const { loaded } = session;
   const [first] = useState(() => firstDraft(session));
   const [form, setForm] = useState(first.form);
@@ -789,6 +791,9 @@ export default function PlanHike({ session, prepared, current, currentName, reco
   const route = result?.routes[chosen];
   const canDraw = Boolean(route) && result.type === type;
   const drawNow = drawing && canDraw && editable;
+  const [ruler, setRuler] = useState(false); // measuring with the mouse; two fingers always can
+  const [hasMouse] = useState(() => window.matchMedia?.('(any-pointer: fine)').matches === true);
+  const measured = (live && trail) || (route && { points: route.points, heights: route.up !== null }) || null;
   const news = added && added.route === route && !editing ? [added.road && roadNote(route), added.drawn && drawnNote(route)].filter(Boolean) : [];
   const shownPanel = route ? panel : 'find';
   const openPanel = setPanel;
@@ -1001,9 +1006,15 @@ export default function PlanHike({ session, prepared, current, currentName, reco
               <ScaleControl position="bottomleft" metric imperial={false} />
               <MapEvents onPick={pick} onTouch={() => setAdded(null) /* the note may be in the way */} onView={(view) => change({ view })} onBase={onBaseLayer} />
               <MoveMap target={target} />
+              <Measure points={measured?.points} heights={Boolean(measured?.heights)} range={live ? trailRange : null} on={ruler} off={drawNow} onDone={() => setRuler(false)} onMeasure={onMeasure} />
             </MapContainer>
             {/* Looking and changing are apart: a tap on the map changes the route only while it is being edited */}
-            {!working && !editError && (editable || !news.length) && (
+            {ruler && !working && !editError && (
+              <div className="absolute inset-x-14 top-2.5 z-[1001] flex justify-center pointer-events-none">
+                <p className="rounded-2xl border border-slate-900 bg-white px-3 py-1.5 text-xs text-slate-700 shadow" role="status">Click two points on the map to measure between them, or drag from one to the other.</p>
+              </div>
+            )}
+            {!ruler && !working && !editError && (editable || !news.length) && (
               <div className="absolute inset-x-14 top-2.5 z-[1000] flex justify-center pointer-events-none">
                 {editable ? (
                   <div className="pointer-events-auto flex max-w-lg items-center gap-2 rounded-2xl border border-emerald-600 bg-white/95 py-1 pl-3 pr-1 text-xs text-slate-700 shadow">
@@ -1040,10 +1051,11 @@ export default function PlanHike({ session, prepared, current, currentName, reco
                   </span>
                 </div>
               )}
+              {hasMouse && <MapButton help="map-measure" label={ruler ? 'Stop measuring (Esc)' : 'Measure between two points'} pressed={ruler} onClick={() => { setDrawing(false); setRuler(!ruler); }}><path d="M1.5 11 11 1.5 14.5 5 5 14.5zM4 8.5l1.5 1.5M6.5 6l2 2M9 3.5l1.5 1.5" strokeWidth="1.5" /></MapButton>}
               {editable && <>
               <MapButton help="map-undo" label="Undo" disabled={!past.length || Boolean(editing || progress)} onClick={undo}><path d="M5 2L2 5l3 3M2 5h7.5a4 4 0 0 1 0 8H6" /></MapButton>
               <MapButton label="Redo" disabled={!future.length || Boolean(editing || progress)} onClick={redo}><path d="M11 2l3 3-3 3M14 5H6.5a4 4 0 0 0 0 8H10" /></MapButton>
-              <MapButton help="map-draw" label={drawNow ? 'Stop drawing (Esc)' : 'Draw a line where the map has no path'} pressed={drawNow} disabled={!canDraw || Boolean(editing || progress)} onClick={() => { setEditFailure(null); setDrawing(!drawNow); }}><path d="M2 14l.8-3.4L11 2.4a1.4 1.4 0 0 1 2 0l.6.6a1.4 1.4 0 0 1 0 2L5.4 13.2zM9.5 4l2.5 2.5" strokeWidth="1.6" /></MapButton>
+              <MapButton help="map-draw" label={drawNow ? 'Stop drawing (Esc)' : 'Draw a line where the map has no path'} pressed={drawNow} disabled={!canDraw || Boolean(editing || progress)} onClick={() => { setEditFailure(null); setRuler(false); setDrawing(!drawNow); }}><path d="M2 14l.8-3.4L11 2.4a1.4 1.4 0 0 1 2 0l.6.6a1.4 1.4 0 0 1 0 2L5.4 13.2zM9.5 4l2.5 2.5" strokeWidth="1.6" /></MapButton>
               <MapButton help="map-clear" label="Clear all: the route, all points and all limits" disabled={empty} onClick={clear}><path d="M2.5 4.2h11M6 4V2.3h4V4M4 4.4l.7 9.3h6.6l.7-9.3M6.8 7v4M9.2 7v4" strokeWidth="1.6" /></MapButton>
               </>}
             </div>
