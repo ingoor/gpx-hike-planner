@@ -7,7 +7,13 @@ import OfflineButton from './OfflineButton.jsx';
 import { BackupFile } from './YourData.jsx';
 
 const ICON = { viewBox: '0 0 24 24', className: 'w-5 h-5', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true };
-export const Bookmark = ({ filled }) => <svg {...ICON} fill={filled ? 'currentColor' : 'none'}><path d="M6 4h12v16l-6-4-6 4z" /></svg>;
+// offline: with a check mark, because the plan is also available offline
+export const Bookmark = ({ filled, offline = false }) => (
+  <svg {...ICON} className={offline ? 'w-6 h-6' : ICON.className} fill={filled ? 'currentColor' : 'none'}>
+    <path d={offline ? 'M4.5 3h15v18L12 16.5 4.5 21z' : 'M6 4h12v16l-6-4-6 4z'} />
+    {offline && <path d="M8.3 9.8l2.7 2.7 4.8-5.2" fill="none" className={filled ? 'stroke-white' : ''} strokeWidth="2.2" />}
+  </svg>
+);
 const SMALL = 'px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40';
 
 // ticked: ids of the plans to compare, or null when there is nothing to compare with
@@ -27,7 +33,7 @@ function PlanRow({ plan: p, busy, paired, ticked, onTick, onOpen, onKeep, onDele
     <li>
       <div className="flex items-center">
         {ticked && <PlanTick name={name} on={ticked.includes(p.id)} count={ticked.length} onToggle={() => onTick(p.id)} />}
-        <button type="button" className={`flex-1 min-w-0 text-left ${ticked ? 'pl-2 pr-4' : 'px-4'} py-3 hover:bg-emerald-50`} onClick={() => onOpen(p)} disabled={busy}>
+        <button type="button" data-help="plan-open" className={`flex-1 min-w-0 text-left ${ticked ? 'pl-2 pr-4' : 'px-4'} py-3 hover:bg-emerald-50`} onClick={() => onOpen(p)} disabled={busy}>
           <span className="block font-medium text-slate-900 truncate">{name}</span>
           <span className="block text-xs text-slate-500">
             {p.distanceKm.toFixed(1)} km · {p.days} {p.days === 1 ? 'day' : 'days'}
@@ -35,16 +41,16 @@ function PlanRow({ plan: p, busy, paired, ticked, onTick, onOpen, onKeep, onDele
           </span>
           {p.readOnly && <span className="mt-1 inline-block text-xs rounded-full bg-sky-100 text-sky-900 px-2 py-0.5">Shared with you · read only</span>}
         </button>
-        <button type="button" className={`px-3 py-3 hover:text-emerald-700 ${p.saved ? 'text-emerald-600' : 'text-slate-400'}`} disabled={busy}
+        <button type="button" data-help="plan-keep" className={`px-3 py-3 hover:text-emerald-700 ${p.saved ? 'text-emerald-600' : 'text-slate-400'}`} disabled={busy}
           onClick={() => onKeep(p.id, !p.saved)} aria-label={p.saved ? `Move ${name} back to Recent` : `Keep ${name} in Saved`} title={p.saved ? 'Move back to Recent' : 'Keep in Saved'}>
-          <Bookmark filled={p.saved} />
+          <Bookmark filled={p.saved} offline={Boolean(offline.areas[p.id]?.done)} />
         </button>
-        <button type="button" className="pl-2 pr-4 py-3 text-slate-400 hover:text-red-600" disabled={busy}
+        <button type="button" data-help="plan-delete" className="pl-2 pr-4 py-3 text-slate-400 hover:text-red-600" disabled={busy}
           onClick={() => (p.saved ? setAsking(true) : onDelete(p.id))} aria-label={`Delete ${name}`} title="Delete">
           <svg {...ICON} fill="none"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3" /></svg>
         </button>
       </div>
-      <OfflineButton plan={p} offline={offline} online={online} onDrop={onDropOffline} className={`${ticked ? 'pl-11' : 'pl-4'} pr-4 pb-3 -mt-1`} />
+      <div data-help="plan-offline"><OfflineButton plan={p} offline={offline} online={online} onDrop={onDropOffline} className={`${ticked ? 'pl-11' : 'pl-4'} pr-4 pb-3 -mt-1`} /></div>
     </li>
   );
 }
@@ -52,7 +58,7 @@ function PlanRow({ plan: p, busy, paired, ticked, onTick, onOpen, onKeep, onDele
 function PlanList({ title, hint, plans, ...actions }) {
   return (
     <div className="mt-6">
-      <h3 className="font-semibold text-slate-900">{title}</h3>
+      <h3 className="font-semibold text-slate-900"><span data-help={`list-${title}`}>{title}</span></h3>
       <p className="text-xs text-slate-500 mt-0.5">{hint}</p>
       {plans.length > 0 && (
         <ul className="mt-2 divide-y divide-slate-200 rounded-2xl border border-slate-200 bg-white overflow-hidden">
@@ -86,7 +92,7 @@ export default function PlanLists({ plans, busy, note, onOpen, onKeep, onDelete,
         </>
       ) : (
         // A new device: later both are only in “Your data” in the menu
-        <div className="mt-6 flex flex-wrap items-center gap-2">
+        <div data-help="plan-elsewhere" className="mt-6 flex flex-wrap items-center gap-2">
           <span className="text-sm text-slate-600">Are your plans on another device?</span>
           {onSync && <button type="button" className={SMALL} onClick={onSync}>Sync between devices</button>}
           <BackupFile busy={busy} onRestore={onRestore} />

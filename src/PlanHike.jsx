@@ -16,6 +16,7 @@ import { safeFileName } from './planShare.js';
 import { FULL_CELLS, cellsFor, partsOf, spreadOf } from './routeData.js';
 import { checkConnection, offlineText } from './connection.js';
 import { OfflineMap } from './OfflineSign.jsx';
+import { Measure } from './Measure.jsx';
 import { hikeHours } from './elevation.js';
 import { isLoopTrail } from './routePlan.js';
 import { landmarkKey, landmarkNear } from './landmark.js';
@@ -308,12 +309,12 @@ function EditableRoute({ route, positions, color, under, editing, busy, edits, o
   const tap = (e) => { if (!busy) { const m = metresAlong(route.points, e.latlng); setHeld({ route, m, at: pointAlong(route.points, m) }); } };
   return (
     <>
-      <Polyline positions={positions} pathOptions={{ color, weight: under ? 9 : 6, opacity: under ? 0.6 : 0.9 }} interactive={false} />
+      <Polyline positions={positions} className="planned-line" pathOptions={{ color, weight: under ? 9 : 6, opacity: under ? 0.6 : 0.9 }} interactive={false} />
       <Pane name="handMarks" style={{ zIndex: 425 }}><HandMarks route={route} /></Pane>
       {editing && (
       <>
       {/* A wide invisible line is easier to take hold of */}
-      <Polyline positions={positions} className="route-line" pathOptions={{ color, weight: 26, opacity: 0 }} bubblingMouseEvents={false}
+      <Polyline positions={positions} className="route-line planned-line" pathOptions={{ color, weight: 26, opacity: 0 }} bubblingMouseEvents={false}
         eventHandlers={{ mousedown: grab, click: tap }} />
       {arrows.map(({ at, icon }, i) => <Marker key={`a${i}`} position={at} icon={icon} interactive={false} keyboard={false} zIndexOffset={-1000} />)}
       {shown && (
@@ -377,7 +378,7 @@ function MoveMap({ target }) {
 
 function Choice({ name, options, value, onChange }) {
   return (
-    <div className="flex rounded-xl border border-slate-300 overflow-hidden" role="radiogroup" aria-label={name}>
+    <div data-help="find-type" className="flex rounded-xl border border-slate-300 overflow-hidden" role="radiogroup" aria-label={name}>
       {options.map(([id, label]) => (
         <button key={id} type="button" role="radio" aria-checked={value === id} onClick={() => onChange(id)}
           className={`flex-1 px-3 py-2 text-sm font-medium ${value === id ? 'bg-emerald-600 text-white' : 'bg-white text-slate-700 hover:bg-slate-100'}`}>
@@ -432,9 +433,9 @@ function Select({ id, label, options, value, onChange }) {
 }
 
 // mixed: other routes shown do come close to the wanted length
-function MapButton({ label, onClick, disabled = false, pressed, children }) {
+function MapButton({ help, label, onClick, disabled = false, pressed, children }) {
   return (
-    <button type="button" title={label} aria-label={label} aria-pressed={pressed} onClick={onClick} disabled={disabled}
+    <button type="button" data-help={help} title={label} aria-label={label} aria-pressed={pressed} onClick={onClick} disabled={disabled}
       className={`w-[34px] h-[34px] flex items-center justify-center rounded border-2 border-black/20 bg-clip-padding ${pressed ? 'bg-emerald-600 text-white' : 'bg-white hover:bg-gray-100 text-slate-700 disabled:text-slate-300'}`}>
       <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{children}</svg>
     </button>
@@ -454,7 +455,7 @@ function RouteCard({ route, title, index, chosen, onChoose, type, mixed, byTime,
   const action = 'inline-flex items-center gap-1.5 rounded-lg px-1.5 sm:px-2 py-1.5 text-sm font-medium text-emerald-700 hover:bg-emerald-600/10 disabled:opacity-50 disabled:cursor-not-allowed';
   return (
     <div className={`rounded-xl border ${chosen ? 'border-emerald-500 bg-emerald-50' : 'border-slate-200 bg-white hover:border-emerald-400'}`}>
-    <button type="button" aria-pressed={chosen} onClick={onChoose} className="w-full text-left rounded-xl p-3 pb-1">
+    <button type="button" data-help="route-card" aria-pressed={chosen} onClick={onChoose} className="w-full text-left rounded-xl p-3 pb-1">
       <span className="flex items-center gap-2 font-semibold text-slate-900">
         <span className="inline-block w-6 h-1.5 shrink-0 rounded-full" style={{ background: color }} aria-hidden="true" />
         <span className="min-w-0 break-words">{title}: {route.km.toFixed(1)} km</span>
@@ -480,17 +481,17 @@ function RouteCard({ route, title, index, chosen, onChoose, type, mixed, byTime,
     </button>
     <div className="flex flex-wrap items-center gap-x-1 px-1 pb-1">
       {onTurn && (
-        <button type="button" className={action} disabled={onTurn === 'busy'} onClick={onTurn === 'busy' ? undefined : onTurn} aria-label={`Reverse ${title}`} title="Walk this route the other way round">
+        <button type="button" data-help="route-turn" className={action} disabled={onTurn === 'busy'} onClick={onTurn === 'busy' ? undefined : onTurn} aria-label={`Reverse ${title}`} title="Walk this route the other way round">
           <svg viewBox="0 0 16 16" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M13 7a5 5 0 0 0-9-2L2.5 6.5M2.5 3v3.5H6M3 9a5 5 0 0 0 9 2l1.5-1.5M13.5 13V9.5H10" /></svg>
           Reverse
         </button>
       )}
-      <button type="button" className={action} disabled={saved === 'busy' || saved === 'yes'} onClick={onSave} aria-label={`Save ${title} for later`} title="Puts this route in Saved under Plans, where it stays until you delete it">
+      <button type="button" data-help="route-save" className={action} disabled={saved === 'busy' || saved === 'yes'} onClick={onSave} aria-label={`Save ${title} for later`} title="Puts this route in Saved under Plans, where it stays until you delete it">
         <svg viewBox="0 0 16 16" className="w-4 h-4" fill={saved === 'yes' ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true"><path d="M4 2h8v12l-4-3-4 3z" /></svg>
         {{ busy: 'Saving…', yes: 'Saved' }[saved] ?? 'Save for later'}
       </button>
       {ticked !== null && (
-        <label className={`${action} ml-auto ${onTick ? 'cursor-pointer' : 'opacity-50'}`}>
+        <label data-help="route-tick" className={`${action} ml-auto ${onTick ? 'cursor-pointer' : 'opacity-50'}`}>
           <input type="checkbox" className="accent-emerald-600" checked={ticked} disabled={!onTick} onChange={onTick} aria-label={`Compare ${title}`} />
           Compare
         </label>
@@ -533,8 +534,9 @@ function RouteDetails({ route }) {
 // switches: more lines for the legend while the route is edited.
 // editing: whether taps change the route; onEditing turns that on and off. overlays, layers, legend: what the results show on
 // the map. ready: the results are those of the chosen route. onOpen is called at once for every route shown, onRename for its name.
+// trail: { points, heights } of the results, trailRange: the part [fromKm, toKm] the elevation profile shows; onMeasure: see Measure.jsx
 // recorded: the loaded file is a recorded hike. heightsFound: its heights were looked up. note: shown on top (a shared, read-only plan)
-export default function PlanHike({ session, prepared, current, currentName, recorded, heightsFound, note, pace, startDateTime, onStartDateTime, stopBeforeSunset, times, baseLayer, onBaseLayer, online, onShown, onOpen, onSave, onCompare, onRename, slot, editing: editable, onEditing, overlays, layers, legend: resultsLegend, switches, ready: live, full, onFull, onWhole, offlineButton, ref }) {
+export default function PlanHike({ session, prepared, current, currentName, recorded, heightsFound, note, pace, startDateTime, onStartDateTime, stopBeforeSunset, times, baseLayer, onBaseLayer, online, onShown, onOpen, onSave, onCompare, onRename, slot, editing: wantsEdit, onEditing, overlays, layers, legend: resultsLegend, switches, ready: live, full, onFull, onWhole, offlineButton, trail, trailRange, onMeasure, ref }) {
   const { loaded } = session;
   const [first] = useState(() => firstDraft(session));
   const [form, setForm] = useState(first.form);
@@ -550,7 +552,10 @@ export default function PlanHike({ session, prepared, current, currentName, reco
   const wanted = type === 'loop' && picking === 'finish' ? 'waypoint' : picking;
   // Every change to the points of the plan ({ points }) and to a route by hand ({ i, route }: route i as it was) can be undone and redone
   const [history, setHistory] = useState(first.history);
-  const remember = (entry) => setHistory(({ past }) => ({ past: [...past.slice(-99), entry], future: [] }));
+  const remember = (entry) => {
+    setHistory(({ past }) => ({ past: [...past.slice(-99), entry], future: [] }));
+    setUnseen(false); // what was changed is shown
+  };
   const forgetRoutes = () => setHistory(({ past, future }) => ({ past: past.filter((x) => !x.route), future: future.filter((x) => !x.route) }));
   const points = { start, finish, waypoints };
   const changePoints = (part) => {
@@ -664,6 +669,11 @@ export default function PlanHike({ session, prepared, current, currentName, reco
   const [error, setError] = useState(null);
   const [result, setResult] = useState(first.result); // { routes, moved, byTime, startAt, type, req, before (the result shown before these others), loaded (the trail of a file, no req) }
   const [chosen, setChosen] = useState(first.chosen);
+  // The eye button: without the route the ways of the map below it can be seen. It is not kept: a plan always opens with
+  // its route, and a new search or any change of the route or its points shows it again
+  const [unseen, setUnseen] = useState(false);
+  const routeHidden = unseen && Boolean(result?.routes.length);
+  const editable = wantsEdit && !routeHidden; // nobody should change a route without seeing it
   const [names, setNames] = useState(first.names); // typed by the person, { [route number]: name }; others are made from the route
   const [ticks, setTicks] = useState(first.ticks); // of three or more routes: those to compare
   useEffect(() => { drafts = { new: drafts.new, [session.id]: { form, result, chosen, ticks, place: placeName, names, history } }; }, [session.id, form, result, chosen, ticks, placeName, names, history]);
@@ -681,6 +691,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
     let trail = result;
     while (trail && !trail.loaded) trail = trail.before;
     setError(null);
+    setUnseen(false);
     setOthers(more);
     if (!more) { forgetRoutes(); setResult(trail); setChosen(0); setNames({}); setTicks([]); setPanel('find'); }
     setProgress({ stage: 'start' });
@@ -780,6 +791,9 @@ export default function PlanHike({ session, prepared, current, currentName, reco
   const route = result?.routes[chosen];
   const canDraw = Boolean(route) && result.type === type;
   const drawNow = drawing && canDraw && editable;
+  const [ruler, setRuler] = useState(false); // measuring with the mouse; two fingers always can
+  const [hasMouse] = useState(() => window.matchMedia?.('(any-pointer: fine)').matches === true);
+  const measured = (live && trail) || (route && { points: route.points, heights: route.up !== null }) || null;
   const news = added && added.route === route && !editing ? [added.road && roadNote(route), added.drawn && drawnNote(route)].filter(Boolean) : [];
   const shownPanel = route ? panel : 'find';
   const openPanel = setPanel;
@@ -849,7 +863,8 @@ export default function PlanHike({ session, prepared, current, currentName, reco
   };
   const goOn = (to) => { if (outdated) setAsking(to); else leave(); };
   const canGoOn = Boolean(route) && !editing && !progress;
-  useEffect(() => { onShown(route ?? null, canGoOn); }, [route, canGoOn, onShown]);
+  const picked = picks.length > 1 ? picks.length : 0;
+  useEffect(() => { onShown(route ?? null, canGoOn, picked); }, [route, canGoOn, picked, onShown]);
   useImperativeHandle(ref, () => ({ goOn, choose: setChosen }));
 
   // ---------- Live: every route shown gets its results at once ----------
@@ -886,6 +901,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
       const key = e.key.toLowerCase();
       if (key !== 'z' && key !== 'y') return;
       e.preventDefault();
+      if (routeHidden) return;
       if (key === 'y' || e.shiftKey) redo(); else undo();
     };
   });
@@ -950,7 +966,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
 
   return (
     <>
-      <div className={`planner-map absolute inset-0 isolate ${editable ? 'is-editing' : ''}`}>
+      <div className={`planner-map absolute inset-0 isolate ${editable ? 'is-editing' : ''} ${routeHidden ? 'route-hidden' : ''}`}>
             <MapContainer center={firstView.center} zoom={firstView.zoom} attributionControl className="h-full w-full" scrollWheelZoom>
               <Pane name="dayBands" style={{ zIndex: 390 }} />
               <Pane name="slope" style={{ zIndex: 420 }} />
@@ -959,10 +975,10 @@ export default function PlanHike({ session, prepared, current, currentName, reco
               <OfflineMap />
               {/* After a change to another type of route, a tap on an old line sets a point like anywhere else on the map */}
               {!sameType && lines.map((positions, i) => (
-                <Polyline key={`o${i}`} positions={positions} pathOptions={{ color: ROUTE_COLORS[i], weight: 4, opacity: 0.4 }} interactive={false} />
+                <Polyline key={`o${i}`} positions={positions} className="planned-line" pathOptions={{ color: ROUTE_COLORS[i], weight: 4, opacity: 0.4 }} interactive={false} />
               ))}
               {sameType && lines.map((positions, i) => i !== chosen && (
-                <Polyline key={`r${i}`} positions={positions} pathOptions={{ color: ROUTE_COLORS[i], weight: 4, opacity: 0.55 }} bubblingMouseEvents={false} eventHandlers={{ click: () => setChosen(i) }} />
+                <Polyline key={`r${i}`} positions={positions} className="planned-line" pathOptions={{ color: ROUTE_COLORS[i], weight: 4, opacity: 0.55 }} bubblingMouseEvents={false} eventHandlers={{ click: () => setChosen(i) }} />
               ))}
               {route && sameType && <EditableRoute key={`c${chosen}`} route={route} positions={lines[chosen]} color={live && lines.length === 1 ? '#0f172a' : ROUTE_COLORS[chosen]} under={live} editing={editable} busy={Boolean(editing || progress) || drawNow} edits={edits} onEdit={edit} />}
               {drawNow && !editing && !progress && <DrawLine onDraw={edit} />}
@@ -990,39 +1006,55 @@ export default function PlanHike({ session, prepared, current, currentName, reco
               <ScaleControl position="bottomleft" metric imperial={false} />
               <MapEvents onPick={pick} onTouch={() => setAdded(null) /* the note may be in the way */} onView={(view) => change({ view })} onBase={onBaseLayer} />
               <MoveMap target={target} />
+              <Measure points={measured?.points} heights={Boolean(measured?.heights)} range={live ? trailRange : null} on={ruler} off={drawNow} onDone={() => setRuler(false)} onMeasure={onMeasure} />
             </MapContainer>
-            {/* Looking and changing are apart: a tap on the map changes the route only while it is being edited */}
-            {!working && !editError && (editable || !news.length) && (
+            {ruler && !working && !editError && (
+              <div className="absolute inset-x-14 top-2.5 z-[1001] flex justify-center pointer-events-none">
+                <p className="rounded-2xl border border-slate-900 bg-white px-3 py-1.5 text-xs text-slate-700 shadow" role="status">Click two points on the map to measure between them, or drag from one to the other.</p>
+              </div>
+            )}
+            {/* Looking and changing are apart: a tap on the map changes the route only while it is being edited, and this bar says so */}
+            {!ruler && !working && !editError && editable && (
               <div className="absolute inset-x-14 top-2.5 z-[1000] flex justify-center pointer-events-none">
-                {editable ? (
-                  <div className="pointer-events-auto flex max-w-lg items-center gap-2 rounded-2xl border border-emerald-600 bg-white/95 py-1 pl-3 pr-1 text-xs text-slate-700 shadow">
-                    <p className={hintOpen ? '' : 'line-clamp-2'} aria-live="polite" onClick={() => setHintOpen(!hintOpen)}>
+                <div className="pointer-events-auto flex max-w-lg items-center gap-2 rounded-2xl border border-emerald-600 bg-white/95 py-1 pl-3 pr-1 text-xs text-slate-700 shadow">
+                  <div className="min-w-0" onClick={() => setHintOpen(!hintOpen)}>
+                    <p className="font-semibold text-emerald-800">{route ? 'Editing route' : 'Planning a route'}</p>
+                    <p className={hintOpen ? '' : 'line-clamp-1'} aria-live="polite">
             {drawNow ? 'Draw a line where the map has no path. Start and end it on your route or on a path. With two fingers you can move and zoom the map.'
               : point === 'via' ? 'Tap the map or drag the line to change the route.'
               : point === 'start' ? (start ? 'Tap the map to move the start, or drag its pin.' : 'Tap the map to set the start.')
               : point === 'finish' ? `Tap the map to ${finish ? 'move' : 'set'} the ${finishName}${finish ? ', or drag its pin' : ''}.`
                 : `Tap the map to add a waypoint: the route will pass it.${waypoints.length ? ' Drag a pin to move it, tap it to remove it.' : ''}`}
                     </p>
-                    <button type="button" className="shrink-0 rounded-xl bg-emerald-600 px-2.5 py-1.5 font-semibold text-white hover:bg-emerald-700" onClick={() => onEditing(false)}>Done</button>
                   </div>
-                ) : (
-                  <button type="button" className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-slate-300 bg-white/95 px-3 py-1.5 text-xs font-semibold text-slate-700 shadow hover:bg-emerald-50 hover:text-emerald-800" onClick={() => onEditing(true)}>
-                    <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" /></svg>
-                    {route ? 'Edit route' : 'Plan a route'}
-                  </button>
-                )}
+                  <button type="button" data-help="map-done" className="shrink-0 rounded-xl bg-emerald-600 px-2.5 py-1.5 font-semibold text-white hover:bg-emerald-700" onClick={() => onEditing(false)}>Done</button>
+                </div>
               </div>
             )}
-            <div className="map-tools absolute left-[10px] z-[1000] grid gap-1.5">
-              <MapButton label={full ? 'Back to normal view (Esc)' : 'Maximise the map'} onClick={() => onFull(!full)}>
+            <div className="map-tools absolute left-[10px] z-[1000] flex flex-col flex-wrap content-start gap-1.5">
+              {/* A route that cannot be seen cannot be edited either */}
+              <MapButton help="map-edit" label={routeHidden ? 'Show the route first, to edit it' : editable ? 'Stop editing' : route ? 'Edit route' : 'Plan a route'} pressed={editable} disabled={routeHidden || working} onClick={() => { setRuler(false); onEditing(!editable); }}><path d="M2 14l.8-3.4L11 2.4a1.4 1.4 0 0 1 2 0l.6.6a1.4 1.4 0 0 1 0 2L5.4 13.2zM9.5 4l2.5 2.5" strokeWidth="1.6" /></MapButton>
+              <MapButton help="map-full" label={full ? 'Back to normal view (Esc)' : 'Maximise the map'} onClick={() => onFull(!full)}>
                 <path d={full ? 'M6 1v5H1M10 1v5h5M6 15v-5H1M10 15v-5h5' : 'M1 6V1h5M15 6V1h-5M1 10v5h5M15 10v5h-5'} />
               </MapButton>
-              {onWhole && <MapButton label="Show the whole route" onClick={onWhole}><path d="M3.6 12.4C8 12.4 4.5 7.6 8 7.6S11 3.6 12.4 3.6" /><circle cx="2.6" cy="12.6" r="1.1" fill="currentColor" stroke="none" /><circle cx="13.4" cy="3.4" r="1.1" fill="currentColor" stroke="none" /><path d="M1 5V1h4M15 11v4h-4" strokeWidth="1.6" /></MapButton>}
+              {onWhole && <MapButton help="map-whole" label="Show the whole route" onClick={onWhole}><path d="M3.6 12.4C8 12.4 4.5 7.6 8 7.6S11 3.6 12.4 3.6" /><circle cx="2.6" cy="12.6" r="1.1" fill="currentColor" stroke="none" /><circle cx="13.4" cy="3.4" r="1.1" fill="currentColor" stroke="none" /><path d="M1 5V1h4M15 11v4h-4" strokeWidth="1.6" /></MapButton>}
+              {lines.length > 0 && (
+                <div className="relative">
+                  <MapButton help="map-eye" label={routeHidden ? 'Show the route' : 'Hide the route, to see the map below it'} onClick={() => { setDrawing(false); setUnseen(!routeHidden); }}>
+                    <path d="M1 8c1.7-3 4.1-4.5 7-4.5S13.3 5 15 8c-1.7 3-4.1 4.5-7 4.5S2.7 11 1 8z" strokeWidth="1.5" /><circle cx="8" cy="8" r="2" strokeWidth="1.5" />
+                    {routeHidden && <><path d="M2.5 14.5l11-13" stroke="var(--color-white)" strokeWidth="4.5" /><path d="M2.5 14.5l11-13" stroke="#dc2626" strokeWidth="1.8" /></>}
+                  </MapButton>
+                  <span role="status" className="pointer-events-none absolute left-full top-1/2 ml-1.5 -translate-y-1/2 whitespace-nowrap">
+                    {routeHidden && <span className="block rounded-full bg-slate-900/85 px-2.5 py-1 text-xs font-semibold text-white shadow">Route hidden</span>}
+                  </span>
+                </div>
+              )}
+              {hasMouse && <MapButton help="map-measure" label={ruler ? 'Stop measuring (Esc)' : 'Measure between two points'} pressed={ruler} onClick={() => { setDrawing(false); setRuler(!ruler); }}><path d="M1.5 11 11 1.5 14.5 5 5 14.5zM4 8.5l1.5 1.5M6.5 6l2 2M9 3.5l1.5 1.5" strokeWidth="1.5" /></MapButton>}
               {editable && <>
-              <MapButton label="Undo" disabled={!past.length || Boolean(editing || progress)} onClick={undo}><path d="M5 2L2 5l3 3M2 5h7.5a4 4 0 0 1 0 8H6" /></MapButton>
+              <MapButton help="map-undo" label="Undo" disabled={!past.length || Boolean(editing || progress)} onClick={undo}><path d="M5 2L2 5l3 3M2 5h7.5a4 4 0 0 1 0 8H6" /></MapButton>
               <MapButton label="Redo" disabled={!future.length || Boolean(editing || progress)} onClick={redo}><path d="M11 2l3 3-3 3M14 5H6.5a4 4 0 0 0 0 8H10" /></MapButton>
-              <MapButton label={drawNow ? 'Stop drawing (Esc)' : 'Draw a line where the map has no path'} pressed={drawNow} disabled={!canDraw || Boolean(editing || progress)} onClick={() => { setEditFailure(null); setDrawing(!drawNow); }}><path d="M2 14l.8-3.4L11 2.4a1.4 1.4 0 0 1 2 0l.6.6a1.4 1.4 0 0 1 0 2L5.4 13.2zM9.5 4l2.5 2.5" strokeWidth="1.6" /></MapButton>
-              <MapButton label="Clear all: the route, all points and all limits" disabled={empty} onClick={clear}><path d="M2.5 4.2h11M6 4V2.3h4V4M4 4.4l.7 9.3h6.6l.7-9.3M6.8 7v4M9.2 7v4" strokeWidth="1.6" /></MapButton>
+              <MapButton help="map-draw" label={drawNow ? 'Stop drawing (Esc)' : 'Draw a line where the map has no path'} pressed={drawNow} disabled={!canDraw || Boolean(editing || progress)} onClick={() => { setEditFailure(null); setRuler(false); setDrawing(!drawNow); }}><path d="M4.4 11.6L11.6 4.4" strokeDasharray="1.6 3" /><circle cx="2.8" cy="13.2" r="1.5" strokeWidth="1.5" /><circle cx="13.2" cy="2.8" r="1.5" strokeWidth="1.5" /></MapButton>
+              <MapButton help="map-clear" label="Clear all: the route, all points and all limits" disabled={empty} onClick={clear}><path d="M2.5 4.2h11M6 4V2.3h4V4M4 4.4l.7 9.3h6.6l.7-9.3M6.8 7v4M9.2 7v4" strokeWidth="1.6" /></MapButton>
               </>}
             </div>
             {working && (
@@ -1075,7 +1107,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
                 )}
               </div>
             )}
-            {editable ? (
+            {wantsEdit ? (
             <MapLegend open={legendOpen} onToggle={setLegendOpen} baseLayer={baseLayer} switches={switches}
               routes={(result?.routes ?? []).map((r, i) => ({ color: ROUTE_COLORS[i], label: `${result.loaded ? 'Your trail' : `Route ${i + 1}`}: ${r.km.toFixed(1)} km` }))}
               placed={Boolean(route?.vias.some((v) => !v.fixed))} road={Boolean(route && roadNote(route))} drawn={Boolean(route && drawnNote(route))} />
@@ -1095,7 +1127,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
           <div id="planPanel" role="tabpanel" aria-labelledby={`tab-${shownPanel}`}>
           {shownPanel === 'find' && (
           <div className={CARD}>
-          <form onSubmit={search} className="flex gap-2 mb-2">
+          <form onSubmit={search} data-help="find-place" className="flex gap-2 mb-2">
             <input type="search" className={INPUT} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Find a place" aria-label="Find a place" />
             <button type="submit" className={BTN_SECONDARY + ' !py-2 shrink-0'} disabled={!online || places === 'busy'}>Search</button>
           </form>
@@ -1116,7 +1148,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
           
           <div className="grid gap-4">
             <Choice name="Route type" options={TYPES} value={type} onChange={(v) => { change({ type: v }); setPicking(point === 'via' ? 'via' : nextPoint({ ...form, type: v })); }} />
-            <div className="flex flex-wrap items-center gap-2 text-sm">
+            <div data-help="find-points" className="flex flex-wrap items-center gap-2 text-sm">
               <span className="text-slate-600">Set on the map:</span>
               {[
                 ...(onTrail ? [['via', 'Point on your trail']] : []),
@@ -1181,7 +1213,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
 
             {waypoints.length > 1 && <Select id="planOrder" label="Pass the waypoints" options={ORDERS} value={form.order} onChange={(order) => change({ order })} />}
             <details className="rounded-xl border border-slate-200 px-3 py-2">
-              <summary className="cursor-pointer text-sm font-medium text-slate-700">Roads, paths and difficulty
+              <summary data-help="find-paths" className="cursor-pointer text-sm font-medium text-slate-700">Roads, paths and difficulty
                 <span className="block text-xs font-normal text-slate-500">Roads: {ROADS.find(([v]) => v === form.roads)?.[1].toLowerCase()} · {form.kinds.length ? KINDS.filter(([k]) => form.kinds.includes(k)).map(([, x]) => x.toLowerCase()).join(', ') : 'any path'}{form.footpaths && !onlyTracks ? ', footpaths first' : ''} · {form.difficulty === 'any' ? 'any difficulty' : `up to ${DIFFICULTY_CHOICES.find(([v]) => v === form.difficulty)?.[1].split(':')[0]}`}</span>
               </summary>
               <div className="mt-3 grid gap-4">
@@ -1226,7 +1258,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
             {apart && !progress && (
               <p className="text-sm text-amber-800">The points are too far apart. See the note above.</p>
             )}
-            {progress && !others ? progressBox : <button type="button" className={BTN_PRIMARY} disabled={!ready || Boolean(progress)} onClick={() => run()}>Find routes</button>}
+            {progress && !others ? progressBox : <button type="button" data-help="find-go" className={BTN_PRIMARY} disabled={!ready || Boolean(progress)} onClick={() => run()}>Find routes</button>}
           </div>
           </div>
           )}
@@ -1283,7 +1315,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
               <div className="mt-3 flex flex-wrap items-center gap-3 text-sm text-slate-600">
                 {editing && <Hiker className="h-10 w-10" />}
                 <p className="min-w-48 flex-1 basis-3/5" aria-live="polite">
-                  {editing ? textOf(editing.progress) || 'Changing the route…' : result.loaded ? 'Change the trail: tap the map where it should pass, or drag its line. Drag a white dot to move it, tap it to remove it. The pencil on the map draws a line where there is no path. For a different route, set waypoints and limits under Find.' : 'Change the chosen route: drag its line on the map. On a phone, tap the line first, then drag the white dot; tap a dot to remove it. It goes where you put it, also on a road. The pencil on the map draws a line where there is no path.'}
+                  {editing ? textOf(editing.progress) || 'Changing the route…' : result.loaded ? 'Change the trail: tap the map where it should pass, or drag its line. Drag a white dot to move it, tap it to remove it. The button with the dashed line on the map draws a line where there is no path. For a different route, set waypoints and limits under Find.' : 'Change the chosen route: drag its line on the map. On a phone, tap the line first, then drag the white dot; tap a dot to remove it. It goes where you put it, also on a road. The button with the dashed line on the map draws a line where there is no path.'}
                 </p>
                 {past[past.length - 1]?.route && !editing && <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3 shrink-0'} onClick={undo}>Undo route change</button>}
               </div>

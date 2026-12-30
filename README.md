@@ -19,6 +19,10 @@ If you are developing a production application, we recommend using TypeScript wi
 
 `npm test` runs the tests of the sync between devices (`src/sync.js`). Its online storage is in [`server`](server/README.md).
 
+## Version and changes
+
+The About screen shows the version and the last 20 changes. The build reads both from the git history (`build/changes.js`): every pull request merged with a merge commit is one version, and its title is the line people read in the app, so write it in plain English. Version 2.0 is pull request #130, the one-screen app.
+
 ## Data
 
 Water and resupply points, paths and place names come from OpenStreetMap, asked for along each route. © OpenStreetMap contributors, available under the [Open Database License](https://opendatacommons.org/licenses/odbl/).

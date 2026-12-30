@@ -184,6 +184,13 @@
 .planner-map .leaflet-grab, .planner-map .leaflet-interactive { cursor: default; }
 .planner-map .leaflet-dragging .leaflet-grab, .planner-map .leaflet-marker-draggable, .planner-map path.route-line { cursor: move; }
 
+/* Labels of map points: lines wrap, and MapLabels moves a label that would leave the map; its arrow stays at the point.
+   .leaflet-container: Leaflet's own rules come later and would win otherwise */
+.leaflet-container .leaflet-tooltip { width: max-content; max-width: 15rem; white-space: normal; opacity: 1 !important; }
+.leaflet-container .leaflet-tooltip-top, .leaflet-container .leaflet-tooltip-bottom { margin-left: var(--label-shift, 0px); }
+.leaflet-container .leaflet-tooltip-top::before, .leaflet-container .leaflet-tooltip-bottom::before { margin-left: calc(-6px - var(--label-shift, 0px)); }
+.leaflet-container .leaflet-tooltip.label-away { visibility: hidden !important; }
+
 /* Label of the circle a loop may start in: small, and out of the way of taps on the map */
 .leaflet-tooltip.start-area { padding: 1px 6px; font-size: 12px; pointer-events: none; }
 
@@ -206,16 +213,22 @@
 .panel-body .plan-card, .panel-body > .grid > * { margin: 0; }
 /* A wide table scrolls inside its own card, never the panel */
 .panel-body .grid > * { min-width: 0; }
-.one-screen .map-tools { top: 82px; }
+/* Two columns where the map is too low for one */
+.one-screen .map-tools { top: 82px; max-height: calc(100% - 82px - 28px); }
 /* On a phone two fingers zoom the map; the buttons of the planner take that place */
 .one-screen.narrow .leaflet-control-zoom { display: none; }
-.one-screen.narrow .map-tools { top: 10px; }
+.one-screen.narrow .map-tools { top: 10px; max-height: calc(100% - 10px - 28px); }
 .one-screen .leaflet-control-attribution { font-size: 9px; }
 /* Beside the legend button, not under it */
 .one-screen.narrow .on-map-actions { right: 104px; align-items: flex-start; }
 /* Looking at the map, not changing the route: move it by hand as usual */
 .planner-map:not(.is-editing) .leaflet-grab { cursor: grab; }
 .planner-map:not(.is-editing) .leaflet-interactive { cursor: pointer; }
+/* The eye button on the map: everything that draws the route's line. Points on it (days, climbs, water) stay */
+.planner-map.route-hidden :is(.planned-line, .route-arrow, .leaflet-dayBands-pane, .leaflet-slope-pane, .leaflet-chosenDay-pane, .leaflet-light-pane, .leaflet-handMarks-pane) { display: none !important; }
 
 /* Mountain bike trails (extraLayers.jsx): the same colours as the marked trails, turned to teal to tell them apart */
 .mtb-trails { filter: grayscale(1) brightness(0.85) sepia(1) hue-rotate(140deg) saturate(5); }
+
+/* Measuring between two points with the mouse */
+.planner-map .measuring, .planner-map .measuring .leaflet-interactive, .planner-map .measuring .leaflet-marker-draggable { cursor: crosshair !important; }

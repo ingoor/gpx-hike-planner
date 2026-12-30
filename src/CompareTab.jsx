@@ -27,7 +27,7 @@ function ChooseSecond({ plans, busy, error, onFile, onPlan, onCancel }) {
   const [over, setOver] = useState(false);
   return (
     <div className={CARD}>
-      <h3 className="text-lg font-semibold">Compare with another route</h3>
+      <h3 className="text-lg font-semibold"><span data-help="compare-second">Compare with another route</span></h3>
       <p className="text-sm text-slate-600 mt-1">
         Both routes get the same start time, speed, breaks, pack and daily limits, so every difference comes from the routes themselves.
       </p>
@@ -89,7 +89,7 @@ function Answer({ sums, names, keys, onKeys, loading }) {
       </p>
 
       <fieldset className="mt-4">
-        <legend className="text-sm font-medium text-slate-700">What matters most to you? {chosen && <button type="button" className="ml-1 font-normal text-emerald-700 underline" onClick={() => onKeys([])}>Count everything</button>}</legend>
+        <legend data-help="compare-keys" className="text-sm font-medium text-slate-700">What matters most to you? {chosen && <button type="button" className="ml-1 font-normal text-emerald-700 underline" onClick={() => onKeys([])}>Count everything</button>}</legend>
         <div className="mt-2 flex flex-wrap gap-2">
           {criteriaFor(sides.map((side) => sums[side])).map((c) => (
             <button key={c.key} type="button" aria-pressed={keys.includes(c.key)} onClick={() => toggle(c.key)}

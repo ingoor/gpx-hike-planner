@@ -36,9 +36,9 @@ export function Tile({ label, value, sub, n = null, change, warn = '', open, wid
   }, [n]);
   return (
     <button type="button" aria-pressed={open} onClick={onPress} title={warn || label}
-      className={`relative flex min-w-0 flex-1 flex-col items-center justify-center rounded-xl py-1 leading-tight ${wide ? 'max-w-40 px-0.5' : ''} ${open ? 'bg-emerald-600 text-white' : 'text-slate-900 hover:bg-emerald-50'}`}>
+      className={`relative flex min-w-0 flex-1 flex-col items-center justify-center rounded-xl py-1 leading-tight ring-1 ring-inset ${wide ? 'max-w-40 px-0.5' : ''} ${open ? 'bg-emerald-600 text-white ring-emerald-600' : 'bg-white text-slate-900 ring-slate-400 hover:bg-emerald-50'}`}>
       <span className={`text-[11px] ${open ? 'text-white/90' : 'text-slate-600'}`}>{label}{warn && <span className="ml-1 inline-block h-2 w-2 rounded-full bg-amber-500" role="img" aria-label={warn} />}</span>
-      <span className={`max-w-full truncate font-bold tabular-nums ${wide ? 'text-base' : value.length > 7 ? 'text-[12px] leading-[18px]' : 'text-[13px] leading-[18px] min-[380px]:text-[14px]'} ${dim ? 'opacity-50' : ''}`}>{value}</span>
+      <span className={`max-w-full truncate font-bold tabular-nums ${wide ? 'text-base' : value.length > 7 ? 'text-[12px] leading-[18px]' : `${value.length > 6 ? 'text-[12px]' : 'text-[13px]'} leading-[18px] min-[380px]:text-[14px]`} ${dim ? 'opacity-50' : ''}`}>{value}</span>
       <span className={`h-3.5 max-w-full truncate ${wide ? 'text-[11px]' : 'text-[10.5px] min-[380px]:text-[11px]'} ${open ? 'text-white/90' : 'text-slate-600'} ${dim ? 'opacity-50' : ''}`}>{sub}</span>
       {diff && <span role="status" className={`pointer-events-none absolute left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-full bg-slate-900 px-2 py-0.5 text-[11px] font-semibold text-white shadow ${wide ? '-bottom-3' : '-top-3'}`}>{diff.text}</span>}
     </button>
@@ -104,7 +104,7 @@ export function HeightHandle({ active, height, max, turned, onHeight, onReset, c
   return (
     <div className={`flex h-7 shrink-0 select-none items-center gap-1.5 text-xs ${active ? `cursor-row-resize ${turned ? 'touch-pan-y' : 'touch-pan-x'}` : ''}`} {...drag}>
       {active && (
-        <div role="separator" aria-orientation="horizontal" aria-label="Height of the elevation profile" aria-valuenow={Math.round(height)} aria-valuemin={0} aria-valuemax={Math.round(max)} tabIndex={0}
+        <div data-help="profile-height" role="separator" aria-orientation="horizontal" aria-label="Height of the elevation profile" aria-valuenow={Math.round(height)} aria-valuemin={0} aria-valuemax={Math.round(max)} tabIndex={0}
           title="Drag to make the map or the elevation profile larger. Double-click for the usual size"
           className="group absolute inset-x-0 -top-1 z-10 flex h-2 touch-none items-center justify-center outline-none"
           // Otherwise the mouse selects text on the way, and the next drag moves that text instead

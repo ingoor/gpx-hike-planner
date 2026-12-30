@@ -17,7 +17,7 @@ export function Section({ title, id = title, className = '', titleClass = 'font-
       {!force && (
         <div className={`flex flex-wrap items-baseline justify-between gap-2 ${open ? gap : ''}`}>
           <h3 className={titleClass}>
-            <button type="button" className="inline-flex items-center gap-1.5 text-left hover:text-emerald-700" aria-expanded={open}
+            <button type="button" className="inline-flex items-center gap-1.5 text-left hover:text-emerald-700" data-help={id} aria-expanded={open}
               title={open ? 'Collapse this section' : 'Open this section'} onClick={() => setSectionOpen(id, !open)}>
               {title}
               <svg viewBox="0 0 16 16" className={`w-4 h-4 shrink-0 text-slate-500 transition-transform ${open ? '' : '-rotate-90'}`} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
@@ -57,7 +57,7 @@ export function SettingsFold({ title, now, children }) {
   return (
     <div className="min-w-0 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
       <h3>
-        <button type="button" className="flex w-full items-center gap-2 text-left hover:text-emerald-700" aria-expanded={open} title={open ? 'Fold these settings' : 'Change these settings'} onClick={() => setOpen(!open)}>
+        <button type="button" className="flex w-full items-center gap-2 text-left hover:text-emerald-700" data-help={title} aria-expanded={open} title={open ? 'Fold these settings' : 'Change these settings'} onClick={() => setOpen(!open)}>
           <span className="min-w-0 flex-1 font-semibold">{title} {now && <span className="font-normal text-slate-600">{now}</span>}</span>
           <svg viewBox="0 0 16 16" className={`h-4 w-4 shrink-0 text-slate-500 transition-transform ${open ? '' : '-rotate-90'}`} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
         </button>
