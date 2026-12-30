@@ -68,7 +68,7 @@ import { EXTRA, ExtraSwitches, LIGHT_COLOR, LightNote, TrailLayers } from './ext
 import { hoursIn, routeLight } from './shade.js';
 import { loadDark, applyDark, enterLandscape, leaveLandscape } from './theme.js';
 import { PROFILE_TOUCH, oneFinger, useProfileRelease } from './profileTouch.js';
-import { clampRange, zoomAround, panRange, elevationDomain, rangeInBox, zoomTicks } from './profileZoom.js';
+import { clampRange, zoomAround, panRange, elevationDomain, rangeInBox, sameRange, zoomTicks } from './profileZoom.js';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceDot, ReferenceArea, ComposedChart, Bar, BarChart, Cell, Legend } from 'recharts';
 
 // Pans the map to a picked water point (#46)
@@ -250,8 +250,7 @@ function KeepTogether({ focus, zoom, points, bounds, onRange }) {
     const b = map.getBounds();
     const day = focus ? [points[focus.fromIndex]?.distance ?? 0, points[focus.toIndex]?.distance ?? 0] : null;
     const next = rangeInBox(points, { south: b.getSouth(), west: b.getWest(), north: b.getNorth(), east: b.getEast() }, points[points.length - 1].distance, { day, range });
-    if (next === undefined || (next === null ? range === null : range && Math.abs(next[0] - range[0]) < 1e-3 && Math.abs(next[1] - range[1]) < 1e-3)) return;
-    onRange(next, 'map');
+    if (next !== undefined) onRange(next, 'map');
   });
   useEffect(() => {
     const moved = () => { if (!graphIsSet(map)) follow(); };
@@ -1392,8 +1391,7 @@ export default function TrailAnalyzer() {
       if (result && restore) {
         applySettings(restore.settings, restore.dayEnds, result);
       }
-      // On a phone the map, the profile and the bar with the results have the whole screen; beside the map there is room
-      if (result) openTile(wide ? 'time' : null);
+      if (result) openTile('time');
     } catch {
       setError('Could not read this file. Use a GPX file or a Garmin FIT course or activity file.');
       setAnalysis(null);
@@ -1673,7 +1671,11 @@ export default function TrailAnalyzer() {
   const profZoom = zoomNow?.range ?? null;
   const zoomRef = useRef(null);
   useEffect(() => { zoomRef.current = { range: profZoom, total: s?.totalDistance ?? 0, analysis }; });
-  const setProfZoom = useCallback((range, by = 'graph') => setProfZoomState({ for: zoomRef.current.analysis, range, by }), []);
+  // Compared with the latest range, not the one last drawn: a plan that opens moves the map twice before the next drawing
+  const setProfZoom = useCallback((range, by = 'graph') => {
+    const { analysis: shown } = zoomRef.current;
+    setProfZoomState((old) => (by === 'map' && old.for === shown && sameRange(old.range, range) ? old : { for: shown, range, by }));
+  }, []);
   const [profileEl, setProfileEl] = useState(null);
   useProfileRelease(profileEl, analysis);
   const [dragSel, setDragSel] = useState(null);

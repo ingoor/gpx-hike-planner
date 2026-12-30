@@ -16,6 +16,9 @@ export function clampRange(from, to, total) {
   return [Math.max(0, a), Math.min(total, b)];
 }
 
+// Whether two ranges are the same, to the metre
+export const sameRange = (a, b) => (a && b ? Math.abs(a[0] - b[0]) < 1e-3 && Math.abs(a[1] - b[1]) < 1e-3 : !a && !b);
+
 // Zooms by factor (< 1 zooms in) so that the km at `frac` of the width stays where it is
 export function zoomAround(range, total, km, frac, factor) {
   const [from, to] = range ?? [0, total];
