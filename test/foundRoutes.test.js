@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { keepOnly, keepRoutes, noOf, picksLeft } from '../src/foundRoutes.js';
+import { keepOnly, keepRoutes, noOf, picksLeft, searchKey } from '../src/foundRoutes.js';
 
 const r = (name) => ({ name, track: [name] });
 const [A, B, C] = ['A', 'B', 'C'].map(r);
@@ -47,4 +47,17 @@ test('Compare goes on with the routes left', () => {
   // Against another file one route is enough
   assert.deepEqual(picksLeft({ a: 0, b: null, c: null }, 2, gone(0)), { a: 1, b: null, c: null });
   assert.deepEqual(picksLeft({ a: 0, b: null, c: 2 }, 3, gone(0)), { a: 2, b: null, c: null });
+});
+
+test('whether routes are from other settings', () => {
+  const req = { type: 'direct', start: [1, 2], finish: [3, 4], waypoints: [], limit: { km: 20 }, startWithin: 0, maxKm: 20, inOrder: false, roads: 500, kinds: [], footpaths: false, difficulty: 'any', pace: { movingSpeed: 4, packSlowdown: null } };
+  const same = (more) => searchKey(req) === searchKey({ ...req, ...more });
+  assert.ok(same({ pace: { movingSpeed: 5 } })); // another speed gives other times, not other routes
+  assert.ok(!same({ roads: 0 }) && !same({ limit: { km: 30 } }) && !same({ waypoints: [[1, 1]] }));
+  const { inOrder, footpaths, startWithin, ...old } = req; // a plan saved by an older version
+  assert.deepEqual([inOrder, footpaths, startWithin], [false, false, 0]);
+  assert.equal(searchKey(old), searchKey(req));
+  const timed = { ...req, limit: { hours: 5 } };
+  assert.notEqual(searchKey(timed), searchKey({ ...timed, pace: { movingSpeed: 5 } }));
+  assert.equal(searchKey(timed), searchKey({ ...timed, pace: { movingSpeed: 4 } }));
 });

@@ -22,7 +22,7 @@ import { isLoopTrail } from './routePlan.js';
 import { landmarkKey, landmarkNear } from './landmark.js';
 import { trackPoint, turnRoute } from './trackEdit.js';
 import { metres } from './router.js';
-import { keepOnly, keepRoutes, noOf } from './foundRoutes.js';
+import { keepOnly, keepRoutes, noOf, searchKey } from './foundRoutes.js';
 import { BinIcon, KeepIcon, RemovedNote, RoutePills, SaveIcon, saveText } from './RoutePills.jsx';
 import { cancelPlan, findPlaces, loadPlannerForm, newHikeForm, planRoutes, savePlannerForm } from './planner.js';
 
@@ -548,10 +548,10 @@ function RouteDetails({ route }) {
 // switches: more lines for the legend while the route is edited.
 // editing: whether taps change the route; onEditing turns that on and off. overlays, layers, legend: what the results show on
 // the map. ready: the results are those of the chosen route. onOpen is called at once for every route shown, onRename for its name.
-// covered: Compare lies over the map. onRoutes is told all routes there are, onPlanner what to save with the open one when others were removed
+// covered: Compare lies over the map. onShowRoutes opens the panel with the routes. onRoutes is told all routes there are, onPlanner what to save with the open one when others were removed
 // trail: { points, heights } of the results, trailRange: the part [fromKm, toKm] the elevation profile shows; onMeasure: see Measure.jsx
 // recorded: the loaded file is a recorded hike. heightsFound: its heights were looked up. note: shown on top (a shared, read-only plan)
-export default function PlanHike({ session, prepared, current, currentName, recorded, heightsFound, note, pace, startDateTime, onStartDateTime, stopBeforeSunset, times, baseLayer, onBaseLayer, online, onShown, onOpen, onSave, onCompare, onRename, slot, editing: wantsEdit, onEditing, overlays, layers, legend: resultsLegend, switches, ready: live, full, onFull, onWhole, offlineButton, trail, trailRange, onMeasure, covered, onRoutes, onPlanner, ref }) {
+export default function PlanHike({ session, prepared, current, currentName, recorded, heightsFound, note, pace, startDateTime, onStartDateTime, stopBeforeSunset, times, baseLayer, onBaseLayer, online, onShown, onOpen, onSave, onCompare, onRename, slot, editing: wantsEdit, onEditing, overlays, layers, legend: resultsLegend, switches, ready: live, full, onFull, onWhole, offlineButton, trail, trailRange, onMeasure, covered, onRoutes, onPlanner, onShowRoutes, ref }) {
   const { loaded } = session;
   const [first] = useState(() => firstDraft(session));
   const [form, setForm] = useState(first.form);
@@ -691,17 +691,22 @@ export default function PlanHike({ session, prepared, current, currentName, reco
   const editable = wantsEdit && !routeHidden; // nobody should change a route without seeing it
   const [names, setNames] = useState(first.names); // typed by the person, { [route number]: name }; others are made from the route
   const [ticks, setTicks] = useState(first.ticks); // of three or more routes: those to compare
-  useEffect(() => { drafts = { new: drafts.new, [session.id]: { form, result, chosen, ticks, place: placeName, names, history } }; }, [session.id, form, result, chosen, ticks, placeName, names, history]);
+  // A saved plan opens with its routes as they are, whatever settings differ from its search by then: { req, key (of the
+  // settings it opened with) }. Only what the person changes after that makes its routes outdated
+  const [opened] = useState(() => (first.opened !== undefined ? first.opened : first.result?.req ? { req: first.result.req, key: searchKey(req) } : null));
+  useEffect(() => { drafts = { new: drafts.new, [session.id]: { form, result, chosen, ticks, place: placeName, names, history, opened } }; }, [session.id, form, result, chosen, ticks, placeName, names, history, opened]);
   useEffect(() => () => cancelPlan(), []); // leaving the screen ends the search
   const onTrail = Boolean(result?.loaded) && result.type === type;
   const point = wanted === 'via' && !onTrail ? nextPoint(form) : wanted;
   // The panel beside the map: what to look for, or the routes found. A trail that is loaded opens on its route
   const [panel, setPanel] = useState(first.result ? 'routes' : 'find');
   const [others, setOthers] = useState(false); // the search is for other routes than those shown
-  // others: look for routes unlike all those shown so far with these settings
-  const run = async ({ wish = req, more = false } = {}) => {
+  // more: look for routes unlike all those shown so far with these settings. again: the settings were changed; the routes
+  // from before stay until there are new ones, and can be gone back to. Returns the new result, or null
+  const run = async ({ wish = req, more: unlike = false, again = false } = {}) => {
     const shown = [];
-    for (let r = more ? result : null; r; r = r.before) shown.push(...r.routes.map((x) => x.track), ...(r.gone ?? []));
+    const more = unlike || again;
+    for (let r = unlike ? result : null; r && (r === result || (r.req && searchKey(r.req) === searchKey(result.req))); r = r.before) shown.push(...r.routes.map((x) => x.track), ...(r.gone ?? []));
     // The trail of the file stays, to go back to
     let trail = result;
     while (trail && !trail.loaded) trail = trail.before;
@@ -712,18 +717,22 @@ export default function PlanHike({ session, prepared, current, currentName, reco
     setProgress({ stage: 'start' });
     try {
       const { routes, moved, shortest, detours } = await planRoutes(wish, setProgress, { seen: shown.filter(Boolean) });
-      setResult({ routes, moved, shortest, detours, byTime, startAt: startDateTime, type, req: wish, before: more ? result : trail });
+      const next = { routes, moved, shortest, detours, byTime, startAt: startDateTime, type, req: wish, before: more ? result : trail };
+      setResult(next);
       forgetRoutes();
       setNames({});
       setTicks([]);
       setChosen(0);
       setPanel('routes');
       setTarget({ bounds: boundsOf(routes) });
+      setProgress(null);
+      return next;
     } catch (e) {
-      if (e.code === 'cancelled') return;
+      if (e.code === 'cancelled') return null;
       setError(await looked(e));
     }
     setProgress(null);
+    return null;
   };
   // Changes the chosen route by hand: { at, to } a point dragged off the line, { index, to } a point set before
   const [editing, setEditing] = useState(null); // null, or { to (where the point goes), progress }
@@ -819,7 +828,8 @@ export default function PlanHike({ session, prepared, current, currentName, reco
 
   // The time of a loaded trail follows the Hike Plan Parameters; those of planned routes are worked out by the search
   const paceKey = JSON.stringify(pace);
-  const trailHours = useMemo(() => (result?.loaded ? result.routes.map((r) => hikeHours(r.points, r.km, r.up ?? 0, JSON.parse(paceKey), r.slopes)) : null), [result, paceKey]);
+  // The same for routes found, when the pace is another one than in their search
+  const trailHours = useMemo(() => (result?.loaded || (result && !result.req?.limit?.hours && JSON.stringify(result.req?.pace) !== paceKey) ? result.routes.map((r) => hikeHours(r.points, r.km, r.up ?? 0, JSON.parse(paceKey), r.slopes)) : null), [result, paceKey]);
   const route = result?.routes[chosen];
   const canDraw = Boolean(route) && result.type === type;
   const drawNow = drawing && canDraw && editable;
@@ -829,7 +839,8 @@ export default function PlanHike({ session, prepared, current, currentName, reco
   const news = added && added.route === route && !editing ? [added.road && roadNote(route), added.drawn && drawnNote(route)].filter(Boolean) : [];
   const shownPanel = route ? panel : 'find';
   const openPanel = setPanel;
-  const outdated = Boolean(result?.req) && JSON.stringify(result.req) !== JSON.stringify(req);
+  const reqKey = searchKey(req);
+  const outdated = Boolean(result?.req) && searchKey(result.req) !== reqKey && !(opened?.req === result.req && opened.key === reqKey);
   const sameType = result?.type === type;
   const roadsEverywhere = result?.type === 'loop' && Boolean(result.req) && !result.req.inOrder && !outdated && !(result.req.startWithin > 0) && result.routes.every((r) => r.overRoadM > 0);
   // Even the shortest loop through the waypoints is over the length or the time: say how long it is
@@ -894,6 +905,19 @@ export default function PlanHike({ session, prepared, current, currentName, reco
     onCompare(unchanged && result.routes.length === 1 ? null : result.routes.map((r, i) => packed(i)), picks.length > 1 ? picks : result.routes.map((_, i) => i).slice(0, MAX_COMPARED));
   };
   const goOn = (to) => { if (outdated) setAsking(to); else leave(); };
+  // "Calculate first": on to Compare with the new routes, or say why not
+  const [fresh, setFresh] = useState(null); // { result, had (how many routes there were), compare: still to be done }
+  const calculateFirst = async () => {
+    const had = result.routes.length;
+    const next = await run({ again: true });
+    if (!next) return;
+    setFresh({ result: next, had, compare: next.routes.length > 1 });
+    if (next.routes.length < 2) onShowRoutes();
+  };
+  const compareFresh = useEffectEvent(() => { setFresh(null); leave(); });
+  useEffect(() => { if (fresh?.compare && fresh.result === result && !progress) compareFresh(); }, [fresh, result, progress]);
+  const single = fresh && !fresh.compare && fresh.result === result ? fresh : null;
+  const goBack = () => { forgetRoutes(); setResult(result.before); setChosen(0); setNames({}); setTicks([]); setError(null); if (result.before.loaded) setPicking('via'); };
   const canGoOn = Boolean(route) && !editing && !progress;
   const picked = picks.length > 1 ? picks.length : 0;
   useEffect(() => { onShown(route ?? null, canGoOn, picked); }, [route, canGoOn, picked, onShown]);
@@ -1135,7 +1159,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
                 {(farBox || apartBox) && <div className="pointer-events-auto max-w-lg shadow-lg">{farBox || apartBox}</div>}
                 {errorBox && !progress && <div className="pointer-events-auto max-w-lg rounded-xl border border-red-300 bg-white px-3 py-2 shadow">{errorBox}</div>}
                 {editable && !progress && !apart && ready && (!result || result.loaded || outdated) && (!result?.loaded || waypoints.length > 0) && (
-                  <button type="button" className={BTN_PRIMARY + ' pointer-events-auto shadow-lg'} onClick={() => run()}>{result && !result.loaded ? 'Search again' : 'Find routes'}</button>
+                  <button type="button" className={BTN_PRIMARY + ' pointer-events-auto shadow-lg'} onClick={() => run({ again: Boolean(result && !result.loaded) })}>{result && !result.loaded ? 'Search again' : 'Find routes'}</button>
                 )}
                 {several && (
                   <RoutePills chosen={chosen} busy={working} onChoose={setChosen} onSave={save} onRemove={remove} onKeep={keep}
@@ -1305,7 +1329,14 @@ export default function PlanHike({ session, prepared, current, currentName, reco
               {outdated && (
                 <div className="mb-3 flex items-center gap-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
                   <span className="flex-1">You changed the settings. These routes are from before.</span>
-                  <button type="button" className={BTN_PRIMARY + ' !py-1.5 !px-3 shrink-0'} disabled={!ready || Boolean(progress)} onClick={() => run()}>Search again</button>
+                  <button type="button" className={BTN_PRIMARY + ' !py-1.5 !px-3 shrink-0'} disabled={!ready || Boolean(progress)} onClick={() => run({ again: true })}>Search again</button>
+                </div>
+              )}
+              {outdated && others && (progressBox || errorBox) && <div className="mb-3">{progressBox || errorBox}</div>}
+              {single && (
+                <div role="status" className="mb-3 grid justify-items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+                  <span>With the changed settings only one route was found, so there is nothing to compare. Your {single.had} routes from before are kept.</span>
+                  <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3'} onClick={goBack}>Back to the routes before</button>
                 </div>
               )}
               {result.type === 'loop' && result.routes.every((r) => r.short) && (
@@ -1342,7 +1373,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
                     <div className="flex flex-wrap gap-2">
                       {!result.loaded && <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3'} disabled={!ready || Boolean(progress)} onClick={() => run({ more: true })}>Show other routes</button>}
                       {result.routes.length > 1 && <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3'} disabled={!canGoOn || picks.length < 2} onClick={() => goOn('compare')}>{picks.length > 1 && canTick ? `Compare ${picks.length} routes` : 'Compare the routes'}</button>}
-                      {result.before && <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3'} onClick={() => { forgetRoutes(); setResult(result.before); setChosen(0); setNames({}); setTicks([]); setError(null); if (result.before.loaded) setPicking('via'); }}>{result.before.loaded ? 'Back to your trail' : 'Back to the routes before'}</button>}
+                      {result.before && !single && <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3'} onClick={goBack}>{result.before.loaded ? 'Back to your trail' : 'Back to the routes before'}</button>}
                     </div>
                   )}
                   {canTick && picks.length < 2 && <p className={HINT + ' !mt-0'}>To compare, tick two or three routes.</p>}
@@ -1378,7 +1409,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
             <p className="text-sm text-slate-600">The route on the map is from before you changed points or settings. Do you want to calculate it first, or compare the routes as they are?</p>
             <div className="mt-4 flex flex-wrap justify-end gap-2">
               <button type="button" className={BTN_SECONDARY} onClick={() => { setAsking(null); leave(); }}>Compare as they are</button>
-              <button type="button" autoFocus className={BTN_PRIMARY} disabled={!ready} onClick={() => { setAsking(null); run(); }}>Calculate first</button>
+              <button type="button" autoFocus className={BTN_PRIMARY} disabled={!ready} onClick={() => { setAsking(null); calculateFirst(); }}>Calculate first</button>
             </div>
           </div>
         </div>

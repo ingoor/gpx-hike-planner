@@ -4692,6 +4692,7 @@ export default function TrailAnalyzer() {
             onShown={onShown}
             covered={comparing}
             onRoutes={setMapRoutes}
+            onShowRoutes={() => openTile('route')}
             onPlanner={(planner) => { if (!readOnly) setCurrent((c) => (c?.planner && c.planner.result.routes !== planner.result.routes && c.route === planner.result.routes[planner.chosen] ? { ...c, planner } : c)); }}
             onOpen={takeRoute}
             onRename={(name) => { if (!readOnly) setTrailName(name); }}

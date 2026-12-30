@@ -42,3 +42,12 @@ export function picksLeft({ a, b, c }, n, isGone) {
   const [first, other, third = null] = there.length < 2 ? [...there, ...free].slice(0, 2) : there;
   return other === undefined ? null : { a: first, b: other, c: third };
 }
+
+// Two searches with the same key find the same routes. The pace counts only when the time is limited: otherwise it changes
+// how long a route takes, not which routes there are. Fields that a plan of an older version does not have count as not set
+export function searchKey({ pace, limit, inOrder, footpaths, startWithin, waypoints, ...rest }) {
+  return JSON.stringify([
+    Object.entries(rest).sort(([a], [b]) => (a < b ? -1 : 1)), limit?.km ?? null, limit?.hours ?? null, limit?.up ?? null,
+    Boolean(inOrder), Boolean(footpaths), startWithin || 0, waypoints ?? [], limit?.hours ? Object.entries(pace ?? {}).filter(([, v]) => v != null).sort(([a], [b]) => (a < b ? -1 : 1)) : null,
+  ]);
+}
