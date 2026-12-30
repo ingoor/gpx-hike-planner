@@ -2,6 +2,8 @@
 // No React, so it can be tested on its own.
 import { formatDateTime, parseDateTimeLocal, readTrailFile, reverseAnalysis, trimAnalysis } from './trail.js';
 import { findHeights, hasHeights, putHeights } from './trailHeights.js';
+import { findWays } from './pathTypes.js';
+import { usesKinds } from './surface.js';
 import { RESUPPLY_LIST_VERSION } from './resupply.js';
 import { WATER_LIST_VERSION } from './water.js';
 
@@ -18,6 +20,9 @@ export async function planItem(plan, { defaults, bodyWeightOf, fresh, way }) {
   if (!(read?.points.length > 1)) return null;
   const heights = hasHeights(read) ? null : plan.heights ?? await findHeights(read);
   const whole = heights ? putHeights(read, heights) : read;
+  // The kinds of way, for the time
+  const ways = plan.ways ?? st.ways ?? (usesKinds(st.waySpeeds) ? await findWays(whole.points) : null);
+  if (ways) whole.ways = ways;
   // As the plan shows it: in its direction, from its start on the trail
   const directed = st.reversed ? reverseAnalysis(whole) : whole;
   const trimmed = Number(st.startKm) > 0 ? trimAnalysis(directed, Number(st.startKm)) : null;
@@ -30,7 +35,7 @@ export async function planItem(plan, { defaults, bodyWeightOf, fresh, way }) {
     rules: {
       pace: {
         movingSpeed: st.movingSpeed, packWeight: st.packWeight, bodyWeight: bodyWeightOf(st.bodyWeightText), packSlowdown: st.bodyWeightText === '' ? st.packSlowdown ?? null : null, packBreakRate: st.packBreakRate,
-        breakPerKm: st.breakPerKm, breakPer100m: st.breakPer100m, startDateTime: st.startDateTime,
+        breakPerKm: st.breakPerKm, breakPer100m: st.breakPer100m, startDateTime: st.startDateTime, waySpeeds: st.waySpeeds,
       },
       dayRules: { planMode: MODE_LABEL[st.planMode] ? st.planMode : 'hours', maxDayHours: st.maxDayHours, maxDayKm: st.maxDayKm, stopBeforeSunset: st.stopBeforeSunset, morningStart: st.morningStart },
       waterRules: { lphOverride: st.lphOverride, overnightLitres: st.overnightLitres, ascentMl: st.ascentMl },
@@ -50,6 +55,7 @@ export function settingRows(items) {
     row('Start', 'start', ({ pace }) => { const d = parseDateTimeLocal(pace.startDateTime); return d ? formatDateTime(d) : 'Not set'; }, true),
     row('Pack weight', 'pack weight', ({ pace }) => `${pace.packWeight} kg`, true),
     row('Moving speed on flat ground', 'speed', ({ pace }) => `${pace.movingSpeed.toFixed(1)} km/h`, true),
+    row('Speed on footpaths, dirt roads, paved ways', 'speed', ({ pace }) => (pace.waySpeeds ?? []).map((v) => `${v} %`).join(', ')),
     row('Break per km', 'breaks', ({ pace }) => `${pace.breakPerKm} min`),
     row('Break per 100 m ascent', 'breaks', ({ pace }) => `${pace.breakPer100m} min`),
     row('Pack break per hour and kg', 'breaks', ({ pace }) => `${pace.packBreakRate} min`),

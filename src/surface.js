@@ -166,6 +166,14 @@ export function turnParts(parts) {
 // The trail from `fromM` metres on
 export const cutParts = (parts, fromM) => parts.filter(([, to]) => to > fromM).map(([kind, to]) => [kind, to - fromM]);
 
+// The trail between two distances (metres)
+export function sliceParts(parts, fromM, toM) {
+  return cutParts(parts, fromM).reduce((out, [kind, to]) => {
+    if (!out.length || out[out.length - 1][1] < toM - fromM) out.push([kind, Math.min(to, toM - fromM)]);
+    return out;
+  }, []);
+}
+
 // Km on each kind, and on ways of an unknown kind: [footpath, dirt road, paved, unknown]
 export function kmByKind(parts) {
   const km = [0, 0, 0, 0];
@@ -173,7 +181,12 @@ export function kmByKind(parts) {
   return km;
 }
 
-// Speed on each kind in % of the average speed; the kinds in the order of KINDS
+// Speed on each kind in % of the moving speed, which is an average over all of them; the kinds in the order of KINDS.
+// Measured on 58 recorded hikes of Ingo (Dec 2026, tools/path-speed.mjs), at the same slope within the same hike: a
+// footpath takes 0.82, a paved way 1.05 of the speed on a dirt road.
+export const WAY_SPEEDS_DEFAULT = [88, 109, 114];
+export const WAY_SPEED_MIN = 40;
+export const WAY_SPEED_MAX = 160;
 export const SAME_SPEED = [100, 100, 100];
 export const usesKinds = (speeds) => Boolean(speeds) && speeds.some((v) => v !== 100);
 

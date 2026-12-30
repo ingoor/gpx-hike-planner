@@ -46,6 +46,8 @@ import PlanHike, { HandMarks, forgetDraft } from './PlanHike.jsx';
 import { answerTestPlans, testPlansMissing } from './testPlans.js';
 import { HeightHandle, Panel, Tile, useBoxSize } from './OneScreen.jsx';
 import { findHeights, hasHeights, putHeights } from './trailHeights.js';
+import { findWays } from './pathTypes.js';
+import { SAME_SPEED, WAY_SPEEDS_DEFAULT, WAY_SPEED_MAX, WAY_SPEED_MIN, cutParts, kmByKind, turnParts, usesKinds } from './surface.js';
 import { trackRoute } from './trackEdit.js';
 import { supplyWarnings } from './supply.js';
 import { fetchResupply, RESUPPLY_LIST_VERSION, RESUPPLY_GROUPS, RESUPPLY_COLOR, RESUPPLY_MAX_M, PLACE_MAX_M } from './resupply.js';
@@ -342,6 +344,7 @@ function ProfileTooltip({ active, payload, waterPoints = [], resupply = [], comp
 // The Hike Plan Parameters a parameter set holds (#63), with the app's original values
 const FACTORY_PARAMS = {
   movingSpeed: MOVING_SPEED_DEFAULT, breakPerKm: BREAK_MIN_PER_KM_DEFAULT, breakPer100m: BREAK_MIN_PER_100M_DEFAULT,
+  waySpeeds: WAY_SPEEDS_DEFAULT,
   packBreakRate: PACK_BREAK_MIN_PER_KG_HOUR_DEFAULT, morningStart: MORNING_START_DEFAULT, stopBeforeSunset: STOP_BEFORE_SUNSET_MIN_DEFAULT,
   maxDayHours: MAX_DAY_HOURS_DEFAULT, maxDayKm: MAX_DAY_KM_DEFAULT,
   packWeight: PACK_WEIGHT_DEFAULT_KG, bodyWeightText: String(BODY_WEIGHT_DEFAULT_KG),
@@ -350,6 +353,9 @@ const FACTORY_PARAMS = {
 // A trail name from its file name
 const nameOfFile = (fileName) => fileName.replace(/\.[^/.]+$/, '').replace(/[-_]/g, ' ');
 
+// The settings of a plan from before the kinds of way counted: its times stay as they were
+const PLAN_DEFAULTS = { ...FACTORY_PARAMS, planMode: 'km', waySpeeds: SAME_SPEED };
+
 const NO_DAY_ENDS = [];
 // Saved points; gen -1 has them loaded again, such as after WATER_CACHE_DAYS (#59)
 // Without a connection every age is good. With one, a list that is too old or of an older kind stays until the search answers
@@ -357,6 +363,9 @@ const freshPoints = (cache, version) => (cache?.points
   ? { ...cache, restored: true, gen: isOnline() && (cache.version !== version || Date.now() - cache.fetchedAt > WATER_CACHE_DAYS * 86400000) ? -1 : 0 } : null);
 // Body weight in kg from its typed text
 const bodyWeightOf = (text) => clampNumber(text === '' ? String(BODY_WEIGHT_DEFAULT_KG) : text, BODY_WEIGHT_MIN, BODY_WEIGHT_MAX);
+
+// How much longer something makes the moving time, from its factor: "+6 %"
+const percentMore = (factor) => { const v = Math.round((factor - 1) * 100); return `${v < 0 ? '−' : v > 0 ? '+' : '±'}${Math.abs(v)} %`; };
 
 // Whole number from an input value, kept within min..max (min when empty or not a number)
 // Typed number -> within [min, max]; empty or invalid gives min
@@ -435,7 +444,7 @@ function CompareCard({ label, planned, actual, plannedText, actualText, opts }) 
 
 function ActualVsPlanned({ analysis, s, timing, recorded, onUseSpeed }) {
   // Your speed on flat ground without the pack, if this hike is typical
-  const flatKmh = recorded.movingKmh ? recorded.movingKmh * timing.gradeFactor * timing.packFactor : null;
+  const flatKmh = recorded.movingKmh ? recorded.movingKmh * timing.gradeFactor * timing.wayFactor * timing.packFactor : null;
   const plannedGrades = plannedSpeedByGrade(analysis.points, analysis.slopes, timing.movingAt);
   const watch = s.watchTotals;
   const actualAscent = watch?.ascent ?? s.totalAscent;
@@ -518,7 +527,7 @@ function ActualVsPlanned({ analysis, s, timing, recorded, onUseSpeed }) {
       <p className="text-xs text-slate-500 mt-3">
         Planned = this app's estimate for the same track. Break = standing still for {STOP_MIN_S} seconds or more (within {STOP_RADIUS_M} m), or a paused watch. Slow walking counts as moving. Stops over 3 hours and nights are left out.
         Actual ascent and descent: {watch ? 'as the watch recorded them (FIT session totals)' : 'from the recorded elevation (the file has no watch totals), so they match the plan'}.
-        Slopes are measured over at least {SLOPE_WINDOW_M} m; a slope needs 0.2 km of walking to get a speed. The button sets your speed on flat ground without a pack, worked out from this hike with the planned pack; steepness and pack still slow it.
+        Slopes are measured over at least {SLOPE_WINDOW_M} m; a slope needs 0.2 km of walking to get a speed. The button sets your speed on flat ground without a pack, worked out from this hike with the planned pack; steepness, footpaths and pack still slow it.
       </p>
     </div>
   );
@@ -1035,6 +1044,18 @@ export default function TrailAnalyzer() {
   const [fileName, setFileName] = useState('');
   const [trailName, setTrailName] = useState('');
   const [movingSpeed, setMovingSpeed] = useState(MOVING_SPEED_DEFAULT);
+  // Speed on footpaths, dirt roads and paved ways, in % of the moving speed (surface.js)
+  const [waySpeeds, setWaySpeeds] = useState(WAY_SPEEDS_DEFAULT);
+  // The kinds of way along the open file's trail: { for (its analysis), parts (null when they could not be loaded) }
+  const [foundWays, setFoundWays] = useState(null);
+  const fileWays = foundWays && foundWays.for === fileAnalysis ? foundWays.parts : null;
+  // The same along the trail as it is planned: in its direction, from its start on the trail
+  const timed = useMemo(() => {
+    if (!analysis || !fileWays) return analysis;
+    const before = (directed.stats.totalDistance - analysis.stats.totalDistance) * 1000;
+    const parts = reversed ? turnParts(fileWays) : fileWays;
+    return { ...analysis, ways: before > 1 ? cutParts(parts, before) : parts };
+  }, [analysis, directed, reversed, fileWays]);
   // Break minutes per km and per 100 m of ascent
   const [breakPerKm, setBreakPerKm] = useState(BREAK_MIN_PER_KM_DEFAULT);
   const [breakPer100m, setBreakPer100m] = useState(BREAK_MIN_PER_100M_DEFAULT);
@@ -1434,6 +1455,8 @@ export default function TrailAnalyzer() {
       setSecondError('');
       setFound(null);
       setAnalysis(result);
+      const ways = restore?.ways ?? restore?.settings?.ways;
+      setFoundWays(result && ways ? { for: result, parts: ways } : null);
       if (result) {
         const back = Boolean(restore?.settings?.reversed);
         openSession(back ? reverseAnalysis(result) : result, restore?.settings?.trailName || nameOfFile(file.name), back ? null : restore?.planner ?? null);
@@ -1460,6 +1483,8 @@ export default function TrailAnalyzer() {
       const result = heights ? putHeights(read, heights) : read;
       if (!(result?.points.length > 1)) { setSecondError('No route or track points found in this file.'); return false; }
       const saved = plan ?? (text ? readPlanFile(text) : null);
+      const ways = saved?.ways ?? saved?.settings?.ways ?? (usesKinds(waySpeeds) ? await findWays(result.points) : null);
+      if (ways) result.ways = ways;
       setSecond({
         file, plan, analysis: result,
         name: saved?.settings?.trailName || nameOfFile(file.name),
@@ -1483,7 +1508,9 @@ export default function TrailAnalyzer() {
         if (!foundAnalyses.has(r.route)) {
           const { analysis: x } = await readTrailFile(r.file, r.file.name);
           const heights = hasHeights(x) ? null : await findHeights(x);
-          foundAnalyses.set(r.route, heights ? putHeights(x, heights) : x);
+          const whole = heights ? putHeights(x, heights) : x;
+          const ways = r.route.ways ?? (usesKinds(waySpeeds) ? await findWays(whole.points) : null);
+          foundAnalyses.set(r.route, ways ? { ...whole, ways } : whole);
         }
         return { ...r, analysis: foundAnalyses.get(r.route), label: list.length > 1 ? `Route ${r.no}` : r.name };
       }));
@@ -1496,7 +1523,7 @@ export default function TrailAnalyzer() {
     setLoading(true);
     setError('');
     const items = await Promise.all(ticked.map((p) => planItem(p, {
-      defaults: { ...FACTORY_PARAMS, planMode: 'km' }, bodyWeightOf, fresh: freshPoints, way: wayOf(p.planner?.result?.routes[p.planner.chosen]),
+      defaults: PLAN_DEFAULTS, bodyWeightOf, fresh: freshPoints, way: wayOf(p.planner?.result?.routes[p.planner.chosen]),
     }).catch(() => null)));
     setLoading(false);
     const bad = ticked.filter((_, i) => !items[i]);
@@ -1518,7 +1545,7 @@ export default function TrailAnalyzer() {
     const turn = ++takeTurn.current;
     if (current && analysis) {
       keptRoutes.current.set(current.route, {
-        fileAnalysis, loadedFile, fileName, trailName, readOnly, foundHeights, reversed, waterCache, resupplyCache,
+        fileAnalysis, fileWays, loadedFile, fileName, trailName, readOnly, foundHeights, reversed, waterCache, resupplyCache,
         startKm, dayEndsState, planner: current.planner, net: netCacheRef.current, waterAlong: waterAlong.current, resupplyAlong: resupplyAlong.current,
       });
     }
@@ -1537,6 +1564,7 @@ export default function TrailAnalyzer() {
       if (!k.waterCache) setWaterPoints({ status: 'loading', points: [] });
       if (!k.resupplyCache) setResupply({ status: 'loading', points: [] });
       setAnalysis(k.fileAnalysis);
+      setFoundWays(k.fileWays ? { for: k.fileAnalysis, parts: k.fileWays } : null);
       setCurrent({ id: session.id, route, planner });
     };
     if (kept) { onlineDelay.current = 0; show(kept); return; }
@@ -1554,7 +1582,7 @@ export default function TrailAnalyzer() {
       const closeShops = sameHike && resupplyCache && (!isOnline() || waterCovers(resupplyAlong.current, result.points));
       onlineDelay.current = 2500;
       show({
-        fileAnalysis: result, loadedFile: file, fileName: file.name, trailName: name, readOnly: false, foundHeights: heights, reversed: false,
+        fileAnalysis: result, fileWays: route.ways ?? null, loadedFile: file, fileName: file.name, trailName: name, readOnly: false, foundHeights: heights, reversed: false,
         waterCache: nearby ? waterCache : null, resupplyCache: closeShops ? resupplyCache : null,
         startKm: 0, dayEndsState: null, net: sameHike ? netCacheRef.current : { weather: {}, countries: {} }, waterAlong: nearby ? waterAlong.current : waterLine(result.points), resupplyAlong: closeShops ? resupplyAlong.current : waterLine(result.points),
       });
@@ -1565,7 +1593,7 @@ export default function TrailAnalyzer() {
 
   // Every setting a saved plan keeps (#43)
   const planSettings = {
-    trailName, startDateTime, planMode, maxDayHours, maxDayKm, movingSpeed, breakPerKm, breakPer100m,
+    trailName, startDateTime, planMode, maxDayHours, maxDayKm, movingSpeed, waySpeeds, breakPerKm, breakPer100m,
     packWeight, packBreakRate, bodyWeightText, lphOverride,
     groupSize: 1, // water is always for one person; still written, so that plans count as unchanged and other versions can read them
     hideSprings, morningStart, stopBeforeSunset, overnightLitres, ascentMl, wpHiddenTypes, wpHiddenConfidence, wpHiddenQuality, wpMaxM, reversed, rsHiddenGroups, rsHiddenConfidence,
@@ -1576,6 +1604,7 @@ export default function TrailAnalyzer() {
     const set = (v, fn) => { if (v !== undefined) fn(v); };
     set(st.trailName, setTrailName); set(st.startDateTime, setStartDateTime); set(st.planMode && (['km', 'hours', 'daylight'].includes(st.planMode) ? st.planMode : 'hours'), setPlanMode);
     set(st.maxDayHours, setMaxDayHours); set(st.maxDayKm, setMaxDayKm); set(st.movingSpeed, setMovingSpeed);
+    setWaySpeeds(st.waySpeeds ?? SAME_SPEED); // a plan from before they counted keeps its times
     set(st.breakPerKm, setBreakPerKm); set(st.breakPer100m, setBreakPer100m); set(st.packWeight, setPackWeight);
     set(st.packBreakRate, setPackBreakRate); set(st.bodyWeightText, setBodyWeightText); setGivenSlowdown(st.packSlowdown ?? null); set(st.lphOverride, setLphOverride);
     set(st.morningStart, setMorningStart);
@@ -1678,7 +1707,7 @@ export default function TrailAnalyzer() {
   const offlineLayer = TILE_LAYERS[baseLayer] ? baseLayer : 'OpenStreetMap';
   const offline = useOfflinePlans({
     readPoints: planPoints,
-    readItem: (plan) => planItem(plan, { defaults: { ...FACTORY_PARAMS, planMode: 'km' }, bodyWeightOf, fresh: freshPoints, way: null }),
+    readItem: (plan) => planItem(plan, { defaults: PLAN_DEFAULTS, bodyWeightOf, fresh: freshPoints, way: null }),
     layer: { name: offlineLayer, ...TILE_LAYERS[offlineLayer] }, canKeepMap: swReady,
     onPlans: async () => { setSavedPlans(await listPlans()); askToProtect(); },
   });
@@ -1840,9 +1869,9 @@ export default function TrailAnalyzer() {
   const coarsePointer = typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches;
 
   // Everything that depends on speed, breaks or start time is derived, so it updates on any trail.
-  const pace = useMemo(() => ({ movingSpeed, packWeight, bodyWeight, packSlowdown, packBreakRate, breakPerKm, breakPer100m, startDateTime }),
-    [movingSpeed, packWeight, bodyWeight, packSlowdown, packBreakRate, breakPerKm, breakPer100m, startDateTime]);
-  const timing = useMemo(() => (analysis ? planTiming(analysis, pace) : null), [analysis, pace]);
+  const pace = useMemo(() => ({ movingSpeed, packWeight, bodyWeight, packSlowdown, packBreakRate, breakPerKm, breakPer100m, startDateTime, waySpeeds }),
+    [movingSpeed, packWeight, bodyWeight, packSlowdown, packBreakRate, breakPerKm, breakPer100m, startDateTime, waySpeeds]);
+  const timing = useMemo(() => (timed ? planTiming(timed, pace) : null), [timed, pace]);
   const recorded = recordedMinutes(s);
 
   // Day ends the user typed (#20, km; null = automatic) and the selected day. Both are kept with the file
@@ -2082,6 +2111,20 @@ export default function TrailAnalyzer() {
   const resupplyRetry = useRetryKey(failedList(resupply), fileAnalysis);
   const countriesRetry = useRetryKey(countries.status === 'error', fileAnalysis);
 
+  // The kinds of way along the trail (footpath, dirt road, paved) are looked up once and saved with the plan. A route of
+  // the planner brings its own
+  const waysFailed = foundWays?.for === fileAnalysis && Boolean(foundWays) && !foundWays.parts;
+  const waysRetry = useRetryKey(waysFailed, fileAnalysis);
+  const wantsWays = Boolean(fileAnalysis) && !fileWays && usesKinds(waySpeeds);
+  useEffect(() => {
+    if (!wantsWays) return undefined;
+    let gone = false;
+    const timer = setTimeout(() => {
+      findWays(fileAnalysis.points).then((parts) => { if (!gone) setFoundWays({ for: fileAnalysis, parts }); });
+    }, onlineDelay.current);
+    return () => { gone = true; clearTimeout(timer); };
+  }, [wantsWays, fileAnalysis, waysRetry]);
+
   // Water points are loaded once per trail, or taken from the saved plan (#59)
   useEffect(() => {
     if (!map) return undefined;
@@ -2144,11 +2187,11 @@ export default function TrailAnalyzer() {
 
   // ---------- Parameter sets (#63) ----------
   const currentParams = {
-    movingSpeed, breakPerKm, breakPer100m, packBreakRate, morningStart, stopBeforeSunset, maxDayHours, maxDayKm,
+    movingSpeed, breakPerKm, breakPer100m, waySpeeds, packBreakRate, morningStart, stopBeforeSunset, maxDayHours, maxDayKm,
     packWeight, bodyWeightText, overnightLitres, lphOverride, ascentMl, hideSprings,
   };
   const PARAM_SETTERS = {
-    movingSpeed: setMovingSpeed, breakPerKm: setBreakPerKm, breakPer100m: setBreakPer100m, packBreakRate: setPackBreakRate,
+    movingSpeed: setMovingSpeed, waySpeeds: setWaySpeeds, breakPerKm: setBreakPerKm, breakPer100m: setBreakPer100m, packBreakRate: setPackBreakRate,
     morningStart: setMorningStart, stopBeforeSunset: setStopBeforeSunset, maxDayHours: setMaxDayHours, maxDayKm: setMaxDayKm,
     packWeight: setPackWeight, bodyWeightText: setBodyWeightText, overnightLitres: setOvernightLitres,
     lphOverride: setLphOverride, ascentMl: setAscentMl, hideSprings: (v) => changeFilter('hideSprings', v),
@@ -2247,7 +2290,7 @@ export default function TrailAnalyzer() {
   const openPlan = (file, settings, ends) => ({
     id: planId(file.name, file.size), fileName: file.name, trailName: settings.trailName, savedAt: Date.now(),
     distanceKm: analysis.stats.totalDistance, days: effectiveDays, settings, dayEnds: ends, file, water: waterCache, resupply: resupplyCache,
-    net: { ...netCacheRef.current, savedAt: Date.now() }, planner: current?.planner ?? null, heights: foundHeights,
+    net: { ...netCacheRef.current, savedAt: Date.now() }, planner: current?.planner ?? null, heights: foundHeights, ways: fileWays,
     readOnly,
   });
   // "Save for later" in the Route step (#107): a route goes on the list without opening it, and stays there
@@ -2260,11 +2303,11 @@ export default function TrailAnalyzer() {
         const { analysis: read } = await readTrailFile(file, file.name);
         const start = startAt ?? startDateTime;
         const mode = startAt ? 'daylight' : planMode;
-        const days = planDays(read, planTiming(read, { ...pace, startDateTime: start }), { ...dayRules, planMode: mode }).legs.length;
+        const days = planDays(read, planTiming({ ...read, ways: route.ways }, { ...pace, startDateTime: start }), { ...dayRules, planMode: mode }).legs.length;
         plan = {
           id: planId(file.name, file.size), fileName: file.name, trailName: name, savedAt: Date.now(), distanceKm: read.stats.totalDistance, days: Math.max(1, days),
           settings: { ...planSettings, trailName: name, startDateTime: start, planMode: mode, reversed: false, startKm: 0 },
-          dayEnds: [], file, water: null, resupply: null, net: null, planner, heights: null, readOnly: false,
+          dayEnds: [], file, water: null, resupply: null, net: null, planner, heights: null, ways: route.ways ?? null, readOnly: false,
         };
       } catch { return false; }
     }
@@ -2297,7 +2340,7 @@ export default function TrailAnalyzer() {
       askToProtect();
     }, 1500);
     return () => clearTimeout(timer);
-  }, [planKey, analysis, effectiveDays, loadedFile, waterCache, resupplyCache, dayWeather.status, weatherAt, countries.status, readOnly, current, foundHeights]); // eslint-disable-line react-hooks/exhaustive-deps -- openPlan reads only these
+  }, [planKey, analysis, effectiveDays, loadedFile, waterCache, resupplyCache, dayWeather.status, weatherAt, countries.status, readOnly, current, foundHeights, fileWays]); // eslint-disable-line react-hooks/exhaustive-deps -- openPlan reads only these
 
   const [testPlans, setTestPlans] = useState([]); // plans that exist only in the test version of this layout
   useEffect(() => { listPlans().then(testPlansMissing).then(setTestPlans); }, []);
@@ -2509,6 +2552,14 @@ export default function TrailAnalyzer() {
     </div>
   );
 
+  // What the plan knows of the path types
+  const waysNote = (() => {
+    if (!usesKinds(waySpeeds)) return null;
+    if (!timed?.ways) return waysFailed ? 'The path types could not be loaded, so the average speed is used' : 'Looking up the path types…';
+    const km = kmByKind(timed.ways);
+    return ['Footpath', 'dirt road', 'paved', 'unknown'].map((name, k) => [name, km[k]]).filter(([, v]) => v >= 0.05).map(([name, v]) => `${name} ${v.toFixed(1)} km`).join(', ');
+  })();
+
   // ---------- Hike Plan Parameters: the groups are in the sheet, and in the panel they matter for ----------
   const speedGroup = (
           <ParamGroup title="Speed & Time">
@@ -2526,6 +2577,19 @@ export default function TrailAnalyzer() {
               />
               <div className="flex justify-between text-xs text-slate-500"><span>{MOVING_SPEED_MIN} km/h</span><span>On flat ground, without breaks. Slopes slow it</span><span>{MOVING_SPEED_MAX} km/h</span></div>
             </div>
+            <fieldset className="@lg:col-span-2 min-w-0">
+              <legend className={LABEL}>Speed by path type, in % of the moving speed</legend>
+              <div className="grid grid-cols-3 gap-3">
+                {['Footpath', 'Dirt road', 'Paved'].map((label, k) => (
+                  <NumberField key={label} id={`waySpeed${k}`} label={label} hint={`${((movingSpeed * waySpeeds[k]) / 100).toFixed(1)} km/h`} min={WAY_SPEED_MIN} max={WAY_SPEED_MAX} step={1}
+                    value={waySpeeds[k]} onChange={(v) => setWaySpeeds(waySpeeds.map((x, i) => (i === k ? clampNumber(v, WAY_SPEED_MIN, WAY_SPEED_MAX) : x)))} />
+                ))}
+              </div>
+              <p className={HINT}>Default {WAY_SPEEDS_DEFAULT.join(', ')}, measured on 58 recorded hikes. 100 in all three switches this off.</p>
+              {!usesKinds(waySpeeds) && (
+                <button type="button" className="text-xs text-emerald-700 underline" onClick={() => setWaySpeeds(WAY_SPEEDS_DEFAULT)}>Use the measured speeds</button>
+              )}
+            </fieldset>
             <NumberField id="breakPerKm" label="Break minutes per km" hint={`Default ${BREAK_MIN_PER_KM_DEFAULT}. Shorter breaks on hikes under ${BREAK_FULL_HOURS} moving hours`} min={0} max={BREAK_INPUT_MAX} step={0.1}
               value={breakPerKm} onChange={(v) => setBreakPerKm(clampNumber(v, 0, BREAK_INPUT_MAX))} />
             <NumberField id="breakPer100m" label="Break minutes per 100 m ascent" hint={`Default ${BREAK_MIN_PER_100M_DEFAULT}. Shorter breaks on hikes under ${BREAK_FULL_HOURS} moving hours`} min={0} max={BREAK_INPUT_MAX} step={1}
@@ -2745,7 +2809,7 @@ export default function TrailAnalyzer() {
   const nothingLeft = comparing && Boolean(found) && !picks;
   useEffect(() => { if (nothingLeft) openTile('route'); }, [nothingLeft]); // eslint-disable-line react-hooks/exhaustive-deps -- only when the last pair is gone
   const compareRoutes = comparing && !nothingLeft && (found || (analysis && timing)) ? {
-    a: compareRoute(found ? firstRoute : { analysis, timing, dayPlan, daylight, finishAt, dayWeather, keySections, countries, waterPoints, resupply, t: timeProfile.t },
+    a: compareRoute(found ? firstRoute : { analysis: timed, timing, dayPlan, daylight, finishAt, dayWeather, keySections, countries, waterPoints, resupply, t: timeProfile.t },
       foundA ? foundWay(foundA) : wayOf(startKm > 0 ? null : current?.route), foundA?.rules),
     b: secondRoute && compareRoute(secondRoute, foundB ? foundWay(foundB) : second?.way, foundB?.rules),
     ...(thirdRoute && { c: compareRoute(thirdRoute, foundWay(foundC), foundC.rules) }),
@@ -3106,7 +3170,7 @@ export default function TrailAnalyzer() {
   // The shared settings say which browser shared them and from which saved plan (#77)
   // The body weight stays here: the plan carries the slowdown that results from it
   const sharePlan = () => ({
-    settings: { ...planSettings, bodyWeightText: '', packSlowdown: sharedSlowdown(movingSpeed, packWeight, bodyWeight, packSlowdown), sharedBy: browserId(), sharedFrom: loadedFile ? planId(loadedFile.name, loadedFile.size) : null },
+    settings: { ...planSettings, bodyWeightText: '', packSlowdown: sharedSlowdown(movingSpeed, packWeight, bodyWeight, packSlowdown), sharedBy: browserId(), sharedFrom: loadedFile ? planId(loadedFile.name, loadedFile.size) : null, ...(fileWays && { ways: fileWays }) },
     dayEnds,
   });
   const shareFileText = () => buildPlanFile({ name: trailName, points: fileAnalysis.points, plan: { ...sharePlan(), water: waterCache, resupply: resupplyCache } });
@@ -3856,8 +3920,8 @@ export default function TrailAnalyzer() {
       {has ? <Card title="Duration">
         <dl className="grid grid-cols-2 gap-x-4 gap-y-3">
           <Stat label="Moving speed" value={`${timing.packSpeed.toFixed(1)} km/h`}
-            note={`${movingSpeed.toFixed(1)} km/h on flat ground; slopes add ${Math.round((timing.gradeFactor - 1) * 100)} %${packWeight > 0 ? ` and a ${packWeight} kg pack ${Math.round((timing.packFactor - 1) * 100)} %` : ''} to the moving time`} />
-          <Stat label="Moving time" value={formatDuration(timing.movingMinutes)} />
+            note={`${movingSpeed.toFixed(1)} km/h on flat ground; slopes add ${Math.round((timing.gradeFactor - 1) * 100)} %${timed.ways && usesKinds(waySpeeds) ? `, path types ${percentMore(timing.wayFactor)}` : ''}${packWeight > 0 ? ` and a ${packWeight} kg pack ${Math.round((timing.packFactor - 1) * 100)} %` : ''} to the moving time`} />
+          <Stat label="Moving time" value={formatDuration(timing.movingMinutes)} note={waysNote} />
           <Stat label="Break time" value={formatDuration(timing.breakMinutes)}
             note={`Distance ${formatDuration(timing.distanceBreakMinutes)}, climbing ${formatDuration(timing.climbBreakMinutes)}${timing.packBreakMinutes > 0 ? `, pack ${formatDuration(timing.packBreakMinutes)}` : ''}`} />
           <Stat label="Total time" value={formatDuration(timing.minutes)} />
@@ -4505,6 +4569,7 @@ export default function TrailAnalyzer() {
             <tbody>
               <tr><td>Planned start</td><td>{timing.start ? formatDateTime(timing.start) : '–'}</td><td>Plan mode</td><td>{planModeText}</td></tr>
               <tr><td>Moving speed</td><td>{movingSpeed.toFixed(1)} km/h</td><td>Next days start at</td><td>{morningStart === 'sunrise' ? 'Sunrise' : morningStart}</td></tr>
+              <tr><td>On footpaths / dirt roads / paved ways</td><td>{waySpeeds.join(' / ')} %</td><td>Kinds of way</td><td>{waysNote ?? 'Not used'}</td></tr>
               <tr><td>Break minutes per km</td><td>{breakPerKm}</td><td>Stop before sunset</td><td>{stopBeforeSunset} min</td></tr>
               <tr><td>Break minutes per 100 m ascent</td><td>{breakPer100m}</td><td>Max hours / km per day</td><td>{dayHours} h / {dayKm} km</td></tr>
               <tr><td>Pack break min per moving hour per kg</td><td>{packBreakRate}</td><td>Extra water per 100 m ascent</td><td>{ascentMl} ml</td></tr>
@@ -4703,7 +4768,8 @@ export default function TrailAnalyzer() {
                 <span className="mt-2 block">{ownCopyButton}</span>
               </p>
             )}
-            pace={{ movingSpeed, packWeight, bodyWeight, packSlowdown, breakPerKm, breakPer100m, packBreakRate }}
+            pace={{ movingSpeed, packWeight, bodyWeight, packSlowdown, breakPerKm, breakPer100m, packBreakRate, waySpeeds }}
+            ways={fileWays}
             startDateTime={startDateTime}
             onStartDateTime={setStartDateTime}
             stopBeforeSunset={stopBeforeSunset}

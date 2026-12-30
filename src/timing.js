@@ -1,21 +1,22 @@
 // Hiking time: moving time, break time and total time.
 // Moving time depends on steepness, up and down (gradeSpeedFactor). Breaks grow with distance and ascent,
 // and are shorter per km on short hikes (breakScale).
-// The defaults are fitted on 361 of Ingo's recorded Garmin hikes (2020 - 2026, Dec 2026): speed by slope within
-// each hike, breaks as standing still (recordedKinds).
+// The defaults are fitted on 58 hikes that Ingo recorded and picked himself (Dec 2026, tools/path-speed.mjs): speed by
+// slope within each hike, breaks as standing still (recordedKinds). He carried about 13 kg on them; the speed is
+// what it would be without the pack (3.96 km/h with it).
 
-export const MOVING_SPEED_DEFAULT = 4.8; // km/h while moving on flat ground
+export const MOVING_SPEED_DEFAULT = 4.3; // km/h while moving on flat ground
 export const MOVING_SPEED_MIN = 2;
 export const MOVING_SPEED_MAX = 8;
-export const BREAK_MIN_PER_KM_DEFAULT = 2.1; // break minutes per km
-export const BREAK_MIN_PER_100M_DEFAULT = 9; // break minutes per 100 m of ascent
+export const BREAK_MIN_PER_KM_DEFAULT = 1.1; // break minutes per km
+export const BREAK_MIN_PER_100M_DEFAULT = 14; // break minutes per 100 m of ascent
 export const BREAK_INPUT_MAX = 60;
 
 // Slopes up to FLAT_GRADE % are walked at the flat speed. Beyond it, each further % (up or down) makes
-// walking GRADE_SLOW_PER_PCT slower: 10 % -> 0.90, 20 % -> 0.61, 30 % -> 0.41, 40 % -> 0.27 of the flat speed.
+// walking GRADE_SLOW_PER_PCT slower: 10 % -> 0.89, 20 % -> 0.57, 30 % -> 0.36, 40 % -> 0.23 of the flat speed.
 // Going down slows as much as going up.
 export const FLAT_GRADE = 7.5;
-export const GRADE_SLOW_PER_PCT = 0.04;
+export const GRADE_SLOW_PER_PCT = 0.045;
 export function gradeSpeedFactor(gradePct) {
   return Math.exp(-GRADE_SLOW_PER_PCT * Math.max(0, Math.abs(gradePct) - FLAT_GRADE));
 }

@@ -644,7 +644,8 @@ function RouteDetails({ route }) {
   );
 }
 
-// pace: { movingSpeed, packWeight, bodyWeight, packSlowdown, breakPerKm, breakPer100m, packBreakRate } from Hike Plan Parameters
+// pace: { movingSpeed, packWeight, bodyWeight, packSlowdown, breakPerKm, breakPer100m, packBreakRate, waySpeeds } from Hike Plan Parameters
+// ways: the kinds of way along the current route, for a loaded trail, which does not know them itself (see surface.js)
 // session: see firstDraft. current: the route Details and Results are about, currentName: its name.
 // One screen: slot: the element of the panel its settings and routes go to, or null while another panel or none is open.
 // switches: more lines for the legend while the route is edited.
@@ -653,7 +654,7 @@ function RouteDetails({ route }) {
 // covered: Compare lies over the map. onShowRoutes opens the panel with the routes. onRoutes is told all routes there are, onPlanner what to save with the open one when others were removed
 // trail: { points, heights } of the results, trailRange: the part [fromKm, toKm] the elevation profile shows; onMeasure: see Measure.jsx
 // recorded: the loaded file is a recorded hike. heightsFound: its heights were looked up. note: shown on top (a shared, read-only plan)
-export default function PlanHike({ session, prepared, current, currentName, recorded, heightsFound, note, pace, startDateTime, onStartDateTime, stopBeforeSunset, times, baseLayer, onBaseLayer, online, onShown, onOpen, onSave, onCompare, onRename, slot, editing: wantsEdit, onEditing, overlays, layers, legend: resultsLegend, switches, ready: live, full, onFull, onWhole, offlineButton, trail, trailRange, onMeasure, covered, onRoutes, onPlanner, onShowRoutes, ref }) {
+export default function PlanHike({ session, prepared, current, currentName, recorded, heightsFound, note, pace, ways, startDateTime, onStartDateTime, stopBeforeSunset, times, baseLayer, onBaseLayer, online, onShown, onOpen, onSave, onCompare, onRename, slot, editing: wantsEdit, onEditing, overlays, layers, legend: resultsLegend, switches, ready: live, full, onFull, onWhole, offlineButton, trail, trailRange, onMeasure, covered, onRoutes, onPlanner, onShowRoutes, ref }) {
   const { loaded } = session;
   const [first] = useState(() => firstDraft(session));
   const [form, setForm] = useState(first.form);
@@ -931,7 +932,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
   // The time of a loaded trail follows the Hike Plan Parameters; those of planned routes are worked out by the search
   const paceKey = JSON.stringify(pace);
   // The same for routes found, when the pace is another one than in their search
-  const trailHours = useMemo(() => (result?.loaded || (result && !result.req?.limit?.hours && JSON.stringify(result.req?.pace) !== paceKey) ? result.routes.map((r) => hikeHours(r.points, r.km, r.up ?? 0, JSON.parse(paceKey), r.slopes)) : null), [result, paceKey]);
+  const trailHours = useMemo(() => (result?.loaded || (result && !result.req?.limit?.hours && JSON.stringify(result.req?.pace) !== paceKey) ? result.routes.map((r) => hikeHours(r.points, r.km, r.up ?? 0, JSON.parse(paceKey), r.slopes, r.ways ?? (r === current ? ways : null))) : null), [result, paceKey, current, ways]);
   const route = result?.routes[chosen];
   const canDraw = Boolean(route) && result.type === type;
   const drawNow = drawing && canDraw && editable;

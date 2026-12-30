@@ -155,7 +155,7 @@ function Mix({ routes, show, sums, names, tiles, keys, rules, waterMaxM, ownSett
   const picked = picks.join('');
   const mix = useMemo(() => {
     if (!branches.length) return null;
-    const plan = planRoute(mixRoutes(ptsA, ptsB, branches, [...picked]), rules);
+    const plan = planRoute(mixRoutes(ptsA, ptsB, branches, [...picked], { a: a.analysis.ways, b: b.analysis.ways }), rules);
     const near = (key, limit) => {
       const lists = [a[key], b[key]];
       if (lists.some((x) => x.status !== 'ok')) return { status: 'loading', points: [] };
