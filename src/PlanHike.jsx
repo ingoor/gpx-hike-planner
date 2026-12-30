@@ -534,7 +534,7 @@ function RouteDetails({ route }) {
 // editing: whether taps change the route; onEditing turns that on and off. overlays, layers, legend: what the results show on
 // the map. ready: the results are those of the chosen route. onOpen is called at once for every route shown, onRename for its name.
 // recorded: the loaded file is a recorded hike. heightsFound: its heights were looked up. note: shown on top (a shared, read-only plan)
-export default function PlanHike({ session, prepared, current, currentName, recorded, heightsFound, note, pace, startDateTime, onStartDateTime, stopBeforeSunset, times, baseLayer, onBaseLayer, online, onShown, onOpen, onSave, onCompare, onRename, slot, editing: editable, onEditing, overlays, layers, legend: resultsLegend, switches, ready: live, full, onFull, onWhole, offlineButton, ref }) {
+export default function PlanHike({ session, prepared, current, currentName, recorded, heightsFound, note, pace, startDateTime, onStartDateTime, stopBeforeSunset, times, baseLayer, onBaseLayer, online, onShown, onOpen, onSave, onCompare, onRename, slot, editing: wantsEdit, onEditing, overlays, layers, legend: resultsLegend, switches, ready: live, full, onFull, onWhole, offlineButton, ref }) {
   const { loaded } = session;
   const [first] = useState(() => firstDraft(session));
   const [form, setForm] = useState(first.form);
@@ -550,7 +550,10 @@ export default function PlanHike({ session, prepared, current, currentName, reco
   const wanted = type === 'loop' && picking === 'finish' ? 'waypoint' : picking;
   // Every change to the points of the plan ({ points }) and to a route by hand ({ i, route }: route i as it was) can be undone and redone
   const [history, setHistory] = useState(first.history);
-  const remember = (entry) => setHistory(({ past }) => ({ past: [...past.slice(-99), entry], future: [] }));
+  const remember = (entry) => {
+    setHistory(({ past }) => ({ past: [...past.slice(-99), entry], future: [] }));
+    setUnseen(false); // what was changed is shown
+  };
   const forgetRoutes = () => setHistory(({ past, future }) => ({ past: past.filter((x) => !x.route), future: future.filter((x) => !x.route) }));
   const points = { start, finish, waypoints };
   const changePoints = (part) => {
@@ -664,6 +667,11 @@ export default function PlanHike({ session, prepared, current, currentName, reco
   const [error, setError] = useState(null);
   const [result, setResult] = useState(first.result); // { routes, moved, byTime, startAt, type, req, before (the result shown before these others), loaded (the trail of a file, no req) }
   const [chosen, setChosen] = useState(first.chosen);
+  // The eye button: without the route the ways of the map below it can be seen. It is not kept: a plan always opens with
+  // its route, and a new search or any change of the route or its points shows it again
+  const [unseen, setUnseen] = useState(false);
+  const routeHidden = unseen && Boolean(result?.routes.length);
+  const editable = wantsEdit && !routeHidden; // nobody should change a route without seeing it
   const [names, setNames] = useState(first.names); // typed by the person, { [route number]: name }; others are made from the route
   const [ticks, setTicks] = useState(first.ticks); // of three or more routes: those to compare
   useEffect(() => { drafts = { new: drafts.new, [session.id]: { form, result, chosen, ticks, place: placeName, names, history } }; }, [session.id, form, result, chosen, ticks, placeName, names, history]);
@@ -874,7 +882,6 @@ export default function PlanHike({ session, prepared, current, currentName, reco
     remember({ all: everything });
     setFarPlace(null);
     setProgress(null);
-    setUnseen(false);
     putEverything({ form: freshForm(), result: null, chosen: 0, ticks: [], names: {}, place: '' });
   };
 
@@ -888,6 +895,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
       const key = e.key.toLowerCase();
       if (key !== 'z' && key !== 'y') return;
       e.preventDefault();
+      if (routeHidden) return;
       if (key === 'y' || e.shiftKey) redo(); else undo();
     };
   });
@@ -898,10 +906,6 @@ export default function PlanHike({ session, prepared, current, currentName, reco
   }, []);
 
   const lines = useMemo(() => (result?.routes ?? []).map((r) => lineOf(r.points)), [result]);
-  // The eye button: without the route the ways of the map below it can be seen. It is not kept: a plan always opens with
-  // its route, and so do a new search and a map that was cleared
-  const [unseen, setUnseen] = useState(false);
-  const routeHidden = unseen && lines.length > 0;
   const pick = (at) => { if (!editable) return; if (point === 'start') setPlaceName(''); setPoint(point, at); };
   const drag = (part) => (e) => { const p = e.target.getLatLng(); changePoints(part([p.lat, p.lng])); };
   const finishName = type === 'back' ? 'turning point' : 'finish';
@@ -1012,9 +1016,9 @@ export default function PlanHike({ session, prepared, current, currentName, reco
                     <button type="button" className="shrink-0 rounded-xl bg-emerald-600 px-2.5 py-1.5 font-semibold text-white hover:bg-emerald-700" onClick={() => onEditing(false)}>Done</button>
                   </div>
                 ) : (
-                  <button type="button" className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-slate-300 bg-white/95 px-3 py-1.5 text-xs font-semibold text-slate-700 shadow hover:bg-emerald-50 hover:text-emerald-800" onClick={() => onEditing(true)}>
+                  <button type="button" className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-slate-300 bg-white/95 px-3 py-1.5 text-xs font-semibold text-slate-700 shadow hover:bg-emerald-50 hover:text-emerald-800" onClick={() => { setUnseen(false); if (!wantsEdit) onEditing(true); }}>
                     <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" /></svg>
-                    {route ? 'Edit route' : 'Plan a route'}
+                    {routeHidden ? 'Show route to edit' : route ? 'Edit route' : 'Plan a route'}
                   </button>
                 )}
               </div>
@@ -1026,7 +1030,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
               {onWhole && <MapButton label="Show the whole route" onClick={onWhole}><path d="M3.6 12.4C8 12.4 4.5 7.6 8 7.6S11 3.6 12.4 3.6" /><circle cx="2.6" cy="12.6" r="1.1" fill="currentColor" stroke="none" /><circle cx="13.4" cy="3.4" r="1.1" fill="currentColor" stroke="none" /><path d="M1 5V1h4M15 11v4h-4" strokeWidth="1.6" /></MapButton>}
               {lines.length > 0 && (
                 <div className="relative">
-                  <MapButton label={routeHidden ? 'Show the route' : 'Hide the route, to see the map below it'} onClick={() => setUnseen(!routeHidden)}>
+                  <MapButton label={routeHidden ? 'Show the route' : 'Hide the route, to see the map below it'} onClick={() => { setDrawing(false); setUnseen(!routeHidden); }}>
                     <path d="M1 8c1.7-3 4.1-4.5 7-4.5S13.3 5 15 8c-1.7 3-4.1 4.5-7 4.5S2.7 11 1 8z" strokeWidth="1.5" /><circle cx="8" cy="8" r="2" strokeWidth="1.5" />
                     {routeHidden && <><path d="M2.5 14.5l11-13" stroke="var(--color-white)" strokeWidth="4.5" /><path d="M2.5 14.5l11-13" stroke="#dc2626" strokeWidth="1.8" /></>}
                   </MapButton>
@@ -1092,7 +1096,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
                 )}
               </div>
             )}
-            {editable ? (
+            {wantsEdit ? (
             <MapLegend open={legendOpen} onToggle={setLegendOpen} baseLayer={baseLayer} switches={switches}
               routes={(result?.routes ?? []).map((r, i) => ({ color: ROUTE_COLORS[i], label: `${result.loaded ? 'Your trail' : `Route ${i + 1}`}: ${r.km.toFixed(1)} km` }))}
               placed={Boolean(route?.vias.some((v) => !v.fixed))} road={Boolean(route && roadNote(route))} drawn={Boolean(route && drawnNote(route))} />
