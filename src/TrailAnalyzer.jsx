@@ -1176,9 +1176,11 @@ export default function TrailAnalyzer() {
   const [routeSlot, setRouteSlot] = useState(null); // where the planner puts its settings and routes
   const [rootRef, box] = useBoxSize();
   const wide = box.w >= 900 || (box.w > box.h && box.h < 600 && box.w >= 560); // the panel is beside the map
+  const [byItself, setByItself] = useState(false); // the app opened the panel: its help tooltips wait until the person does
   const openTile = (id) => {
     setComparing(false);
     setTile(id);
+    setByItself(false);
     if (id === null) setBigPanel(false); else setEditRoute(id === 'route');
   };
   const pressTile = (id) => openTile(tile === id && !comparing ? null : id);
@@ -1432,7 +1434,7 @@ export default function TrailAnalyzer() {
       if (result && restore) {
         applySettings(restore.settings, restore.dayEnds, result);
       }
-      if (result) openTile('time');
+      if (result) { openTile('time'); setByItself(true); }
     } catch {
       setError('Could not read this file. Use a GPX file or a Garmin FIT course or activity file.');
       setAnalysis(null);
@@ -4530,8 +4532,8 @@ export default function TrailAnalyzer() {
       n: ready ? water.perPerson : null, change: unitChange('L', 1, 0.05), warn: !has ? '' : dryDays.length ? `No water points ${where(dryDays)}` : unsureDays.length ? `Only possible water points ${where(unsureDays)}` : '' },
   ];
   const tileBar = (
-    <nav aria-label="Results and settings" className={`flex min-w-0 flex-1 ${wide ? 'gap-1.5' : 'gap-[3px]'} ${wide ? 'justify-center' : ''}`}>
-      {tiles.map(({ id, ...x }) => <Tile key={id} help={`tile-${id}`} {...x} wide={wide} dim={has && !ready} open={tile === id && !comparing} onPress={() => pressTile(id)} />)}
+    <nav data-help="results" aria-label="Results and settings" className={`flex min-w-0 flex-1 ${wide ? 'gap-1.5' : 'gap-[3px]'} ${wide ? 'justify-center' : ''}`}>
+      {tiles.map(({ id, ...x }) => <Tile key={id} {...x} wide={wide} dim={has && !ready} open={tile === id && !comparing} onPress={() => pressTile(id)} />)}
     </nav>
   );
   const panels = {
@@ -4555,7 +4557,7 @@ export default function TrailAnalyzer() {
   const [headOn, headOff] = ['border-emerald-600 bg-emerald-600 text-white', 'border-slate-400 bg-white text-slate-700 hover:bg-slate-100'];
   const keptOffline = shownPlan ? offline.areas[shownPlan.id] : null;
   const offlineText = keptOffline?.done ? `Available offline${keptOffline.missing?.length ? `, except ${keptOffline.missing.join(', ')}` : ''}. ` : '';
-  const help = <HelpTips tips={helpTips} screen={{ tile, has, comparing, touch: !HAS_MOUSE }} paused={loading} turned={landscape === 'rotated' && !showReport} />;
+  const help = <HelpTips tips={helpTips} screen={{ tile, has, comparing, touch: !HAS_MOUSE, byItself }} paused={loading} turned={landscape === 'rotated' && !showReport} />;
   if (showReport && has && reportView) return <>{reportView}{help}</>;
   return (
     <div ref={rootRef} className={`one-screen fixed inset-0 flex flex-col overflow-hidden bg-slate-50 text-slate-800 ${wide ? '' : 'narrow'} ${landscape === 'rotated' ? 'force-landscape' : ''}`}
