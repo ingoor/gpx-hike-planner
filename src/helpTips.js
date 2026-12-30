@@ -2,15 +2,28 @@
 // HelpTips.jsx shows the first one that is not closed and whose element is on the screen.
 
 // A tip: [id, title, text, { at, when }]. The element it explains carries data-help="<id>", unless `at` gives another
-// selector. when(screen): only then, with screen = { tile, has, comparing, touch }: the open panel, whether there
-// is a route, whether routes are being compared, and whether the device has no mouse. Never reuse the id of a removed tip: closed ones stay closed by id.
+// selector. when(screen): only then, with screen = { tile, has, comparing, touch, byItself }: the open panel, whether
+// there is a route, whether routes are being compared, and whether the device has no mouse; byItself: see below. Never reuse the id of a removed tip: closed ones stay closed by id.
+// Few at first (Ingo): the start screen, then the basics once there is a route. All others wait until the person opens
+// their panel; those of the map and the profile, until no panel is open. byItself: the app opened the panel, not the person.
 const hasRoute = (x) => x.has;
-const mapInUse = (x) => x.has || x.tile === 'route' || x.tile === null; // not yet on the very first screen
+const firstResults = (x) => x.has && x.tile !== 'route';
+const plansAgain = (x) => x.has && x.tile === 'plans';
+const mapOnly = (x) => x.has && x.tile === null;
+const byHand = (x) => !x.byItself;
 const GROUPS = [
+  ['Basics', [
+    ['results', 'Your results', 'Route, time, days, climbs, weather and water. Press one for the details and settings, and again to close it. An orange dot means: look here.', { when: firstResults }],
+    ['map-edit', 'Change the route', 'Press the pencil first, then tap the map or drag the line. It is green while you edit. Otherwise a tap on the map changes nothing.', { when: firstResults }],
+    ['bar-save', 'Save this plan', 'Filled: the plan is in Saved. Empty: only in Recent, where newer plans push it out. With a check mark, it also works offline.', { when: firstResults }],
+    ['bar-ontrail', 'On trail', 'Press this when you start walking. It follows your position and compares it with the plan.', { when: firstResults }],
+    ['bar-plans', 'Plans', 'Brings you back to your plans at any time.', { when: firstResults }],
+  ]],
   ['Plans', [
     ['plan-new', 'Plan a new hike', 'Let the app find a route for you: a loop, from A to B, or out and back. You choose the start on the map.'],
     ['plan-file', 'Open a file', 'Do you already have a route? Open its GPX or FIT file. A recorded hike also shows how your plan compares with what you walked.'],
     ['plan-elsewhere', 'Plans on another device', 'Bring the plans from your phone or computer here, by pairing the two devices or with a backup file.'],
+    ['bar-menu', 'Menu', 'Share, offline use, your data, dark mode, and the switch for these help tooltips.'],
     ['list-Saved', 'Saved', 'Your favourites. A saved plan stays here until you delete it.'],
     ['list-Recent', 'Recent', 'Every route you open or plan is added here by itself. New ones push out the oldest, so save the ones you want to keep.'],
     ['plan-open', 'Open a plan', 'Press the name to open the plan with all its settings.'],
@@ -45,7 +58,7 @@ const GROUPS = [
     ['Speed, breaks and pack', 'Speed, breaks and pack', 'Open this to set your own walking speed, breaks and the weight of your pack. Better values give better times.'],
     ['Parameter set', 'Parameter set', 'Keep several sets of settings, for example one for day hikes and one with a full pack.'],
     ['Planned vs Actual', 'Planned vs Actual', 'Your recorded hike beside the plan. With it you can adjust your speed for the next plan.'],
-  ]],
+  ].map(([id, title, text, more]) => [id, title, text, { ...more, when: byHand }])],
   ['Days', [
     ['How long is a day?', 'How long is a day?', 'Split a long trail into days by distance, by hiking hours, or by daylight.'],
     ['Day by Day Plan', 'Day by day', 'Every day with its distance, times, weather and water. Press a day to see it on the map, or type the km where it shall end.'],
@@ -83,41 +96,30 @@ const GROUPS = [
     ['Days Side by Side', 'Days side by side', 'The hiking days of each route next to each other.'],
     ['compare-back', 'Back to the map', 'Closes the comparison. Your plans stay as they are.'],
   ].map(([id, title, text, more]) => [id, title, text, { ...more, when: (x) => x.comparing }])],
-  ['Results', [
-    ['tile-route', 'Route', 'Distance and ascent. Press it to find or change the route. Press it again to close the panel.'],
-    ['tile-time', 'Time', 'How long you walk and when you arrive. Press it to set the start and your pace.', { when: hasRoute }],
-    ['tile-days', 'Days', 'How many days the hike takes. Press it to see and change each day.', { when: hasRoute }],
-    ['tile-climbs', 'Climbs', 'How hard the hike is. Press it for the climbs and descents.', { when: hasRoute }],
-    ['tile-weather', 'Weather', 'Temperature and chance of rain. An orange dot on any of these means: look here, something needs your attention.', { when: hasRoute }],
-    ['tile-water', 'Water', 'Litres per person and the number of water points. Press it for water and shops on the way.', { when: hasRoute }],
-  ]],
   ['Top bar', [
-    ['bar-plans', 'Plans', 'Brings you back to your plans at any time, or closes them.'],
-    ['bar-name', 'Name of the plan', 'The plan that is open now. Press it to see its route.'],
-    ['bar-save', 'Save this plan', 'Filled: the plan is in Saved. Empty: only in Recent, where newer plans push it out. With a check mark, it also works offline.'],
-    ['bar-compare', 'Compare', 'Puts two or three routes side by side. It turns green once you have ticked them: then press it.', { when: hasRoute }],
-    ['bar-ontrail', 'On trail', 'Press this when you start walking. It follows your position and compares it with the plan.'],
-    ['bar-menu', 'Menu', 'Share, offline use, your data, dark mode, and the switch for these help tooltips.'],
+    ['bar-name', 'Name of the plan', 'The plan that is open now. Press it to see its route.', { when: plansAgain }],
+    ['bar-compare', 'Compare', 'Puts two or three routes side by side. It turns green once you have ticked them: then press it.', { when: plansAgain }],
+  ]],
+  ['Changing the route', [
+    ['map-done', 'Done', 'Ends changing the route, so that a tap on the map cannot move it by mistake.', { when: hasRoute }],
+    ['map-undo', 'Undo', 'Takes back your last change. The other arrow brings the change back.', { when: hasRoute }],
+    ['map-draw', 'Draw a line', 'For places where the map has no path: draw the way yourself, with a finger or the mouse.', { when: hasRoute }],
+    ['map-clear', 'Clear all', 'Removes the route, all points and all limits, to start again.', { when: hasRoute }],
   ]],
   ['Map', [
-    ['map-edit', 'Change the route', 'Press the pencil first, then tap the map or drag the line. It is green while you edit. Otherwise a tap on the map changes nothing.', { when: mapInUse }],
-    ['map-done', 'Done', 'Ends changing the route, so that a tap on the map cannot move it by mistake.', { when: mapInUse }],
-    ['map-full', 'Full screen', 'Only the map and the elevation profile. Press it again to go back.', { when: mapInUse }],
-    ['map-whole', 'Whole route', 'Moves and zooms the map so that you see the whole route.', { when: mapInUse }],
-    ['map-eye', 'Hide the route', 'Hides the line, so that you see whether a road, a track or a path lies below it. Press the eye again to show the route.', { when: mapInUse }],
-    ['map-measure', 'Measure', 'Press the ruler, then two places on the map. You see the distance between them, the height of both, and the climb.', { when: mapInUse }],
+    ['map-full', 'Full screen', 'Only the map and the elevation profile. Press it again to go back.', { when: mapOnly }],
+    ['map-whole', 'Whole route', 'Moves and zooms the map so that you see the whole route.', { when: mapOnly }],
+    ['map-eye', 'Hide the route', 'Hides the line, so that you see whether a road, a track or a path lies below it. Press the eye again to show the route.', { when: mapOnly }],
+    ['map-measure', 'Measure', 'Press the ruler, then two places on the map. You see the distance between them, the height of both, and the climb.', { when: mapOnly }],
     ['map-measure-touch', 'Measure with two fingers', 'Hold two fingers still on the map: you see the distance between them and the height of both places. Touch the map again to remove it.',
-      { at: '.planner-map .leaflet-container', when: (x) => x.has && x.touch && x.tile === null }],
-    ['map-undo', 'Undo', 'Takes back your last change. The other arrow brings the change back.', { when: mapInUse }],
-    ['map-draw', 'Draw a line', 'For places where the map has no path: draw the way yourself, with a finger or the mouse.', { when: mapInUse }],
-    ['map-clear', 'Clear all', 'Removes the route, all points and all limits, to start again.', { when: mapInUse }],
-    ['map-layers', 'Map type and layers', 'Choose a topographic map, a street map or satellite images, and switch marked trails, water and shops on or off.', { at: '.planner-map .leaflet-control-layers', when: mapInUse }],
-    ['map-legend', 'Legend', 'What the colours and signs on the map mean. You can also hide signs here.', { when: mapInUse }],
+      { at: '.planner-map .leaflet-container', when: (x) => mapOnly(x) && x.touch }],
+    ['map-layers', 'Map type and layers', 'Choose a topographic map, a street map or satellite images, and switch marked trails, water and shops on or off.', { at: '.planner-map .leaflet-control-layers', when: mapOnly }],
+    ['map-legend', 'Legend', 'What the colours and signs on the map mean. You can also hide signs here.', { when: mapOnly }],
   ]],
   ['Elevation profile', [
-    ['profile', 'Elevation profile', 'The ups and downs of the route, coloured by steepness. Move along it to see the same place on the map. Press the title to fold it.'],
-    ['profile-days', 'Hiking days', 'Press a day to see only that day, on the map and in the profile. Press it again for the whole route.'],
-    ['profile-height', 'More room', 'Drag this line up or down to make the map or the profile larger.'],
+    ['profile', 'Elevation profile', 'The ups and downs of the route, coloured by steepness. Move along it to see the same place on the map. Press the title to fold it.', { when: mapOnly }],
+    ['profile-days', 'Hiking days', 'Press a day to see only that day, on the map and in the profile. Press it again for the whole route.', { when: mapOnly }],
+    ['profile-height', 'More room', 'Drag this line up or down to make the map or the profile larger.', { when: mapOnly }],
   ]],
   ['Menu', [
     ['menu-params', 'Hike plan parameters', 'All settings in one place: speed, breaks, days, pack and water.'],

@@ -21,7 +21,7 @@ const SHOW_CHANGE_MS = 3500;
 
 // One result. n, change: its number, and how a difference is written ("+25 min"): shown for a moment after every change.
 // warn: why it needs attention, or empty
-export function Tile({ help, label, value, sub, n = null, change, warn = '', open, wide, dim, onPress }) {
+export function Tile({ label, value, sub, n = null, change, warn = '', open, wide, dim, onPress }) {
   const last = useRef(null);
   const [diff, setDiff] = useState(null); // { text, up }
   const write = useRef(change);
@@ -35,7 +35,7 @@ export function Tile({ help, label, value, sub, n = null, change, warn = '', ope
     return () => { clearTimeout(show); clearTimeout(hide); };
   }, [n]);
   return (
-    <button type="button" data-help={help} aria-pressed={open} onClick={onPress} title={warn || label}
+    <button type="button" aria-pressed={open} onClick={onPress} title={warn || label}
       className={`relative flex min-w-0 flex-1 flex-col items-center justify-center rounded-xl py-1 leading-tight ring-1 ring-inset ${wide ? 'max-w-40 px-0.5' : ''} ${open ? 'bg-emerald-600 text-white ring-emerald-600' : 'bg-white text-slate-900 ring-slate-400 hover:bg-emerald-50'}`}>
       <span className={`text-[11px] ${open ? 'text-white/90' : 'text-slate-600'}`}>{label}{warn && <span className="ml-1 inline-block h-2 w-2 rounded-full bg-amber-500" role="img" aria-label={warn} />}</span>
       <span className={`max-w-full truncate font-bold tabular-nums ${wide ? 'text-base' : value.length > 7 ? 'text-[12px] leading-[18px]' : `${value.length > 6 ? 'text-[12px]' : 'text-[13px]'} leading-[18px] min-[380px]:text-[14px]`} ${dim ? 'opacity-50' : ''}`}>{value}</span>

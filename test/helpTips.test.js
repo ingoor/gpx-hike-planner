@@ -13,15 +13,22 @@ test('every tip has its own id, a title and a short text', () => {
 test('tips come in the order of use, and a closed one does not come back', () => {
   const seen = only('bar-menu', 'plan-file', 'plan-new');
   assert.equal(nextTip([], screen, seen).tip.id, 'plan-new');
-  assert.deepEqual(nextTip([], screen, seen).rest.map((t) => t.id), ['plan-file']);
+  assert.deepEqual(nextTip([], screen, seen).rest.map((t) => t.id), ['plan-file', 'bar-menu']);
   assert.equal(nextTip(['plan-new'], screen, seen).tip.id, 'plan-file');
   assert.equal(nextTip(['plan-new', 'plan-file'], screen, seen).tip.id, 'bar-menu');
   assert.equal(nextTip(['plan-new', 'plan-file', 'bar-menu'], screen, seen), null);
 });
 
-test('tips about results wait for a route', () => {
-  assert.equal(nextTip([], screen, only('tile-time')), null);
-  assert.equal(nextTip([], { ...screen, has: true }, only('tile-time')).tip.id, 'tile-time');
+test('few tips at first: the start screen, then five basics; the others wait for their panel', () => {
+  const shown = (x) => { const first = nextTip([], x, () => true); return first ? TIPS.filter((t) => !t.when || t.when(x)).map((t) => t.id) : []; };
+  const opened = { tile: 'time', has: true, comparing: false, touch: false, byItself: true };
+  const basics = ['results', 'map-edit', 'bar-save', 'bar-ontrail', 'bar-plans'];
+  assert.ok(!shown(screen).some((id) => basics.includes(id) || id.startsWith('map-') || id.startsWith('profile')));
+  assert.deepEqual(TIPS.filter((t) => t.group === 'Basics' && t.when(opened)).map((t) => t.id), basics);
+  for (const id of ['Duration', 'map-eye', 'profile', 'bar-compare']) assert.ok(!shown(opened).includes(id), id);
+  assert.ok(shown({ ...opened, byItself: false }).includes('Duration'));
+  assert.ok(shown({ ...opened, tile: null }).includes('map-eye'));
+  assert.ok(shown({ ...opened, tile: 'plans' }).includes('bar-compare'));
 });
 
 test('the box stays inside the app and off its element where there is room', () => {

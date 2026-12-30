@@ -50,7 +50,7 @@ const LOOK_MS = 250;
 const RING = 4; // px around the element
 
 // screen: see helpTips.js. paused: something is loading. turned: the app is drawn turned by 90 degrees (theme.js)
-export default function HelpTips({ tips: { on, closed, close }, screen: { tile, has, comparing, touch }, paused, turned }) {
+export default function HelpTips({ tips: { on, closed, close }, screen: { tile, has, comparing, touch, byItself }, paused, turned }) {
   const layer = useRef(null);
   const bubble = useRef(null);
   const current = useRef(null); // { id, el } of the tip shown now
@@ -64,7 +64,7 @@ export default function HelpTips({ tips: { on, closed, close }, screen: { tile, 
     const look = () => {
       if (document.hidden || !layer.current) return;
       const found = new Map();
-      const next = nextTip(closed, { tile, has, comparing, touch }, (t) => {
+      const next = nextTip(closed, { tile, has, comparing, touch, byItself }, (t) => {
         const target = findTarget(t.at, layer.current);
         if (target) found.set(t.id, target);
         return Boolean(target);
@@ -98,7 +98,7 @@ export default function HelpTips({ tips: { on, closed, close }, screen: { tile, 
       window.removeEventListener('resize', look);
       document.removeEventListener('click', onClick, true);
     };
-  }, [active, closed, close, tile, has, comparing, touch, turned]);
+  }, [active, closed, close, tile, has, comparing, touch, byItself, turned]);
 
   const visible = active && shown && !closed.includes(shown.tip.id) ? shown : null;
   const id = visible?.tip.id;
