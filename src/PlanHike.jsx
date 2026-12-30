@@ -1001,29 +1001,27 @@ export default function PlanHike({ session, prepared, current, currentName, reco
               <MapEvents onPick={pick} onTouch={() => setAdded(null) /* the note may be in the way */} onView={(view) => change({ view })} onBase={onBaseLayer} />
               <MoveMap target={target} />
             </MapContainer>
-            {/* Looking and changing are apart: a tap on the map changes the route only while it is being edited */}
-            {!working && !editError && (editable || !news.length) && (
+            {/* Looking and changing are apart: a tap on the map changes the route only while it is being edited, and this bar says so */}
+            {!working && !editError && editable && (
               <div className="absolute inset-x-14 top-2.5 z-[1000] flex justify-center pointer-events-none">
-                {editable ? (
-                  <div className="pointer-events-auto flex max-w-lg items-center gap-2 rounded-2xl border border-emerald-600 bg-white/95 py-1 pl-3 pr-1 text-xs text-slate-700 shadow">
-                    <p className={hintOpen ? '' : 'line-clamp-2'} aria-live="polite" onClick={() => setHintOpen(!hintOpen)}>
+                <div className="pointer-events-auto flex max-w-lg items-center gap-2 rounded-2xl border border-emerald-600 bg-white/95 py-1 pl-3 pr-1 text-xs text-slate-700 shadow">
+                  <div className="min-w-0" onClick={() => setHintOpen(!hintOpen)}>
+                    <p className="font-semibold text-emerald-800">{route ? 'Editing route' : 'Planning a route'}</p>
+                    <p className={hintOpen ? '' : 'line-clamp-1'} aria-live="polite">
             {drawNow ? 'Draw a line where the map has no path. Start and end it on your route or on a path. With two fingers you can move and zoom the map.'
               : point === 'via' ? 'Tap the map or drag the line to change the route.'
               : point === 'start' ? (start ? 'Tap the map to move the start, or drag its pin.' : 'Tap the map to set the start.')
               : point === 'finish' ? `Tap the map to ${finish ? 'move' : 'set'} the ${finishName}${finish ? ', or drag its pin' : ''}.`
                 : `Tap the map to add a waypoint: the route will pass it.${waypoints.length ? ' Drag a pin to move it, tap it to remove it.' : ''}`}
                     </p>
-                    <button type="button" className="shrink-0 rounded-xl bg-emerald-600 px-2.5 py-1.5 font-semibold text-white hover:bg-emerald-700" onClick={() => onEditing(false)}>Done</button>
                   </div>
-                ) : (
-                  <button type="button" className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-slate-300 bg-white/95 px-3 py-1.5 text-xs font-semibold text-slate-700 shadow hover:bg-emerald-50 hover:text-emerald-800" onClick={() => { setUnseen(false); if (!wantsEdit) onEditing(true); }}>
-                    <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" /></svg>
-                    {routeHidden ? 'Show route to edit' : route ? 'Edit route' : 'Plan a route'}
-                  </button>
-                )}
+                  <button type="button" className="shrink-0 rounded-xl bg-emerald-600 px-2.5 py-1.5 font-semibold text-white hover:bg-emerald-700" onClick={() => onEditing(false)}>Done</button>
+                </div>
               </div>
             )}
-            <div className="map-tools absolute left-[10px] z-[1000] grid gap-1.5">
+            <div className="map-tools absolute left-[10px] z-[1000] flex flex-col flex-wrap content-start gap-1.5">
+              {/* A route that cannot be seen cannot be edited either */}
+              <MapButton label={routeHidden ? 'Show the route first, to edit it' : editable ? 'Stop editing' : route ? 'Edit route' : 'Plan a route'} pressed={editable} disabled={routeHidden || working} onClick={() => onEditing(!editable)}><path d="M2 14l.8-3.4L11 2.4a1.4 1.4 0 0 1 2 0l.6.6a1.4 1.4 0 0 1 0 2L5.4 13.2zM9.5 4l2.5 2.5" strokeWidth="1.6" /></MapButton>
               <MapButton label={full ? 'Back to normal view (Esc)' : 'Maximise the map'} onClick={() => onFull(!full)}>
                 <path d={full ? 'M6 1v5H1M10 1v5h5M6 15v-5H1M10 15v-5h5' : 'M1 6V1h5M15 6V1h-5M1 10v5h5M15 10v5h-5'} />
               </MapButton>
@@ -1042,7 +1040,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
               {editable && <>
               <MapButton label="Undo" disabled={!past.length || Boolean(editing || progress)} onClick={undo}><path d="M5 2L2 5l3 3M2 5h7.5a4 4 0 0 1 0 8H6" /></MapButton>
               <MapButton label="Redo" disabled={!future.length || Boolean(editing || progress)} onClick={redo}><path d="M11 2l3 3-3 3M14 5H6.5a4 4 0 0 0 0 8H10" /></MapButton>
-              <MapButton label={drawNow ? 'Stop drawing (Esc)' : 'Draw a line where the map has no path'} pressed={drawNow} disabled={!canDraw || Boolean(editing || progress)} onClick={() => { setEditFailure(null); setDrawing(!drawNow); }}><path d="M2 14l.8-3.4L11 2.4a1.4 1.4 0 0 1 2 0l.6.6a1.4 1.4 0 0 1 0 2L5.4 13.2zM9.5 4l2.5 2.5" strokeWidth="1.6" /></MapButton>
+              <MapButton label={drawNow ? 'Stop drawing (Esc)' : 'Draw a line where the map has no path'} pressed={drawNow} disabled={!canDraw || Boolean(editing || progress)} onClick={() => { setEditFailure(null); setDrawing(!drawNow); }}><path d="M4.4 11.6L11.6 4.4" strokeDasharray="1.6 3" /><circle cx="2.8" cy="13.2" r="1.5" strokeWidth="1.5" /><circle cx="13.2" cy="2.8" r="1.5" strokeWidth="1.5" /></MapButton>
               <MapButton label="Clear all: the route, all points and all limits" disabled={empty} onClick={clear}><path d="M2.5 4.2h11M6 4V2.3h4V4M4 4.4l.7 9.3h6.6l.7-9.3M6.8 7v4M9.2 7v4" strokeWidth="1.6" /></MapButton>
               </>}
             </div>
@@ -1304,7 +1302,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
               <div className="mt-3 flex flex-wrap items-center gap-3 text-sm text-slate-600">
                 {editing && <Hiker className="h-10 w-10" />}
                 <p className="min-w-48 flex-1 basis-3/5" aria-live="polite">
-                  {editing ? textOf(editing.progress) || 'Changing the route…' : result.loaded ? 'Change the trail: tap the map where it should pass, or drag its line. Drag a white dot to move it, tap it to remove it. The pencil on the map draws a line where there is no path. For a different route, set waypoints and limits under Find.' : 'Change the chosen route: drag its line on the map. On a phone, tap the line first, then drag the white dot; tap a dot to remove it. It goes where you put it, also on a road. The pencil on the map draws a line where there is no path.'}
+                  {editing ? textOf(editing.progress) || 'Changing the route…' : result.loaded ? 'Change the trail: tap the map where it should pass, or drag its line. Drag a white dot to move it, tap it to remove it. The button with the dashed line on the map draws a line where there is no path. For a different route, set waypoints and limits under Find.' : 'Change the chosen route: drag its line on the map. On a phone, tap the line first, then drag the white dot; tap a dot to remove it. It goes where you put it, also on a road. The button with the dashed line on the map draws a line where there is no path.'}
                 </p>
                 {past[past.length - 1]?.route && !editing && <button type="button" className={BTN_SECONDARY + ' !py-1.5 !px-3 shrink-0'} onClick={undo}>Undo route change</button>}
               </div>

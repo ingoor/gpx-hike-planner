@@ -206,10 +206,11 @@
 .panel-body .plan-card, .panel-body > .grid > * { margin: 0; }
 /* A wide table scrolls inside its own card, never the panel */
 .panel-body .grid > * { min-width: 0; }
-.one-screen .map-tools { top: 82px; }
+/* Two columns where the map is too low for one */
+.one-screen .map-tools { top: 82px; max-height: calc(100% - 82px - 28px); }
 /* On a phone two fingers zoom the map; the buttons of the planner take that place */
 .one-screen.narrow .leaflet-control-zoom { display: none; }
-.one-screen.narrow .map-tools { top: 10px; }
+.one-screen.narrow .map-tools { top: 10px; max-height: calc(100% - 10px - 28px); }
 .one-screen .leaflet-control-attribution { font-size: 9px; }
 /* Beside the legend button, not under it */
 .one-screen.narrow .on-map-actions { right: 104px; align-items: flex-start; }
