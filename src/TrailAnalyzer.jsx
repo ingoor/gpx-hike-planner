@@ -1144,8 +1144,7 @@ export default function TrailAnalyzer() {
     setTile(id);
     if (id === null) setBigPanel(false); else setEditRoute(id === 'route');
   };
-  // On a phone only the X closes a panel
-  const pressTile = (id) => openTile(wide && tile === id && !comparing ? null : id);
+  const pressTile = (id) => openTile(tile === id && !comparing ? null : id);
   // The hike being planned or edited: a new one (loaded: null), or the one that was loaded, see firstDraft in PlanHike.jsx
   const [session, setSession] = useState(NEW_HIKE);
   // The route Details and Results are about: { id of its session, route, planner (saved with the plan) }, and the
