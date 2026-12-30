@@ -70,7 +70,7 @@ function MixMap({ routes, show, branches, picks, onPick, tiles }) {
   return (
     <div className="h-72 sm:h-96 rounded-xl overflow-hidden border border-slate-200 relative z-0">
       <MapContainer bounds={shapes.bounds} className="h-full w-full" scrollWheelZoom>
-        <TileLayer url={tiles.url} maxZoom={19} maxNativeZoom={tiles.maxZoom} attribution={tiles.attribution} />
+        <TileLayer url={tiles.url} maxZoom={19} maxNativeZoom={tiles.maxZoom} errorTileUrl={tiles.errorTileUrl ?? ''} attribution={tiles.attribution} />
         <OfflineMap />
         <ScaleControl imperial={false} />
         <FitBoth bounds={shapes.bounds} />

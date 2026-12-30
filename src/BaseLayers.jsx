@@ -1,6 +1,7 @@
 import { LayersControl, TileLayer } from 'react-leaflet';
+import { SATELLITE, SATELLITE_LAYER } from './satellite.js';
 
-// The two background maps to choose from, inside a LayersControl. shown: the name of the one switched on.
+// The background maps to choose from, inside a LayersControl. shown: the name of the one switched on.
 export function BaseLayers({ shown }) {
   return (
     <>
@@ -20,6 +21,11 @@ export function BaseLayers({ shown }) {
           attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
         />
       </LayersControl.BaseLayer>
+      {SATELLITE_LAYER && (
+        <LayersControl.BaseLayer checked={shown === SATELLITE} name={SATELLITE}>
+          <TileLayer url={SATELLITE_LAYER.url} maxZoom={19} maxNativeZoom={SATELLITE_LAYER.maxZoom} errorTileUrl={SATELLITE_LAYER.errorTileUrl} attribution={SATELLITE_LAYER.attribution} />
+        </LayersControl.BaseLayer>
+      )}
     </>
   );
 }

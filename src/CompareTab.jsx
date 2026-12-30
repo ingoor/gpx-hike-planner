@@ -269,7 +269,7 @@ const CompareMap = React.memo(function CompareMap({ routes, names, tiles, hikers
   return (
     <div className="h-72 sm:h-96 rounded-xl overflow-hidden border border-slate-200 relative z-0">
       <MapContainer bounds={bounds} className="h-full w-full" scrollWheelZoom>
-        <TileLayer url={tiles.url} maxZoom={19} maxNativeZoom={tiles.maxZoom} attribution={tiles.attribution} />
+        <TileLayer url={tiles.url} maxZoom={19} maxNativeZoom={tiles.maxZoom} errorTileUrl={tiles.errorTileUrl ?? ''} attribution={tiles.attribution} />
         <OfflineMap />
         <ScaleControl imperial={false} />
         <FitBoth bounds={bounds} />

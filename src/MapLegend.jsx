@@ -1,8 +1,9 @@
 // Legend of the map in the Route step: the route, the slope colours of the elevation profile, and the lines of the
 // background map. It can be folded.
 import { SLOPE_LEGEND } from './trail.js';
+import { SATELLITE } from './satellite.js';
 
-// How the two background maps draw ways at hiking zoom levels (from their style files): [label, [stroke, width, dashes], …]
+// How the two drawn background maps show ways at hiking zoom levels (from their style files): [label, [stroke, width, dashes], …]
 const PATHS = {
   'OpenTopoMap (topographic)': [
     ['Dirt track', ['#000', 1.5]],
@@ -48,7 +49,7 @@ export function MapLegend({ open, onToggle, routes, placed, road, drawn, baseLay
       <Title>Slope in the elevation profile</Title>
       {SLOPE_LEGEND.map(([color, label]) => <Row key={color}><span className="inline-block w-[34px] h-1.5 rounded shrink-0" style={{ background: color }} />{label}</Row>)}
       <Title>Ways on the map</Title>
-      {(PATHS[baseLayer] ?? PATHS.OpenStreetMap).map(([label, ...lines]) => <Row key={label}><Sample lines={lines} />{label}</Row>)}
+      {baseLayer === SATELLITE ? <p className="w-44 leading-4 text-slate-600">Satellite images show no map lines. Switch on the trails below to see marked ones.</p> : (PATHS[baseLayer] ?? PATHS.OpenStreetMap).map(([label, ...lines]) => <Row key={label}><Sample lines={lines} />{label}</Row>)}
       {switches}
     </div>
   );

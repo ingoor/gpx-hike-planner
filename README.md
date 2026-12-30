@@ -25,6 +25,8 @@ Water and resupply points, paths and place names come from OpenStreetMap, asked 
 
 The overlays "Marked trails" and "Mountain bike trails" come from [Waymarked Trails](https://waymarkedtrails.org) (CC BY-SA 3.0 DE). It allows them in open-source apps that earn no money, at a moderate rate of requests: keep the licence below, add no advertisements, and do not download these tiles in bulk.
 
+The "Satellite" map is [Esri World Imagery](https://goto.arcgis.com/maps/World_Imagery), with a free ArcGIS Location Platform key (`src/satellite.js`) that has to be replaced once a year. Esri does not allow storing the images, so they are never saved for offline use.
+
 "Sun and shade" is worked out in the browser (`src/shade.js`) from the position of the sun and the height data. Trees, buildings and clouds are not counted.
 
 ## Licence
