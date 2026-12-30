@@ -502,8 +502,8 @@ function RouteCard({ route, wild, base, title, index, chosen, onChoose, type, mi
         </span>
       )}
       {untouched && wildNote(route, wild, base) && <span className="mt-1 block text-sm text-slate-600">{wildNote(route, wild, base)}</span>}
-      {type === 'loop' && untouched && route.repeatM > 50 && (
-        <span className="mt-1 block text-sm text-slate-600">{metresText(route.repeatM)} are walked both ways{route.stemM > 50 && ', because the start or a waypoint is on a dead end'}</span>
+      {type !== 'back' && untouched && route.repeatM > 50 && (
+        <span className="mt-1 block text-sm text-slate-600">{metresText(route.repeatM)} are walked both ways{route.backAt?.length ? `, because the map has no reasonable other way on from waypoint ${route.backAt.join(' and ')}` : route.stemM > 50 ? ', because the start or a waypoint is on a dead end' : ''}</span>
       )}
       {mixed && route.short && untouched && <span className="mt-1 block text-sm text-slate-600">Shorter, but keeps your limits</span>}
       {[roadNote(route), drawnNote(route)].filter(Boolean).map((text) => <span key={text} className="mt-1 block text-sm font-medium text-slate-700">{text}</span>)}
@@ -1356,7 +1356,7 @@ export default function PlanHike({ session, prepared, current, currentName, reco
                 </>
               )}
               <p className={HINT + ' col-span-2 !mt-0'}>
-                {inOrder ? `The route takes the shortest way from each waypoint to the next, even if that way is walked twice${form.wild ? '. Only “Wild route” leads it off that way' : ''}. The length, ascent and time are only checked.`
+                {inOrder ? `The route takes the shortest way from each waypoint to the next, but does not go back the way it came if there is another way${form.wild ? '. “Wild route” may lead it around loud places' : ''}. The length, ascent and time are only checked.`
                   : type !== 'loop' ? `All three can be left empty.${type === 'back' ? ' They count for out and back together.' : ''}`
                   : maxKm ? 'The loop comes as close to the length or time as the paths and the ascent allow.'
                     : 'Without a length or time, the loop is planned around the waypoints, as short as they and the road limit allow.'}

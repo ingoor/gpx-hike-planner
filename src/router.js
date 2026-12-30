@@ -1210,6 +1210,63 @@ export function besideItself(line) {
   return pts.filter(near).length * STEP;
 }
 
+// Edges that run right beside a stretch of route, in about the same direction: a track next to a road, or the other
+// carriageway. Going back along one of those is going back the same way. The network is sampled once, when first asked.
+const PARALLEL_M = 30; const PARALLEL_STEP = 20; const PARALLEL_SHARE = 0.7;
+const PARALLEL_COS = Math.cos(35 * RAD);
+const samplesOf = new WeakMap();
+const cellKey = (x, y) => Math.floor(x / PARALLEL_M) * 1e7 + Math.floor(y / PARALLEL_M);
+function sampleEdges(g) {
+  if (samplesOf.has(g)) return samplesOf.get(g);
+  const edge = []; const xs = []; const ys = []; const dx = []; const dy = [];
+  const count = new Uint32Array(g.nE);
+  const cells = new Map();
+  for (let e = 0; e < g.nE; e++) {
+    if (g.eShut[e]) continue;
+    const { nodes, cum } = g.ways[g.eWay[e]];
+    for (let k = g.eA[e]; k < g.eB[e]; k++) {
+      const [i, j] = [nodes[k], nodes[k + 1]];
+      const l = cum[k + 1] - cum[k];
+      if (!(l > 0)) continue;
+      const [ax, ay] = [g.lon[i] * g.cosLat * M_PER_DEG, g.lat[i] * M_PER_DEG];
+      const [bx, by] = [g.lon[j] * g.cosLat * M_PER_DEG, g.lat[j] * M_PER_DEG];
+      const n = Math.max(1, Math.round(l / PARALLEL_STEP));
+      for (let q = 0; q < n; q++) {
+        const f = (q + 0.5) / n;
+        const [x, y] = [ax + f * (bx - ax), ay + f * (by - ay)];
+        const key = cellKey(x, y);
+        if (cells.has(key)) cells.get(key).push(edge.length); else cells.set(key, [edge.length]);
+        edge.push(e); xs.push(x); ys.push(y); dx.push((bx - ax) / l); dy.push((by - ay) / l);
+        count[e]++;
+      }
+    }
+  }
+  const all = { edge, xs, ys, dx, dy, count, cells };
+  samplesOf.set(g, all);
+  return all;
+}
+export function edgesBeside(g, pieces) {
+  const { edge, xs, ys, dx, dy, count, cells } = sampleEdges(g);
+  const own = new Set(pieces.map((x) => x.e));
+  const hit = new Set();
+  const near = new Map(); // edge -> samples of it near the route
+  const line = routeLine(g, pieces, PARALLEL_STEP);
+  for (let i = 1; i < line.length; i++) {
+    const [a, b] = [line[i - 1], line[i]];
+    const l = b.m - a.m;
+    const [x, y] = [((a.lon + b.lon) / 2) * g.cosLat * M_PER_DEG, ((a.lat + b.lat) / 2) * M_PER_DEG];
+    const [ux, uy] = [((b.lon - a.lon) * g.cosLat * M_PER_DEG) / l, ((b.lat - a.lat) * M_PER_DEG) / l];
+    for (let p = -1; p <= 1; p++) for (let q = -1; q <= 1; q++) {
+      for (const s of cells.get(cellKey(x + p * PARALLEL_M, y + q * PARALLEL_M)) ?? []) {
+        if (hit.has(s) || own.has(edge[s]) || Math.hypot(xs[s] - x, ys[s] - y) > PARALLEL_M || Math.abs(dx[s] * ux + dy[s] * uy) < PARALLEL_COS) continue;
+        hit.add(s);
+        near.set(edge[s], (near.get(edge[s]) ?? 0) + 1);
+      }
+    }
+  }
+  return [...near].filter(([e, n]) => n >= PARALLEL_SHARE * count[e]).map(([e]) => e);
+}
+
 // Metres of route a that route b walks too
 export function sharedLength(g, a, b) {
   const edges = new Set(b.map((x) => x.e));
