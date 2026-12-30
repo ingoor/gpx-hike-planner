@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { climbBetween, lengthText, measure, placeLabels, spotsNear } from '../src/measure.js';
+import { climbBetween, lengthText, measure, placeLabels, spotsNear, steepness } from '../src/measure.js';
 import { analyzePointGroups } from '../src/trail.js';
 
 const trail = (...groups) => analyzePointGroups(groups.map((g) => g.map(([lat, lon, elevation]) => ({ lat, lon, elevation })))).points;
@@ -49,7 +49,7 @@ test('lengths in words', () => {
 });
 
 test('labels stay on the map and off each other', () => {
-  const size = { w: 390, h: 500 }; const end = { w: 62, h: 24 }; const mid = { w: 196, h: 78 };
+  const size = { w: 390, h: 500 }; const end = { w: 62, h: 24 }; const mid = { w: 236, h: 95 };
   const hit = (p, a, q, b) => Math.abs(p.x - q.x) < (a.w + b.w) / 2 - 0.01 && Math.abs(p.y - q.y) < (a.h + b.h) / 2 - 0.01;
   for (const touch of [true, false]) for (const [a, b] of [[[100, 250], [300, 260]], [[190, 200], [200, 220]], [[195, 80], [195, 420]], [[5, 10], [385, 15]], [[60, 480], [330, 470]], [[195, 150], [195, 350]]]) {
     const r = placeLabels({ x: a[0], y: a[1] }, { x: b[0], y: b[1] }, size, end, mid, touch);
@@ -57,7 +57,7 @@ test('labels stay on the map and off each other', () => {
     assert.ok(!hit(r.ends[0], end, r.ends[1], end), `heights ${name}`);
     r.ends.forEach((e) => assert.ok(!hit(e, end, r.mid, mid), `figures ${name}`));
     r.ends.forEach((e) => assert.ok(e.x >= 31 && e.x <= 359 && e.y >= 12 && e.y <= 488, `inside ${name}`));
-    assert.ok(r.mid.y >= 89 && r.mid.y <= 437, `figures inside ${name}`);
+    assert.ok(r.mid.y >= 97 && r.mid.y <= 429, `figures inside ${name}`);
   }
 });
 
@@ -65,4 +65,17 @@ test('on a low map the figures go beside the ends', () => {
   const r = placeLabels({ x: 360, y: 130 }, { x: 410, y: 100 }, { w: 800, h: 208 }, { w: 62, h: 24 }, { w: 196, h: 78 }, true);
   assert.ok(r.mid.x - 98 >= 441 || r.mid.x + 98 <= 329, `${r.mid.x}`);
   assert.ok(r.mid.y >= 89 && r.mid.y <= 145);
+});
+
+test('steepness of the way: average, steepest and the class of the map legend', () => {
+  // 1 km at 10 %, 1 km down at 40 %, 1 km flat
+  const points = trail([[0, 0, 500], [KM / 2, 0, 550], [KM, 0, 600], [1.5 * KM, 0, 400], [2 * KM, 0, 200], [3 * KM, 0, 200]]);
+  const of = (from, to) => steepness(points, from, to, climbBetween(points, from, to));
+  near(of(0.1, 0.9).average, 10, 0.1); near(of(0.1, 0.9).steepest, 10, 0.1);
+  assert.equal(of(0.1, 0.9).level, 'Moderate');
+  assert.equal(of(1.1, 1.9).level, 'Difficult'); // descents count too
+  near(of(0, 3).average, 16.7, 0.1); near(of(0, 3).steepest, 40, 0.1);
+  assert.equal(of(0, 3).level, 'Challenging');
+  assert.equal(of(2.1, 2.9).level, 'Easy');
+  assert.equal(of(1, 1), null);
 });

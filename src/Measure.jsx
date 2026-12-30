@@ -202,13 +202,18 @@ export function Measure({ points = NO_POINTS, heights, range, on, off, onDone, o
   const px = ends.map((p) => map.latLngToContainerPoint([p.lat, p.lon]));
   const { x: w, y: h } = map.getSize();
   const [a, b] = px;
+  const steep = heights ? found.trail?.steep : null;
+  // Away from the trail the ground between is not known, so there is a slope, but no difficulty
+  const direct = !found.trail && level.every(Number.isFinite) && found.straightKm > 0.001 ? Math.abs(level[0] - level[1]) / found.straightKm / 10 : null;
   const rows = b ? [
     found.trail && ['trail', lengthText(found.trail.km), 'along the trail'],
     found.trail && heights && ['climb', `↑ ${Math.round(found.trail.up)} m · ↓ ${Math.round(found.trail.down)} m`, 'on the way'],
+    steep && ['steep', <><span className="mr-1 inline-block h-2.5 w-2.5 rounded-full" style={{ background: steep.color }} />{steep.level}</>, `${Math.round(steep.average)} % slope, up to ${Math.round(steep.steepest)} %`],
     ['line', lengthText(found.straightKm), 'straight line'],
     level.every(Number.isFinite) && ['height', `${Math.abs(Math.round(level[0]) - Math.round(level[1]))} m`, 'height difference'],
+    direct !== null && ['slope', `${Math.round(direct)} %`, 'slope in a straight line'],
   ].filter(Boolean) : [];
-  const mid = { w: 196, h: rows.length * LINE_H + 10 };
+  const mid = { w: 236, h: rows.length * LINE_H + 10 };
   const at = placeLabels(a, b ?? a, { w, h }, END, mid, tape.touch);
   const box = 'absolute flex -translate-x-1/2 -translate-y-1/2 rounded-lg border border-slate-900 bg-white text-xs text-slate-900 shadow';
   return createPortal(
