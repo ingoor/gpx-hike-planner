@@ -13,6 +13,7 @@ import { GraphLabels, RANK } from './Labels.jsx';
 const COLOR = '#7c3aed'; // violet: no climb, water point or day has it
 const STEP_MS = 40;
 const SPEED_KEY = 'playSpeed';
+const FACTS_KEY = 'playFacts'; // 'off': no bubble with km, time, speed and slope
 
 const NOT_STARTED = { ms: null, playing: false, tips: [] };
 
@@ -20,8 +21,16 @@ function createPlayer() {
   let state = NOT_STARTED;
   let follow = true; // whether map and profile go along; not after the person moved them elsewhere
   let leaving;
+  let facts = true;
+  try { facts = localStorage.getItem(FACTS_KEY) !== 'off'; } catch { /* no storage */ }
   const listeners = new Set();
   return {
+    facts: () => facts,
+    setFacts: (on) => {
+      facts = on;
+      try { localStorage.setItem(FACTS_KEY, on ? 'on' : 'off'); } catch { /* no storage */ }
+      listeners.forEach((f) => f());
+    },
     follows: () => follow,
     setFollow: (on) => { follow = on; },
     enter: () => clearTimeout(leaving),
@@ -57,6 +66,7 @@ export function PlayBar({ player, plan, sections, multiDay, heights, startKm, zo
   const { state, ms, pos, tips } = usePlay(player, plan);
   const [speed, setSpeed] = useState(() => { try { const v = Number(localStorage.getItem(SPEED_KEY)); return SPEEDS.includes(v) ? v : 1; } catch { return 1; } });
   const changeSpeed = (v) => { setSpeed(v); try { localStorage.setItem(SPEED_KEY, String(v)); } catch { /* no storage */ } };
+  const facts = useSyncExternalStore(player.listen, player.facts);
   const ended = ms >= plan.end;
 
   // Opened with Play: starts at once. Another plan (new speed, other day, changed route): the hiker stays at the same km where that is possible
@@ -128,11 +138,20 @@ export function PlayBar({ player, plan, sections, multiDay, heights, startKm, zo
       <button type="button" onClick={onClose} aria-label="Close the player" title="Close the player" className="order-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 sm:order-2">
         <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
       </button>
-      <label className="order-2 flex w-full items-center gap-2 sm:order-1 sm:w-64">Speed
+      <div className="order-2 flex w-full items-center gap-1 sm:order-1 sm:w-72">
+      <label className="flex min-w-0 flex-1 items-center gap-2">Speed
         <input type="range" className="h-7 min-w-0 flex-1 accent-emerald-600" min={0} max={SPEEDS.length - 1} step={1} value={SPEEDS.indexOf(speed)} aria-valuetext={`${speed} times`}
           onChange={(e) => changeSpeed(SPEEDS[Number(e.target.value)])} />
         <span className="w-9 text-right font-semibold tabular-nums text-slate-900">{speed}×</span>
       </label>
+      {/* A speech bubble, crossed out while it is off */}
+      <button type="button" data-help="play-facts" aria-pressed={facts} onClick={() => player.setFacts(!facts)} aria-label="Km, time, speed and slope at the hiker" title={facts ? 'Hide km, time, speed and slope at the hiker' : 'Show km, time, speed and slope at the hiker'}
+        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg hover:bg-slate-100 ${facts ? 'text-emerald-700' : 'text-slate-500'}`}>
+        <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M4 4h16v12h-6l-3 4-2-4H4zM8 8.500h8M8 12h5" />{!facts && <path d="M3 21 21 2" stroke="#dc2626" />}
+        </svg>
+      </button>
+      </div>
       <span className="sr-only" role="status">{tips.map((t) => t.title).join('. ')}</span>
     </section>
   );
@@ -146,37 +165,52 @@ const hikerIcon = L.divIcon({
 // How far it still is: "in 150 m", or nothing when the hiker is there
 const ahead = (tip, km) => { const m = Math.round(((tip.km - km) * 1000) / 50) * 50; return tip.lead && m > 0 ? ` in ${m < 1000 ? `${m} m` : `${(m / 1000).toFixed(1)} km`}` : ''; };
 
-// The bubble above the hiker: km, clock time, speed and slope, and below them what the tooltips tell.
-// One box for both, so they never cover each other. movingAt: planned moving hours at each point
+const noIcon = L.divIcon({ className: '', iconSize: [0, 0], html: '' });
+
+// The hiker with two boxes: above it, closest to it, km, clock time, speed and slope (can be switched off in the bar), and
+// below it what the tooltips tell. Near the edge of the map both are on one side, the numbers still closest: see
+// placeMapLabels. movingAt: planned moving hours at each point
 export function PlayOnMap({ player, plan, movingAt, heights }) {
   const map = useMap();
   const { ms, pos, tips } = usePlay(player, plan);
+  const facts = useSyncExternalStore(player.listen, player.facts);
   const { kmh, slope } = paceAt(plan.hiker, movingAt, pos);
   const percent = slope === null ? null : Math.round(slope);
   const label = useRef(null);
   const text = tips.map((t) => t.title + ahead(t, pos.km)).join('|');
   // Leaflet measures a label only when told to; then the labels of the map make room again
   useEffect(() => { label.current?.update(); }, [text]);
-  useEffect(() => { map.fire('labelsmoved'); }, [map, text, pos]);
+  useEffect(() => { map.fire('labelsmoved'); }, [map, text, pos, facts]);
+  const at = [pos.lat, pos.lon];
   return (
-    <Marker position={[pos.lat, pos.lon]} icon={hikerIcon} interactive={false} keyboard={false} zIndexOffset={3000}>
-      <MapTooltip ref={label} permanent rank={RANK.play} direction="top" offset={[0, -14]}>
-        {/* A fixed width, so the box keeps still while the numbers change */}
-        <span className="play-facts grid w-36 grid-cols-2 gap-x-2 whitespace-nowrap text-[13px] font-semibold leading-snug tabular-nums">
-          <span>{pos.km.toFixed(1)} km</span>
-          <span className="text-right">{when(ms, false)}</span>
-          <span>{kmh === null ? '–' : `${kmh.toFixed(1)} km/h`}</span>
-          {heights && <span className="text-right">{percent === null ? '–' : `${percent > 0 ? '↗ +' : percent < 0 ? '↘ −' : '→ '}${Math.abs(percent)} %`}</span>}
-        </span>
-        {tips.map((t) => (
-            <span key={t.id} className="mt-1 block border-t border-slate-200 pt-1">
-              <span className="mr-1.5 inline-block h-2.5 w-2.5 rounded-full" style={{ background: t.color }} />
-              <strong>{t.title}</strong>{ahead(t, pos.km)}
-              {t.text && <span className="block">{t.text}</span>}
+    <>
+      <Marker position={at} icon={hikerIcon} interactive={false} keyboard={false} zIndexOffset={3000}>
+        {facts && (
+          <MapTooltip permanent rank={RANK.play} stack="play" direction="top" offset={[0, -14]}>
+            {/* A fixed width, so the box keeps still while the numbers change */}
+            <span className="play-facts grid w-36 grid-cols-2 gap-x-2 whitespace-nowrap text-[13px] font-semibold leading-snug tabular-nums">
+              <span>{pos.km.toFixed(1)} km</span>
+              <span className="text-right">{when(ms, false)}</span>
+              <span>{kmh === null ? '–' : `${kmh.toFixed(1)} km/h`}</span>
+              {heights && <span className="text-right">{percent === null ? '–' : `${percent > 0 ? '↗ +' : percent < 0 ? '↘ −' : '→ '}${Math.abs(percent)} %`}</span>}
             </span>
-        ))}
-      </MapTooltip>
-    </Marker>
+          </MapTooltip>
+        )}
+      </Marker>
+      {tips.length > 0 && (
+        <Marker position={at} icon={noIcon} interactive={false} keyboard={false}>
+          <MapTooltip ref={label} permanent rank={RANK.playTips} stack="play" under direction="top" offset={[0, -14]}>
+            {tips.map((t, i) => (
+              <span key={t.id} className={`play-tip block ${i ? 'mt-1 border-t border-slate-200 pt-1' : ''}`}>
+                <span className="mr-1.5 inline-block h-2.5 w-2.5 rounded-full" style={{ background: t.color }} />
+                <strong>{t.title}</strong>{ahead(t, pos.km)}
+                {t.text && <span className="block">{t.text}</span>}
+              </span>
+            ))}
+          </MapTooltip>
+        </Marker>
+      )}
+    </>
   );
 }
 

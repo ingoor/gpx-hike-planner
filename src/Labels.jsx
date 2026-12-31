@@ -7,7 +7,7 @@ import { placeGraphLabels, placeMapLabels } from './labels.js';
 
 // Which map label stays where two would overlap: the one just asked for (no rank), the picked point, the point of the route.
 // Above all: what the hiker of "Play the hike" tells
-export const RANK = { play: 4, picked: 2, route: 1 };
+export const RANK = { play: 5, playTips: 4, picked: 2, route: 1 };
 const RANK_ASKED = 3;
 const MAP_BUTTONS_PX = 48; // the row with "Edit route"
 
@@ -29,20 +29,22 @@ export function MapLabels({ picked }) {
     const items = open.map((t) => {
       const el = t.getElement();
       const { x, y } = map.latLngToContainerPoint(t.getLatLng());
-      return { x, y, w: el.offsetWidth, h: el.offsetHeight, gap: 6 - wanted.get(t).y, rank: t.options.rank ?? RANK_ASKED };
+      return { x, y, w: el.offsetWidth, h: el.offsetHeight, gap: 6 - wanted.get(t).y, rank: t.options.rank ?? RANK_ASKED, under: t.options.under, stack: t.options.stack };
     });
-    placeMapLabels(items, map.getSize(), MAP_BUTTONS_PX).forEach(({ below, shift, shown }, i) => {
+    placeMapLabels(items, map.getSize(), MAP_BUTTONS_PX).forEach(({ below, shift, shown, away }, i) => {
       const t = open[i];
       const direction = below ? 'bottom' : 'top';
-      if (t.options.direction !== direction) {
-        const { x, y } = wanted.get(t);
+      const { x, y } = wanted.get(t);
+      const offset = L.point(x, below ? away - y : y - away);
+      if (t.options.direction !== direction || !offset.equals(t.options.offset)) {
         t.options.direction = direction;
-        t.options.offset = L.point(x, below ? -y : y);
+        t.options.offset = offset;
         t.update();
       }
       const el = t.getElement();
       el.style.setProperty('--label-shift', `${shift}px`);
       el.classList.toggle('label-away', !shown);
+      el.classList.toggle('label-stacked', away > 0);
     });
   }, [map]);
   useMapEvents({ tooltipopen: arrange, tooltipclose: arrange, moveend: arrange, zoomend: arrange, resize: arrange, labelsmoved: arrange });

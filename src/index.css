@@ -189,6 +189,8 @@
 .leaflet-container .leaflet-tooltip { width: max-content; max-width: 15rem; white-space: normal; opacity: 1 !important; }
 .leaflet-container .leaflet-tooltip-top, .leaflet-container .leaflet-tooltip-bottom { margin-left: var(--label-shift, 0px); }
 .leaflet-container .leaflet-tooltip-top::before, .leaflet-container .leaflet-tooltip-bottom::before { margin-left: calc(-6px - var(--label-shift, 0px)); }
+/* Its arrow would point at the other label of the same point */
+.leaflet-container .leaflet-tooltip.label-stacked::before { display: none; }
 .leaflet-container .leaflet-tooltip.label-away { visibility: hidden !important; }
 
 /* Label of the circle a loop may start in: small, and out of the way of taps on the map */

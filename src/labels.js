@@ -6,21 +6,27 @@ const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
 
 // Labels of points on the map. items: { x, y } of the point, w and h of its label, gap between the two, rank.
 // size: { x, y } of the map. top: px at the top taken by the buttons.
-// -> for each { below, shift, shown }: under its point, px moved sideways, and false where a label of a higher rank is
+// under: a label that belongs below its point, and goes above only where there is no room. stack: labels with the same name
+// belong to one point and never hide each other: the one of the lower rank goes on the far side of the other.
+// -> for each { below, shift, shown, away }: under its point, px moved sideways, false where a label of a higher rank is,
+// and px further from its point
 export function placeMapLabels(items, size, top = 0) {
   const out = [];
   const taken = [];
-  items.map((item, i) => [item, i]).sort(([a], [b]) => b.rank - a.rank).forEach(([{ x, y, w, h, gap }, i]) => {
-    const over = y - gap - h - top;
-    const under = size.y - EDGE - (y + gap + h);
-    const below = over < 0 && (under >= 0 || under > over);
+  items.map((item, i) => [item, i]).sort(([a], [b]) => b.rank - a.rank).forEach(([{ x, y, w, h, gap, under = false, stack }, i]) => {
+    const mates = stack ? taken.filter((b) => b.stack === stack) : [];
+    const past = (side) => mates.filter((b) => b.below === side).reduce((sum, b) => sum + b.h + 2, 0);
+    const over = y - gap - past(false) - h - top;
+    const beneath = size.y - EDGE - (y + gap + past(true) + h);
+    const below = under ? beneath >= 0 || beneath >= over : over < 0 && (beneath >= 0 || beneath > over);
+    const away = past(below);
     const left = x - w / 2;
     // A point outside the map keeps its label with it
     const shift = x < 0 || x > size.x ? 0 : Math.round(clamp(left, EDGE, Math.max(EDGE, size.x - EDGE - w)) - left);
-    const box = { x: left + shift, y: below ? y + gap : y - gap - h, w, h };
-    const shown = taken.every((b) => apart(b, box));
+    const box = { x: left + shift, y: below ? y + gap + away : y - gap - away - h, w, h, below, stack };
+    const shown = taken.every((b) => mates.includes(b) || apart(b, box));
     if (shown) taken.push(box);
-    out[i] = { below, shift, shown };
+    out[i] = { below, shift, shown, away };
   });
   return out;
 }
