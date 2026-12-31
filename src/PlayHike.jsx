@@ -2,7 +2,7 @@
 // The clock runs 25 times a second, so it lives in a small store that only these parts listen to, not in the app's state.
 // What happens when: playHike.js
 import { useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Marker, Tooltip as MapTooltip, useMap } from 'react-leaflet';
+import { Marker, Tooltip as MapTooltip, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import { ZIndexLayer, usePlotArea, useXAxisScale, useYAxisScale } from 'recharts';
 import { HIKER_STATE, hikerAt } from './compare.js';
@@ -57,6 +57,14 @@ export function jumpToKm(player, plan, km) {
   player.setFollow(true);
   const next = jumpTo(plan, msAtKm(plan.hiker, km), player.get().playing);
   player.set({ ...next, playing: next.playing && next.ms < plan.end });
+}
+
+// A tap or click on the map: pause, and the next one goes on. At the end nothing: only the button plays again
+export function pauseOrGoOn(player, plan) {
+  const now = player.get();
+  if (now.ms === null || now.ms >= plan.end) return;
+  if (!now.playing) player.setFollow(true);
+  player.set({ ...now, playing: !now.playing });
 }
 
 const when = (ms, multiDay) => new Date(ms).toLocaleString(undefined, { ...(multiDay && { weekday: 'short', day: 'numeric', month: 'short' }), hour: '2-digit', minute: '2-digit' });
@@ -173,6 +181,8 @@ const noIcon = L.divIcon({ className: '', iconSize: [0, 0], html: '' });
 export function PlayOnMap({ player, plan, movingAt, heights }) {
   const map = useMap();
   const { ms, pos, tips } = usePlay(player, plan);
+  // Leaflet tells no click after moving or zooming the map; a point on the map keeps its own click
+  useMapEvents({ click: () => pauseOrGoOn(player, plan) });
   const facts = useSyncExternalStore(player.listen, player.facts);
   const { kmh, slope } = paceAt(plan.hiker, movingAt, pos);
   const percent = slope === null ? null : Math.round(slope);
