@@ -129,7 +129,8 @@ const GROUPS = [
     ['profile', 'Elevation profile', 'The ups and downs of the route, coloured by steepness. Move along it to see the same place on the map. Press the title to fold it.', { when: mapOnly }],
     ['profile-days', 'Hiking days', 'Press a day to see only that day, on the map and in the profile. Press it again for the whole route.', { when: mapOnly }],
     ['profile-play', 'Play the hike', 'A hiker walks your route on the map and in the profile, at your planned pace. Tooltips tell when climbs, water and shops come up.', { when: mapOnly }],
-    ['play-bar', 'The player', 'Slide to change the speed. Press the elevation profile to jump to another place on the route.', { when: hasRoute }],
+    ['play-bar', 'The player', 'Tap the map to pause, and again to go on. Slide to change the speed. Press the elevation profile to jump to another place.', { when: hasRoute }],
+    ['play-facts', 'Numbers at the hiker', 'Shows or hides the bubble with km, time, speed and slope. Tooltips about water, shops and climbs stay.', { when: hasRoute }],
     ['profile-height', 'More room', 'Drag this line up or down to make the map or the profile larger.', { when: mapOnly }],
   ]],
   ['Menu', [

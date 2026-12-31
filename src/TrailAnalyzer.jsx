@@ -78,7 +78,7 @@ import { loadDark, applyDark, enterLandscape, leaveLandscape } from './theme.js'
 import { GraphLabels, MapLabels, RANK } from './Labels.jsx';
 import { plannedHiker } from './compare.js';
 import { playEvents, playPlan } from './playHike.js';
-import { PlayBar, PlayOnGraph, PlayOnMap, jumpToKm, usePlayer } from './PlayHike.jsx';
+import { PlayBar, PlayOnGraph, PlayOnMap, jumpToKm, pauseOrGoOn, usePlayer } from './PlayHike.jsx';
 import { PROFILE_TOUCH, oneFinger, useProfileRelease } from './profileTouch.js';
 import { clampRange, zoomAround, panRange, elevationDomain, rangeInBox, sameRange, zoomTicks } from './profileZoom.js';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine, ReferenceDot, ReferenceArea, ComposedChart, Bar, BarChart, Cell, Legend } from 'recharts';
@@ -3471,7 +3471,8 @@ export default function TrailAnalyzer() {
                       bubblingMouseEvents={false}
                       positions={data.slice(d.fromIndex, d.toIndex + 1).map((p) => [p.lat, p.lon])}
                       pathOptions={{ color: dayColor(d.day), weight: 17, opacity: legLine ? 0.12 : 0.4 }}
-                      eventHandlers={{ click: () => { showDay(d.day); follow('days'); } }}
+                      // While the hike is played, a tap on the line is one on the map: choosing a day would start another run
+                      eventHandlers={{ click: () => { if (playShown) { pauseOrGoOn(player, playing); return; } showDay(d.day); follow('days'); } }}
                     />
                   ))}
                   {/* Its own pane, over the faded rest of the route: also right where a trail goes there and back */}
